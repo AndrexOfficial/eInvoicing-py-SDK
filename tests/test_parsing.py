@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from lxml import etree
 
 from einvoice import (
     Address,
@@ -30,6 +31,7 @@ from einvoice import (
 )
 from einvoice.errors import ValidationError
 from einvoice.formats import get_renderer
+from test_fatturapa_schema import SCHEMA
 
 STANDARDS = ["fatturapa", "ubl", "cii"]
 #: FatturaPA is Italy's format; rendering a German seller through it is not a
@@ -396,15 +398,25 @@ def test_fatturapa_is_lossless():
     the XML and then thrown away on the way back in.
     """
     original = _maximal()
-    restored = parse_invoice(_rendered(original, "fatturapa"))
+    xml = _rendered(original, "fatturapa")
+    # A round trip proves nothing on a file SdI discards. Twice the renderer wrote a field
+    # where schema 1.2.3 has no place for it (the buyer's email, the buyer reference), the
+    # parser read it back from the same wrong place, and this test called FatturaPA lossless.
+    assert SCHEMA.validate(etree.fromstring(xml)), SCHEMA.error_log
+    restored = parse_invoice(xml)
 
     for field in ("number", "date", "currency", "causale", "buyer_reference",
                   "stamp_duty", "rounding", "recipient_code", "art73"):
         assert getattr(restored, field) == getattr(original, field), field
     for role in ("seller", "buyer"):
-        for field in ("name", "vat_number", "tax_code", "registration_number", "email"):
+        for field in ("name", "vat_number", "tax_code", "registration_number"):
             assert getattr(getattr(restored, role), field) \
                 == getattr(getattr(original, role), field), f"{role}.{field}"
+    assert restored.seller.email == original.seller.email
+    # The second documented loss: the schema has no `Contatti` for the buyer. Before 0.10.1 the
+    # renderer wrote it anyway and the parser read it back, so this test passed on files SdI
+    # discards (00200).
+    assert original.buyer.email and restored.buyer.email is None
     assert len(restored.withholdings) == 1
     assert restored.withholdings[0].amount == Decimal("200")
     assert len(restored.funds) == 1
@@ -422,6 +434,24 @@ def test_fatturapa_preserves_the_full_bank_details():
     assert account.holder == "Studio"
     assert account.bank_name == "Banca X"
     assert account.bic == "BCITITMM"
+
+
+def test_a_buyer_reference_written_by_0_10_0_is_still_read():
+    """Up to 0.10.0 BT-10 went into `CessionarioCommittente/RiferimentoAmministrazione`. SdI
+    discarded those files, but they may sit in an archive."""
+    root = etree.fromstring(_rendered(_italian(), "fatturapa"))
+    etree.SubElement(root.find(".//CessionarioCommittente"),
+                     "RiferimentoAmministrazione").text = "PO-42"
+    assert parse_invoice(etree.tostring(root)).buyer_reference == "PO-42"
+
+
+def test_a_line_level_order_does_not_carry_the_buyer_reference():
+    """On an order covering some lines, `CodiceCommessaConvenzione` is BT-128, not BT-10."""
+    invoice = _italian(buyer_reference="PO-42",
+                       references=[DocumentReference("order", "PO-1", line_numbers=[1])])
+    xml = _rendered(invoice, "fatturapa")
+    assert b"PO-42" not in xml
+    assert parse_invoice(xml).buyer_reference is None
 
 
 @pytest.mark.parametrize("standard", EN16931)

@@ -816,8 +816,7 @@ def _parse_fattura_body(root, body) -> Invoice:
                          if c.text and c.text.strip()) or None,
         payments=payments,
         references=references,
-        buyer_reference=_text(header, "CessionarioCommittente/"
-                                     "RiferimentoAmministrazione", {}),
+        buyer_reference=_fpa_buyer_reference(header, body),
         recipient_code=_text(header, "DatiTrasmissione/CodiceDestinatario", {}),
         recipient_pec=_text(header, "DatiTrasmissione/PECDestinatario", {}),
         stamp_duty=_opt_dec(_text(general, "DatiBollo/ImportoBollo", {})),
@@ -1020,6 +1019,21 @@ def _fpa_exigibility(body: ET.Element) -> VatExigibility | None:
             except ValueError:
                 return None
     return None
+
+
+def _fpa_buyer_reference(header: ET.Element, body: ET.Element) -> str | None:
+    """BT-10: ``CodiceCommessaConvenzione`` of the purchase orders that cover the whole
+    document, when they agree on one (AgID, Regole tecniche v2.4, 2.1.2.5). On a line-level
+    order it is BT-128, not BT-10.
+
+    Up to 0.10.0 this package wrote it as ``CessionarioCommittente/RiferimentoAmministrazione``:
+    SdI discards those files, but they may sit in an archive."""
+    codes = {_text(order, "CodiceCommessaConvenzione", {})
+             for order in body.findall("DatiGenerali/DatiOrdineAcquisto")
+             if order.find("RiferimentoNumeroLinea") is None} - {None}
+    if len(codes) == 1:
+        return codes.pop()
+    return _text(header, "CessionarioCommittente/RiferimentoAmministrazione", {})
 
 
 # ── declared vs computed ───────────────────────────────────────────────────

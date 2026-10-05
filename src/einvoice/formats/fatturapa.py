@@ -323,13 +323,11 @@ def build_fattura_xml(
     _codice_fiscale(bd, invoice.buyer.tax_code, "Cessionario/Committente")
     _anagrafica(bd, invoice.buyer, "Cessionario/Committente")
     _indirizzo(cess, "Sede", invoice.buyer.postal_address, "Cessionario/Committente")
-    if invoice.buyer.email:
-        _email(_el(cess, "Contatti"), invoice.buyer.email, "Cessionario/Committente")
-    # BT-10 (BuyerReference) has no home in DatiGeneraliDocumento; the Italian
-    # CIUS puts it here, and it is what the buyer's AP system matches on.
-    if invoice.buyer_reference:
-        _txt(cess, "RiferimentoAmministrazione", invoice.buyer_reference,
-             field="Riferimento amministrazione", max_len=20, ascii_only=True)
+    # No `Contatti` here: in schema 1.2.3 `CessionarioCommittenteType` is DatiAnagrafici, Sede,
+    # StabileOrganizzazione, RappresentanteFiscale — and nothing else. Writing the buyer's email
+    # made every invoice to a customer with an email a file SdI discards (00200), while the
+    # parser read it back and the round-trip test called FatturaPA lossless. The buyer's address
+    # for delivery is `PECDestinatario`/`CodiceDestinatario`; the email stays in UBL/CII (BG-9).
 
     # ── Body ──────────────────────────────────────────────────────────
     body = _el(root, "FatturaElettronicaBody")
@@ -373,6 +371,14 @@ def build_fattura_xml(
     if invoice.art73:
         _el(doc, "Art73", "SI")
 
+    # BT-10 (BuyerReference) has one home in FatturaPA: `CodiceCommessaConvenzione` of a
+    # purchase order covering the whole document (AgID, Regole tecniche v2.4, 2.1.2.5). Up to
+    # 0.10.0 it went into CessionarioCommittente as `RiferimentoAmministrazione`: the schema has
+    # no such element there (00200 on every invoice carrying it), and where it does exist,
+    # 1.2.6, it is BT-19. With no document-level order there is nowhere to put it: a documented
+    # loss, like the buyer's email.
+    bt10_order = next((r for r in invoice.references
+                       if r.kind == "order" and not r.line_numbers), None)
     for ref in sorted((r for r in invoice.references if r.kind in _REF_TAG),
                       key=lambda r: _REF_ORDER.index(r.kind)):
         rb = _el(generali, _REF_TAG[ref.kind])
@@ -394,6 +400,9 @@ def build_fattura_xml(
         _el(rb, "IdDocumento", ref.doc_id)
         if ref.date:
             _el(rb, "Data", ref.date.isoformat())
+        if ref is bt10_order and invoice.buyer_reference:
+            _txt(rb, "CodiceCommessaConvenzione", invoice.buyer_reference,
+                 field="Riferimento del committente", max_len=100)
 
     if invoice.transport is not None:
         _dati_trasporto(generali, invoice.transport, invoice.seller.country_code)

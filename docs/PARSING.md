@@ -80,7 +80,9 @@ riga e di documento, i mezzi di pagamento con IBAN e scadenza, i riferimenti
 | `Natura` con sotto-codice | ✅ `N6.3` | ⚠️ → `N6.9` | ⚠️ → `N6.9` |
 | `CodiceDestinatario` / PEC | ✅ | ❌ | ❌ |
 | Nome della banca (`bank_name`) | ✅ `IstitutoFinanziario` | ❌ vedi sotto | ✅ |
-| Email di contatto | ✅ `Contatti` | ✅ BG-6/BG-9 | ✅ BT-43 |
+| Email di contatto del cedente | ✅ `Contatti` | ✅ BG-6 | ✅ BT-43 |
+| Email del cessionario | ❌ lo schema non ha `Contatti` per il cessionario (0.10.1) | ✅ BG-9 | ✅ |
+| Riferimento del committente (`buyer_reference`, BT-10) | ⚠️ solo con un ordine di documento: `CodiceCommessaConvenzione` (0.10.1) | ✅ | ✅ |
 | REA (`registration_number`) | ✅ | ✅ | ✅ |
 | `article_code_type` | ✅ `CodiceTipo` | ❌ | ❌ |
 | Tipo documento «semplificato» | ✅ `TD07/08/09` | ⚠️ → `TD01/04/05` | ⚠️ → `TD01/04/05` |
@@ -89,12 +91,20 @@ riga e di documento, i mezzi di pagamento con IBAN e scadenza, i riferimenti
 | Più DDT o contratti citati | ✅ tutti | ⚠️ solo il primo (BT-16/BT-12 sono 0..1) | ⚠️ solo il primo |
 | Righe coperte da un riferimento (`line_numbers`) | ✅ `RiferimentoNumeroLinea` | ❌ | ❌ |
 
-**FatturaPA è lossless, con una sola eccezione.** C'è un test che confronta
+**FatturaPA è lossless, con tre eccezioni.** La prima è l'email del cessionario: lo schema
+1.2.3 non ha un posto per scriverla, e fino alla 0.10.0 il pacchetto la scriveva lo stesso — file
+che SdI scarta con 00200, mentre il giro completo la ritrovava e diceva «lossless». La seconda è
+il riferimento del committente (BT-10): la mappatura AgID gli dà un solo posto,
+`CodiceCommessaConvenzione` dell'ordine d'acquisto che copre tutto il documento, e senza un ordine
+così non si scrive. Fino alla 0.10.0 finiva in `CessionarioCommittente`, dove lo schema non lo
+prevede: stesso 00200, stesso giro completo che non se ne accorgeva. Per questo il test del giro
+completo valida il file contro lo schema prima di rileggerlo. La terza è
+qui sotto. C'è un test che confronta
 *ogni* campo del modello dopo il giro e pretende zero differenze. Prima non lo
 era affatto — ritenuta, cassa, sconti di documento e allegati venivano scritti
 nell'XML e poi buttati via in lettura.
 
-L'eccezione è **l'aliquota di uno sconto o onere di documento**:
+La terza eccezione è **l'aliquota di uno sconto o onere di documento**:
 `ScontoMaggiorazione` porta `Tipo`, `Percentuale` e `Importo`, e non ha un campo
 per l'aliquota IVA a cui l'onere appartiene. Il documento emesso resta corretto e
 coerente — i riepiloghi e `ImportoTotaleDocumento` ne tengono conto — ma in

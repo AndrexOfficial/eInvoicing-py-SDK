@@ -4,6 +4,26 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] — 2026-10-04
+
+### Fixed
+
+- **L'email del cessionario in FatturaPA rendeva il file non valido.** Il renderer scriveva
+  `Contatti/Email` dentro `CessionarioCommittente`, che nello schema 1.2.3 non ha quel blocco
+  (solo `DatiAnagrafici`, `Sede`, `StabileOrganizzazione`, `RappresentanteFiscale`): ogni fattura
+  a un cliente con un'email era un file che SdI scarta (00200). Il parser la rileggeva, quindi il
+  giro completo passava. Ora non si scrive; l'email del cedente resta (`CedentePrestatore` ha
+  `Contatti`), e quella del cessionario resta in UBL/CII (BG-9). La matrice XSD ha un caso con
+  le due email. Trovato integrando GymOS.
+- **Il riferimento del committente (BT-10) in FatturaPA rendeva il file non valido.** Finiva in
+  `CessionarioCommittente` come `RiferimentoAmministrazione`, che lì lo schema non ha (00200) e
+  che dove esiste (1.2.6, nel cedente) è BT-19, un altro dato. Ora va dove lo mette la mappatura
+  AgID (Regole tecniche v2.4, 2.1.2.5): `CodiceCommessaConvenzione` dell'ordine d'acquisto che
+  copre tutto il documento. Senza un ordine così non si scrive, e la perdita è documentata in
+  `docs/PARSING.md`. Il parser legge la posizione nuova e, per i file già in archivio, la vecchia.
+- **Il giro completo di FatturaPA valida il file contro lo schema prima di rileggerlo.** I due
+  difetti qui sopra passavano perché renderer e parser sbagliavano nello stesso posto.
+
 ## [0.10.0] — 2026-09-25
 
 I documenti intorno alla fattura — e la fattura controllata contro lo schema

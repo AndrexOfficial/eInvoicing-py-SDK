@@ -93,6 +93,33 @@ def _invoice(**kw) -> Invoice:
 # ── the fixture the package has always used, and every block it knows ────
 
 
+def test_a_buyer_with_an_email_is_still_valid():
+    """`CessionarioCommittente` has no `Contatti` in the schema: the buyer's email must not be
+    written there, or SdI discards the file (00200). The seller's `Contatti` is allowed."""
+    buyer = dataclasses.replace(BUYER, email="ap@acme.it")
+    seller = dataclasses.replace(SELLER, email="info@trattoria.it")
+    xml = assert_valid(_invoice(buyer=buyer, seller=seller))
+    root = etree.fromstring(xml)
+    assert not root.findall(".//CessionarioCommittente/Contatti")
+    assert root.findall(".//CedentePrestatore/Contatti/Email")
+
+
+def test_the_buyer_reference_rides_on_the_document_level_order():
+    """BT-10 is `CodiceCommessaConvenzione` of the order covering the whole document (AgID,
+    Regole tecniche v2.4, 2.1.2.5). It used to be written as `RiferimentoAmministrazione` in
+    `CessionarioCommittente`, which has no such element: SdI discards the file (00200)."""
+    xml = assert_valid(_invoice(buyer_reference="UFF-123/Ò", references=[
+        DocumentReference("order", "PO-1", date(2026, 9, 1))]))
+    root = etree.fromstring(xml)
+    assert root.findtext(".//DatiOrdineAcquisto/CodiceCommessaConvenzione") == "UFF-123/Ò"
+    assert not root.findall(".//RiferimentoAmministrazione")
+
+
+def test_without_a_document_level_order_the_buyer_reference_is_left_out():
+    xml = assert_valid(_invoice(buyer_reference="UFF-123"))
+    assert b"UFF-123" not in xml
+
+
 def test_the_full_invoice_is_valid():
     assert_valid(_full())
 
