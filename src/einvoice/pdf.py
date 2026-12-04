@@ -393,13 +393,38 @@ def _resolve_font(texts: Iterable[str], branding: PdfBranding | None) -> str | N
         " Nessun font Unicode di sistema trovato."
     raise PdfFontUnavailable(
         f"Il documento contiene caratteri che nessun font disponibile sa "
-        f"disegnare: {_sample(missing)}.{trovati} "
-        "Passa un TrueType che copra questo alfabeto con "
-        "PdfBranding(font_path='DejaVuSans.ttf'), oppure installalo nel sistema "
-        "(su Debian: fonts-dejavu-core per latino/greco/cirillico/arabo, "
-        "fonts-noto-cjk per giapponese e cinese, fonts-noto-core per il thai). "
-        "Senza, al posto del testo uscirebbero punti interrogativi."
+        f"disegnare: {_sample(missing)}.{trovati} {_font_advice(tried)}"
     )
+
+
+#: Il font di ogni pacchetto di sistema che il messaggio consiglia, col nome
+#: sotto cui compare fra i candidati. Il primo è anche l'esempio proposto per
+#: `PdfBranding.font_path`.
+_FONT_PACKAGES: tuple[tuple[str, str], ...] = (
+    ("DejaVuSans.ttf", "fonts-dejavu-core per latino/greco/cirillico/arabo"),
+    ("NotoSansCJK-Regular.ttc", "fonts-noto-cjk per giapponese e cinese"),
+    ("NotoSansThai-Regular.ttf", "fonts-noto-core per il thai"),
+)
+
+
+def _font_advice(tried: Iterable[str]) -> str:
+    """Che cosa fare quando nessun font copre il documento.
+
+    Si consiglia solo ciò che non è stato provato. Il testo era fisso, e su
+    un'immagine Debian con DejaVu — cioè dove i prodotti girano — diceva
+    «Provati senza successo: DejaVuSans.ttf» e subito dopo proponeva
+    `font_path='DejaVuSans.ttf'` e `fonts-dejavu-core`: rimandava chi legge al
+    font che aveva appena fallito (04/12/2026, visto dalla CI su Linux).
+    """
+    done = set(tried)
+    example = _FONT_PACKAGES[0][0]
+    how = (f"PdfBranding(font_path='{example}')" if example not in done
+           else "PdfBranding(font_path=...)")
+    packages = [label for font, label in _FONT_PACKAGES if font not in done]
+    install = (f", oppure installalo nel sistema (su Debian: {', '.join(packages)})"
+               if packages else "")
+    return (f"Passa un TrueType che copra questo alfabeto con {how}{install}. "
+            "Senza, al posto del testo uscirebbero punti interrogativi.")
 
 
 def _sample(missing: set[str]) -> str:

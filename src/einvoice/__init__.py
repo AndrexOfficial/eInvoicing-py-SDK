@@ -333,7 +333,7 @@ from .transport import (
     transport_for_provider,
 )
 
-__version__ = "0.11.0"
+__version__ = "0.11.1"
 
 __all__ = [
     "business_types",

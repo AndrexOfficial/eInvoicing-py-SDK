@@ -423,8 +423,13 @@ def test_the_error_says_which_fonts_were_tried():
     finally:
         mod._missing_glyphs = original
 
-    assert "Provati senza successo" in str(exc.value)
-    assert "fonts-noto-cjk" in str(exc.value)
+    message = str(exc.value)
+    assert "Provati senza successo" in message
+    # Il pacchetto si consiglia solo dove il suo font non è già fra i provati:
+    # su una macchina con Noto CJK installato proporlo sarebbe rimandare a ciò
+    # che ha appena fallito (04/12/2026).
+    cjk_tried = "NotoSansCJK-Regular.ttc" in message
+    assert ("fonts-noto-cjk" in message) is not cjk_tried
 
 
 # ── chi disegna un PDF proprio ────────────────────────────────────────

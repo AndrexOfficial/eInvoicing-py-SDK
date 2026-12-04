@@ -1,14 +1,22 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+# La licenza qui sotto è un'espressione SPDX (PEP 639), che setuptools legge
+# dalla 77. La forma di prima, `license = { text = "MIT" }` col classifier,
+# è deprecata, e setuptools 84 avvisa che dal 18/02/2027 le build che la usano
+# non sono più supportate. Chi installa da un tag git costruisce ogni volta con
+# l'ultimo setuptools: a rompersi sarebbe stata l'installazione nei prodotti.
+# `wheel` non serve più fra i requisiti: la build isolata riesce col solo
+# setuptools (04/12/2026).
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "einvoice"
-version = "0.11.0"
+version = "0.11.1"
 description = "Standalone, reusable e-invoicing engine for the EU-27, the UK, Switzerland and the US: EN 16931 in both syntaxes (UBL Peppol BIS 3.0 and UN/CEFACT CII for Factur-X / ZUGFeRD / Chorus Pro) plus FatturaPA/SdI, national CIUS selection (XRechnung, NLCIUS, CIUS-RO), 30 country profiles with check-digit tax-id validation and e-invoicing regime data, CAdES (.p7m) signing, conservation export, and presets for 25 platforms (Fiscozen, Storecove, Aruba, FattureInCloud, Chorus Pro, …)."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "einvoice contributors" }]
 keywords = [
     "fatturapa", "fatturazione-elettronica", "sdi", "e-invoice", "einvoicing",
@@ -19,7 +27,7 @@ keywords = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    # La licenza sta in `license`: il classifier è deprecato (PEP 639).
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -38,12 +46,12 @@ dependencies = []
 
 [project.optional-dependencies]
 providers = ["httpx>=0.29.0"]
-signing = ["cryptography>=51.0.0"]
+signing = ["cryptography>=51.0.1"]
 # Il PDF è la copia che legge una persona, non il documento fiscale:
 # chi emette solo XML non se la porta dietro.
 pdf = ["reportlab>=5.1.3"]
-all = ["httpx>=0.29.0", "cryptography>=51.0.0", "reportlab>=5.1.3"]
-dev = ["httpx>=0.29.0", "cryptography>=51.0.0", "pytest>=9.2.0", "ruff>=0.17.6", "mypy>=2.4.1",
+all = ["httpx>=0.29.0", "cryptography>=51.0.1", "reportlab>=5.1.3"]
+dev = ["httpx>=0.29.0", "cryptography>=51.0.1", "pytest>=9.2.0", "ruff>=0.17.6", "mypy>=2.4.1",
        # Solo per il test che prova che print_receipt guida davvero
        # l'interfaccia di python-escpos (il loro Dummy raccoglie i byte).
        # Il core resta senza dipendenze: il modulo non la importa mai.

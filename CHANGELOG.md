@@ -4,6 +4,32 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1] — 2026-12-04
+
+### Fixed
+
+- **Il messaggio «nessun font disponibile» consigliava il font che aveva appena fallito.** Su
+  un'immagine Debian con DejaVu, cioè dove i prodotti girano, diceva «Provati senza successo:
+  DejaVuSans.ttf» e subito dopo proponeva `PdfBranding(font_path='DejaVuSans.ttf')` e il
+  pacchetto `fonts-dejavu-core`. Ora consiglia solo ciò che non è stato provato: l'esempio e i
+  pacchetti di sistema si scelgono guardando i font tentati.
+- **La CI della 0.11.0 era rossa nei tre job dei test.** La prova di quel messaggio contava il
+  nome del font in tutto il testo: verde su un Mac, dove il font provato è Arial Unicode, rossa
+  su Linux, dove si chiama come l'esempio del consiglio. Ora legge l'elenco dei font provati, e
+  una prova nuova guarda il consiglio con nomi che non dipendono dalla macchina. Per chi usa la
+  0.11.0 non cambia nessun documento: cambia il testo di un errore.
+
+### Changed
+
+- **La licenza è un'espressione SPDX (PEP 639)**: `license = "MIT"` e `license-files`, senza il
+  classifier. La forma di prima è deprecata e setuptools avvisa che dal 18/02/2027 le build che
+  la usano non sono più supportate. Riguarda chi installa da un tag git, che costruisce ogni
+  volta con l'ultimo setuptools: **le versioni fino alla 0.11.0 hanno la forma vecchia**, quindi
+  i prodotti vanno portati almeno a questa prima di quella data.
+- Requisiti di build: `setuptools>=84.2.1`, senza più `wheel`.
+- `cryptography>=51.0.1`. La 51.0.0 rifiutava chiavi e token Fernet col base64 non canonico o
+  con spazi: il pacchetto non usa Fernet, i prodotti che lo installano sì.
+
 ## [0.11.0] — 2026-12-04
 
 Un ambiente di prova che applica le regole di ogni paese — e i difetti che ha

@@ -590,11 +590,55 @@ def test_the_pdf_font_error_names_what_the_tried_fonts_lack(monkeypatch, tmp_pat
     with pytest.raises(pdf.PdfFontUnavailable) as raised:
         pdf.font_for_text(["Ăă \U0001F355"])       # Romanian letters and a slice of pizza
     message = str(raised.value)
-    # Named once, however many paths it was found under.
-    assert message.count(os.path.basename(base)) == 1
+    name = os.path.basename(base)
+    # Named once among the fonts tried, however many paths it was found under.
+    tried = message.split("Provati senza successo: ")[1].split(". ")[0]
+    assert tried.split(", ") == [name]
     # Ă and ă are in every candidate: what it lacks is the pizza.
     assert "\U0001f355" in message.lower() or "🍕" in message
     assert "Ă" not in message.split("Provati")[0]
+
+
+def test_the_pdf_font_advice_never_recommends_what_was_just_tried(monkeypatch):
+    """«Provati senza successo: DejaVuSans.ttf. Passa un TrueType … con
+    PdfBranding(font_path='DejaVuSans.ttf') … fonts-dejavu-core»: on a Debian
+    image, where DejaVu is the system font, the advice sent the reader back to
+    the font that had just failed. It is also why the test above, which counted
+    the name in the whole message, was green on a Mac and red in CI: there the
+    font tried has the very name the advice gave as its example."""
+    import einvoice.pdf as pdf
+
+    on_debian = pdf._font_advice(["DejaVuSans.ttf"])
+    assert "DejaVu" not in on_debian and "fonts-dejavu-core" not in on_debian
+    assert "PdfBranding(font_path=" in on_debian
+    assert "fonts-noto-cjk" in on_debian and "fonts-noto-core" in on_debian
+
+    all_tried = pdf._font_advice([font for font, _ in pdf._FONT_PACKAGES])
+    assert "PdfBranding(font_path=" in all_tried
+    assert "installalo" not in all_tried and "fonts-" not in all_tried
+
+    # Nothing tried, or fonts no package here provides: the full advice.
+    for tried in ([], ["Arial Unicode.ttf"]):
+        full = pdf._font_advice(tried)
+        assert "PdfBranding(font_path='DejaVuSans.ttf')" in full
+        assert all(label in full for _, label in pdf._FONT_PACKAGES)
+
+    # And the message is built from the fonts really tried, on any machine:
+    # the first system font here stands in for DejaVu on Linux.
+    pytest.importorskip("reportlab")
+    base = next((path for path in pdf.SYSTEM_FONT_CANDIDATES if os.path.isfile(path)), None)
+    if base is None:
+        pytest.skip("nessun font di sistema su questa macchina")
+    name = os.path.basename(base)
+    monkeypatch.setattr(pdf, "SYSTEM_FONT_CANDIDATES", (base,))
+    monkeypatch.setattr(pdf, "_FONT_PACKAGES", ((name, "pacchetto-del-font-provato"),
+                                                ("Altro.ttf", "pacchetto-di-un-altro-font")))
+    with pytest.raises(pdf.PdfFontUnavailable) as raised:
+        pdf.font_for_text(["\U0001F355"])
+    message = str(raised.value)
+    assert message.count(name) == 1
+    assert "pacchetto-del-font-provato" not in message
+    assert "pacchetto-di-un-altro-font" in message
 
 
 # ── 0.11.0: ciò che l'ambiente di mock ha fatto emergere ──────────────────
