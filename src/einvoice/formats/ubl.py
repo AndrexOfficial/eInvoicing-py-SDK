@@ -110,12 +110,24 @@ def _party(parent: ET.Element, party: Party, tax_scheme: str = "VAT") -> None:
     ple = _e(p, "cac:PartyLegalEntity")
     _e(ple, "cbc:RegistrationName", party.display_name())
     if party.registration_number:
-        _e(ple, "cbc:CompanyID", party.registration_number)
+        scheme = party.legal_id_scheme()
+        if scheme:
+            _e(ple, "cbc:CompanyID", "".join(party.registration_number.split()),
+               schemeID=scheme)
+        else:
+            _e(ple, "cbc:CompanyID", party.registration_number)
     # BG-6 / BG-9 contact. The email is how a human chases a query about the
     # invoice, and dropping it silently made the document less useful than the
     # data it was built from. Sequence: Contact follows PartyLegalEntity.
-    if party.email or party.pec:
-        _e(_e(p, "cac:Contact"), "cbc:ElectronicMail", party.email or party.pec)
+    mail = party.email or party.pec
+    if mail or party.phone or party.contact_name:
+        contact = _e(p, "cac:Contact")
+        if party.contact_name:
+            _e(contact, "cbc:Name", party.contact_name)
+        if party.phone:
+            _e(contact, "cbc:Telephone", party.phone)
+        if mail:
+            _e(contact, "cbc:ElectronicMail", mail)
 
 
 def _allowance_charge(parent: ET.Element, *, is_charge: bool, amount, currency: str,

@@ -60,7 +60,12 @@ def test_enriched_blocks_present():
     assert doc.find("DatiRitenuta/ImportoRitenuta").text == "20.00"
     assert doc.find("DatiRitenuta/TipoRitenuta").text == "RT01"
     assert doc.find("DatiBollo/ImportoBollo").text == "2.00"
-    assert doc.find("ScontoMaggiorazione/Tipo").text == "SC"
+    # Lo sconto di documento è una RIGA (TipoCessionePrestazione SC), non più il
+    # blocco 2.1.1.8: è l'unica forma che il controllo 00422 di SdI conta.
+    assert doc.find("ScontoMaggiorazione") is None
+    sconto = [d for d in root.findall("FatturaElettronicaBody/DatiBeniServizi/DettaglioLinee")
+              if d.findtext("TipoCessionePrestazione") == "SC"]
+    assert len(sconto) == 1 and sconto[0].findtext("PrezzoTotale").startswith("-")
     assert root.findtext("FatturaElettronicaBody/DatiGenerali/DatiOrdineAcquisto/IdDocumento") == "ORD-1"
 
 
@@ -110,7 +115,7 @@ def test_full_dati_generali_documento_order_and_content():
     doc = root.find("FatturaElettronicaBody/DatiGenerali/DatiGeneraliDocumento")
     assert [el.tag for el in doc] == [
         "TipoDocumento", "Divisa", "Data", "Numero", "DatiRitenuta", "DatiBollo",
-        "DatiCassaPrevidenziale", "ScontoMaggiorazione", "ImportoTotaleDocumento",
+        "DatiCassaPrevidenziale", "ImportoTotaleDocumento",
         "Arrotondamento", "Causale", "Art73",
     ]
     assert doc.findtext("TipoDocumento") == "TD24"

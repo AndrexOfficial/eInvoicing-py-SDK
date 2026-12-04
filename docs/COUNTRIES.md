@@ -34,7 +34,7 @@ einvoice countries CH       # dettaglio completo, in JSON
 | FR | France | ubl | chorus | mandatory | phased | checksum | 20 / 10 / 5.5 / 2.1 | EUR | ✅ |
 | GB | United Kingdom | ubl | peppol | voluntary | voluntary | checksum | 20 / 5 | GBP | ✅ |
 | GR | Ελλάδα | ubl | mydata | mandatory | phased | checksum | 24 / 13 / 6 | EUR | ✅ |
-| HR | Hrvatska | ubl | peppol | mandatory | voluntary | checksum | 25 / 13 / 5 | EUR | ✅ |
+| HR | Hrvatska | ubl | peppol | mandatory | mandatory | checksum | 25 / 13 / 5 | EUR | ⚠️ EN 16931 con estensioni HR |
 | HU | Magyarország | ubl | rtir | mandatory | voluntary | checksum | 27 / 18 / 5 | HUF | ✅ |
 | IE | Ireland | ubl | peppol | mandatory | voluntary | checksum | 23 / 13.5 / 9 / 4.8 | EUR | ✅ |
 | IT | Italia | fatturapa | sdi | mandatory | mandatory | checksum | 22 / 10 / 5 / 4 | EUR | ✅ |
@@ -43,7 +43,7 @@ einvoice countries CH       # dettaglio completo, in JSON
 | LV | Latvija | ubl | peppol | mandatory | voluntary | structural | 21 / 12 / 5 | EUR | ✅ |
 | MT | Malta | ubl | peppol | mandatory | voluntary | structural | 18 / 12 / 7 / 5 | EUR | ✅ |
 | NL | Nederland | ubl | peppol | mandatory | voluntary | structural | 21 / 9 | EUR | ✅ |
-| PL | Polska | ubl | ksef | mandatory | phased | checksum | 23 / 8 / 5 | PLN | ⚠️ KSeF FA(2) XML |
+| PL | Polska | ubl | ksef | mandatory | mandatory | checksum | 23 / 8 / 5 | PLN | ⚠️ KSeF FA(3) XML |
 | PT | Portugal | ubl | peppol | mandatory | voluntary | checksum | 23 / 13 / 6 | EUR | ✅ |
 | RO | România | ubl | efactura | mandatory | mandatory | structural | 21 / 11 | RON | ✅ |
 | SE | Sverige | ubl | peppol | mandatory | voluntary | checksum | 25 / 12 / 6 | SEK | ✅ |
@@ -101,12 +101,28 @@ fattura elettronica: non è un formato che questo pacchetto debba emettere.
 
 ### Polonia e Spagna — non coperte, e lo diciamo
 
-- **KSeF** accetta solo il formato nazionale **FA(2)**.
+- **KSeF** accetta solo il formato nazionale **FA(3)** (KSeF 2.0: obbligatorio
+  dal 1° febbraio 2026 per i grandi contribuenti, dal 1° aprile 2026 per tutti).
 - **FACe** accetta solo **Facturae 3.2.x**.
 
 Nessuno dei due è UBL. Il pacchetto genera EN 16931 valido, ma per il mandato
 domestico serve un convertitore o un provider che produca il formato nazionale
 (B2Brouter ed EDICOM sono nei preset proprio per questo).
+
+### Croazia — obbligo dal 2026, con estensioni proprie
+
+Fiskalizacija 2.0: dal 1° gennaio 2026 i soggetti IVA emettono e ricevono
+eRačun fra imprese; gli altri ricevono dal 2026 ed emettono dal 2027. Il
+documento è EN 16931 **con le estensioni croate**, che questo pacchetto non
+scrive: il profilo lo dichiara (`regime.national_format`) invece di lasciar
+credere il contrario.
+
+### Romania — la CIUS-RO anche fra imprese
+
+e-Factura è obbligatoria B2B come B2G, quindi `renderer_for_country("RO")`
+dichiara la CIUS-RO **sempre**, non solo con `b2g=True`. L'indirizzo romeno
+vuole il județ col codice ISO 3166-2 (`RO-CJ`) e, per Bucarest, il settore come
+città: `check()` lo segnala.
 
 ### Ungheria e Grecia — reporting, non fatturazione
 

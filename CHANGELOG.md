@@ -4,6 +4,137 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] — 2026-12-04
+
+Un ambiente di prova che applica le regole di ogni paese — e i difetti che ha
+trovato nel pacchetto stesso, usato come oracolo sui documenti che scrive.
+
+### Added
+
+- **`einvoice.mock`** — un ambiente di mock che si comporta come le reti vere.
+  `MockEnvironment.simulate(invoice)` valida, rende nel formato del paese,
+  applica le regole della rete, segue il suo percorso e restituisce eventi,
+  rilievi, ricevute e lo storico del ciclo di vita. Dieci percorsi per i trenta
+  paesi (`sdi.b2b`, `sdi.pa`, `peppol`, `ksef`, `fr.pdp`, `chorus`, `face`,
+  `efactura`, `mydata`, `rtir`), quattordici scenari con lo stesso nome su ogni
+  rete (`delivered`, `rejected:00404`, `not_delivered`, `refused`,
+  `deadline_passed`, `stuck`, `timeout`…), un orologio simulato (`MockClock`)
+  per far passare i quindici giorni di una decorrenza dei termini in una riga.
+  L'identificativo restituito porta con sé percorso, scenario e istante: lo
+  stato si ricalcola **in qualunque processo**, senza memoria. Zero dipendenze.
+  Vedi `docs/MOCK.md`.
+- **`get_transport("mock")`** (alias `sandbox`) — lo stesso ambiente dietro
+  l'interfaccia di ogni canale: il codice di produzione si prova senza cambiarlo.
+- **`check_sdi_file(xml)`** — i controlli dell'Appendice 1 delle specifiche
+  tecniche 1.9 rifatti **sul file**, coi codici e le tolleranze ufficiali
+  (00400–00476, 00300–00330 per ciò che si può sapere dal dato, 00001–00003,
+  00404/00409 con un registro). Vale per la fattura ordinaria e la semplificata.
+- **`build_receipt(…)`** — le ricevute SdI (RC, NS, MC, NE, DT, AT, MT) nella
+  forma degli schemi ufficiali, per i due flussi. I test le validano contro
+  `MessaggiFatturaTypes_v1.0.xsd` e `MessaggiTypes_v1.1.xsd`, ora fra gli schemi
+  del repository. Ogni ricevuta dice di essere simulata nel campo `Note` e
+  nell'`Id` della firma, che ha la struttura dello schema e nessun valore.
+- **Regole delle altre reti** — EN 16931 (BR-01…BR-16, BR-CO-10…BR-CO-26, regole
+  per categoria IVA), Peppol BIS, XRechnung (BR-DE), NLCIUS (BR-NL), CIUS-RO,
+  rilette dal file UBL o CII. Non è uno Schematron, e lo dice.
+- **`MockRegister`** — un registratore di cassa simulato: numerazione
+  `NNNN-NNNN`, resi entro il venduto, annulli, chiusura giornaliera con l'esito
+  della trasmissione, guasti a comando. Segue il regime di cassa del paese.
+- **Fattura semplificata (FSM10)** — `TD07`, `TD08` e `TD09` escono nello schema
+  `FatturaElettronicaSemplificata` (validato contro `Schema_VFSM10_v1.0.2.xsd`):
+  il tipo decide lo schema. Cessionario identificato dal solo codice fiscale o
+  partita IVA, importi IVA inclusa che sommano al totale della fattura, limite
+  di 400 euro con le sue eccezioni, lettura (`parse_invoice`) e PDF col titolo
+  giusto. Prima il renderer la rifiutava.
+- **`einvoice.commerce`** — ciò che un'attività emette oltre alla fattura
+  semplice: `advance_invoice` (TD02, ripartito sulle aliquote),
+  `balance_invoice` (il saldo con lo storno degli acconti), `debit_note_for`
+  (TD05/TD09), `invoice_from_receipt` (la fattura dopo lo scontrino, col suo
+  totale al centesimo), `refund` (nota di credito o documento di reso secondo
+  l'originale), `NumberFormat` e `check_sequence` (forma del numero; buchi,
+  doppioni, date che tornano indietro), `daily_takings` (incassi netti per
+  aliquota e per mezzo di pagamento). Vedi `docs/COMMERCE.md`.
+- **Resi e annulli al banco** — `CommercialDocument.kind` (`sale` / `return` /
+  `void`), `return_document(…)` con le quantità già rese, `void_document(…)`,
+  `refers_to`, `customer_tax_id` (lo scontrino parlante); in stampa nelle 31
+  lingue. `receipt_to_dict` / `receipt_from_dict`.
+- **`DocumentKind.DEBIT_NOTE`** — la nota di debito è un tipo di documento a sé
+  (`document_kind`, `document_to_dict`): prima rispondeva «invoice».
+- **`einvoice.sdi_codes`** — l'elenco completo dei 64 codici di scarto, ognuno
+  con la descrizione e un'indicazione operativa: `describe_sdi_error("00404")`.
+- **`validate_codice_fiscale`** — carattere di controllo e omocodia.
+- **`Party.phone` e `Party.contact_name`** (BT-41/BT-42), scritti e riletti in
+  UBL, CII e — il telefono — FatturaPA.
+- **`einvoice mock`** nella CLI: percorso ed esito di una fattura, ogni scenario
+  (`--all`), le sole regole su un XML già reso (`--xml`), la tabella dei percorsi
+  (`--workflows`), il significato di uno scarto (`--code`). Esce 1 se scartata.
+- 12 voci nuove nel catalogo, in 31 lingue.
+
+### Fixed
+
+- **Lo sconto di documento in FatturaPA faceva scartare la fattura.** Usciva
+  nel blocco `ScontoMaggiorazione` di `DatiGeneraliDocumento` (2.1.1.8) mentre
+  il riepilogo portava l'imponibile già ridotto. SdI ricalcola quell'imponibile
+  dalle sole righe (controllo **00422**, tolleranza 1 euro) e quel blocco nella
+  formula non c'è: sopra un euro di sconto il file era uno scarto, e lo schema —
+  che guarda la forma — non poteva dirlo. Ora è una **riga** tipizzata
+  (`TipoCessionePrestazione` `SC`/`AC`) con l'aliquota che riduce; in lettura
+  torna uno sconto di documento, con la sua aliquota. I file nella vecchia forma
+  si leggono ancora.
+- **Una XRechnung non si poteva costruire, solo vedersela rifiutare.** Il
+  modello non aveva il nome né il telefono del contatto del venditore, che la
+  CIUS tedesca pretende (BR-DE-5, BR-DE-6).
+- **Una fattura romena fra imprese usciva senza la CIUS-RO.** e-Factura la
+  vuole B2B come B2G; veniva dichiarata solo con `b2g=True`. `check()` segnala
+  l'indirizzo romeno senza il codice del județ.
+- **Il numero KvK (NL) e il SIRET (FR) uscivano senza schema.** NLCIUS vuole
+  l'identificativo legale etichettato 0106/0190 (BR-NL-1), Chorus Pro trova il
+  destinatario dal SIRET etichettato 0009.
+- **Una ricevuta di impossibilità di recapito non si leggeva.** È la ricevuta di
+  ogni fattura a un consumatore senza canale; `parse_sdi_receipt` sollevava
+  «radice non riconosciuta». Letti anche `FileMetadati`, `MetadatiInvioFile` e
+  `ScartoEsitoCommittente`.
+- **La ricevuta di consegna portava l'ora di ricezione, non quella di consegna**
+  (`DataOraConsegna`, T1); `received_at` ora porta T0. Il nome del destinatario
+  finiva nello storico come messaggio dell'esito.
+- **`Lifecycle.apply` sollevava su ciò che una rete fa di continuo**: la stessa
+  ricevuta due volte, una in ritardo, l'attestazione dopo una mancata consegna.
+  Ora la registra come `ignored` e lo stato non torna indietro. `transition()`
+  resta severa.
+- **Fuori dall'Italia un consumatore non si poteva fatturare**: al cessionario
+  veniva chiesto un identificativo fiscale che solo SdI pretende.
+- **Una maggiorazione di documento a un'aliquota che nessuna riga usa tornava,
+  alla rilettura, sull'aliquota della prima riga** — con un'IVA diversa.
+- **Mancavano il tipo `TD29`** (specifiche 1.9) e i controlli 00472–00475.
+- **La scadenza del certificato di firma era confrontata con la data locale**
+  invece che con quella UTC del certificato.
+- **Un codice sullo scontrino veniva tagliato in stampa** su carta stretta o
+  con un'etichetta lunga: codice lotteria, matricola, codice fiscale. Si
+  accorcia l'etichetta, mai il dato.
+- **Il PDF in romeno falliva su macOS** per un font che non ha Ș e ț; il
+  messaggio elencava caratteri che il font disegna benissimo.
+- `vat_summary()` su un documento senza righe.
+
+### Changed
+
+- **Regimi aggiornati** e verificati sulle fonti il 2026-12-04: la Polonia usa
+  **FA(3)** ed è obbligatoria per tutti dal 1° aprile 2026; la Croazia ha la
+  fattura elettronica fra imprese obbligatoria dal 1° gennaio 2026, con
+  estensioni nazionali che il pacchetto non scrive (`national_format`).
+- Dipendenze di sviluppo ed extra all'ultima versione: `httpx>=0.29.0`,
+  `cryptography>=51.0.0`, `reportlab>=5.1.3`, `lxml>=6.2.1`, `pytest>=9.2.0`,
+  `ruff>=0.17.6`, `mypy>=2.4.1`. Il core resta senza dipendenze.
+
+### Per chi aggiorna
+
+- Una fattura con `allowances_charges` produce un XML FatturaPA diverso (una
+  riga in più, nessun blocco 2.1.1.8) e gli stessi totali.
+- `TD07`–`TD09` non sollevano più `RenderError`: producono la semplificata.
+- `renderer_for_country("RO")` dichiara la CIUS-RO senza `b2g=True`.
+- `SdiReceipt.at` di una RC è l'ora di consegna; quella di ricezione è
+  `received_at`. `AttestazioneTrasmissioneFattura` è `NOT_DELIVERED`.
+- `Lifecycle.apply` non solleva più `IllegalTransition`.
+
 ## [0.10.1] — 2026-10-04
 
 ### Fixed

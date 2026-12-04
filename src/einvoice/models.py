@@ -128,6 +128,13 @@ class Party:
     endpoint_id: str | None = None    # Peppol participant id (explicit)
     endpoint_scheme: str | None = None  # Peppol EAS, e.g. "0211" / "9930"
     registration_number: str | None = None  # REA / registro imprese
+    #: BT-42 / BT-57. A contact telephone, as a person would dial it.
+    phone: str | None = None
+    #: BT-41 / BT-56. Who to ask about the invoice: a person or an office.
+    #: With the telephone it is what XRechnung demands of every seller
+    #: (BR-DE-5, BR-DE-6): without the two fields a document declaring that
+    #: CIUS could not be built at all, only rejected.
+    contact_name: str | None = None
 
     def display_name(self) -> str:
         if self.name:
@@ -179,6 +186,25 @@ class Party:
             return f"{_vies_prefix(self.country_code)}{bare}"
         return bare
 
+    def legal_id_scheme(self) -> str | None:
+        """The ISO 6523 ICD of :attr:`registration_number`, where the country's
+        rules name one (``schemeID`` of BT-30 / BT-47).
+
+        Only where a receiver actually tells identifiers apart by it: the Dutch
+        NLCIUS demands a KvK (0106) or OIN (0190) number so labelled (BR-NL-1),
+        and Chorus Pro finds the recipient by a SIRET labelled 0009. Elsewhere
+        the scheme is left out — writing a guessed one is worse than writing
+        none, because a wrong scheme makes a right number unfindable.
+        """
+        digits = "".join((self.registration_number or "").split())
+        if not digits.isdigit():
+            return None
+        if self.country_code == "NL":
+            return {8: "0106", 20: "0190"}.get(len(digits))
+        if self.country_code == "FR":
+            return {9: "0002", 14: "0009"}.get(len(digits))
+        return None
+
     @property
     def postal_address(self) -> Address:
         """The address, guaranteed present.
@@ -193,10 +219,30 @@ class Party:
             raise ValidationError(f"{self.display_name()}: indirizzo mancante")
         return self.address
 
-    def validate(self, *, role: str) -> None:
+    def validate(self, *, role: str, require_tax_id: bool = True,
+                 identification_only: bool = False) -> None:
+        """What every party needs: a name and an address — and, unless the
+        caller says otherwise, a fiscal identifier.
+
+        ``identification_only=True`` is the buyer of a *simplified* invoice
+        (art. 21-bis DPR 633/72): the law asks for a VAT number or a codice
+        fiscale and nothing else, which is the whole point of the document —
+        a customer at the till gives a number, not a registered office.
+
+        ``require_tax_id=False`` is for the BUYER of a seller whose country
+        does not ask for one. A consumer has no VAT number, and outside Italy
+        nothing obliges an invoice to carry any identifier for them (EN 16931
+        makes BT-48 optional): demanding it here refused every B2C invoice of
+        a German, French or British seller. Italy does require it — SdI
+        discards the file otherwise (00417) — and its profile says so.
+        """
+        if identification_only:
+            if not (self.vat_number or self.tax_code):
+                raise ValidationError(f"{role}: serve P.IVA oppure Codice Fiscale")
+            return
         if not (self.name or (self.first_name and self.last_name)):
             raise ValidationError(f"{role}: serve Denominazione oppure Nome + Cognome")
-        if not (self.vat_number or self.tax_code):
+        if require_tax_id and not (self.vat_number or self.tax_code):
             raise ValidationError(f"{role}: serve P.IVA oppure Codice Fiscale")
         if self.address is None:
             raise ValidationError(f"{role}: indirizzo mancante")
@@ -490,7 +536,10 @@ class _TotalsMixin:
         # Apply document-level allowances/charges to their rate bucket
         # (default to the first/most-common rate when unspecified).
         for ac in self.allowances_charges:
-            rate = ac.vat_rate if ac.vat_rate is not None else self.lines[0].vat_rate
+            # No lines at all is a draft, or a document `check()` is looking at
+            # precisely because it is broken: it must still add up to a number.
+            rate = ac.vat_rate if ac.vat_rate is not None else (
+                self.lines[0].vat_rate if self.lines else Decimal("0"))
             prefix = f"{rate:.2f}|"
             key = next((k for k in order if k.startswith(prefix)), None)
             if key is None:
@@ -514,6 +563,25 @@ class _TotalsMixin:
             )
             out.append(VatSummary(rate, taxable, tax, nature, reason))
         return out
+
+    def allowance_bucket(self, ac: AllowanceCharge) -> tuple[Decimal, VatNature | None]:
+        """The ``(rate, nature)`` riepilogo a document allowance/charge falls into.
+
+        The same choice :meth:`vat_summary` makes, exposed so a renderer that
+        has to write the allowance *as a line* (FatturaPA: SdI recomputes the
+        taxable amount from the lines alone, check 00422) puts it in the very
+        bucket the totals put it in. Two readings of "which rate" would be two
+        different invoices.
+        """
+        rate = ac.vat_rate if ac.vat_rate is not None else (
+            self.lines[0].vat_rate if self.lines else Decimal("0"))
+        for ln in self.lines:
+            if ln.vat_rate == rate:
+                return rate, ln.nature
+        for fund in self.funds:
+            if fund.vat_rate == rate:
+                return rate, fund.nature
+        return rate, None
 
     def lines_total(self) -> Decimal:
         """Somma dei totali riga (UBL ``LineExtensionAmount``, BR-CO-10)."""
@@ -618,8 +686,11 @@ class Invoice(_TotalsMixin):
         """
         from .countries import profile_for
 
+        profile = profile_for(self.seller.country_code)
         self.seller.validate(role="Cedente/Prestatore")
-        self.buyer.validate(role="Cessionario/Committente")
+        self.buyer.validate(role="Cessionario/Committente",
+                            require_tax_id=profile.buyer_tax_id_required,
+                            identification_only=self.document_type.is_simplified)
         if not self.lines:
             raise ValidationError("La fattura deve avere almeno una riga")
         if not self.number:
@@ -635,7 +706,7 @@ class Invoice(_TotalsMixin):
                         f"esiste (il documento ha {len(self.lines)} righe)")
         if self.transport is not None:
             self.transport.validate()
-        profile_for(self.seller.country_code).validate_invoice(self)
+        profile.validate_invoice(self)
 
     def check(self) -> list[Advisory]:
         """Non-fatal findings: things worth a human look before sending.

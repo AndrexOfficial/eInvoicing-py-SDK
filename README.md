@@ -33,8 +33,9 @@ Invoice + Lifecycle    →     fatturapa                →      file · aruba
 
 ### Cosa è supportato
 
-**Italia (FatturaPA 1.2.2 / SdI)** — liste codici complete: `TipoDocumento`
-TD01–TD06 + TD16–TD28 (inclusa la **TD24 differita** per la ristorazione),
+**Italia (FatturaPA 1.2.3 / SdI)** — liste codici complete: `TipoDocumento`
+TD01–TD09 + TD16–TD29 (inclusa la **TD24 differita** per la ristorazione e la
+**fattura semplificata** FSM10 per le vendite al banco fino a 400 euro),
 `Natura` N1–N7 con i sotto-codici puntati post-2021, `ModalitaPagamento`
 MP01–MP23, `RegimeFiscale` validato (RF01–RF20). Blocchi: ritenuta, bollo,
 **cassa previdenziale**, sconto/maggiorazione di documento **e di linea**,
@@ -187,6 +188,36 @@ semplificata (`TD07`/`TD08`/`TD09`) e i due rilievi che `check()` produce:
 
 La nota di credito si può anche **costruire dalla fattura**, con l'IVA ripartita
 sulle aliquote giuste: `credit_note_for(invoice, number=…, date=…, amount=…)`.
+
+### Acconti, saldi, fattura al banco, resi
+
+Ciò che un'attività emette oltre alla fattura semplice, ognuno con le sue regole:
+
+```python
+acconto = advance_invoice(preventivo, number="40/2026", date=oggi, percent=30)   # TD02
+saldo = balance_invoice(preventivo, [acconto], number="51/2026", date=consegna)   # con lo storno
+fattura = invoice_from_receipt(scontrino, seller=…, buyer=…, number=…, date=…)    # TD07 se basta
+nota = debit_note_for(fattura, number=…, date=…, amount="100")                    # TD05
+reso = scontrino.return_document(number=…, date=…, lines={0: 1})                  # reso merce
+giornata = daily_takings(scontrini)                                               # incassi netti
+```
+
+L'acconto è ripartito sulle aliquote del documento, il saldo ridà il preventivo
+imposta per imposta, la fattura dopo lo scontrino ha il totale dello scontrino al
+centesimo. Tutto in [docs/COMMERCE.md](docs/COMMERCE.md).
+
+### Provare senza trasmettere: l'ambiente di mock
+
+```python
+from einvoice.mock import MockEnvironment
+
+run = MockEnvironment().simulate(invoice)      # o get_transport("mock") nel motore
+run.state, run.findings, run.receipts
+```
+
+Applica le regole della rete del paese (i controlli SdI coi loro codici, EN
+16931, Peppol, XRechnung…), segue il suo percorso e restituisce le ricevute:
+trenta paesi, dieci percorsi, nessuna dipendenza. [docs/MOCK.md](docs/MOCK.md).
 
 ### Preventivi, pro forma e DDT
 
@@ -594,6 +625,8 @@ leggono, è supportato a metà. Dettagli in [docs/SETUP.md](docs/SETUP.md).
 - [docs/PARSING.md](docs/PARSING.md) — leggere una fattura ricevuta: cosa sopravvive e cosa no
 - [docs/CORRECTIONS.md](docs/CORRECTIONS.md) — note di credito, note di debito e resi
 - [docs/DOCUMENTS.md](docs/DOCUMENTS.md) — preventivi, pro forma, DDT, fattura differita, nota di credito dalla fattura
+- [docs/COMMERCE.md](docs/COMMERCE.md) — acconti e saldi, fattura semplificata, fattura dopo lo scontrino, note di debito, resi e annulli, numerazione, incassi di giornata
+- [docs/MOCK.md](docs/MOCK.md) — l'ambiente di mock: regole e percorsi di ogni paese, ricevute, registratore di cassa simulato
 - [docs/SIGNING.md](docs/SIGNING.md) — firma CAdES, certificati, scadenze, conservazione
 - [CONTRIBUTING.md](CONTRIBUTING.md) — regole di progetto (core senza dipendenze, Decimal, profili paese)
 - [CHANGELOG.md](CHANGELOG.md) — cronologia versioni
@@ -602,7 +635,7 @@ leggono, è supportato a metà. Dettagli in [docs/SETUP.md](docs/SETUP.md).
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 3859 test, ~4 s — incluso lo schema XSD ufficiale FatturaPA
+pytest -q          # 4291 test, ~5 s — inclusi gli schemi XSD ufficiali (fattura, semplificata, ricevute)
 mypy               # pulito, ed è imposto in CI
 ruff check .
 ```

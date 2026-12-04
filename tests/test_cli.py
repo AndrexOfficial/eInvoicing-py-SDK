@@ -376,3 +376,75 @@ def test_pos_shows_where_the_mapping_is_a_compromise(capsys):
     assert main(["pos"]) == 0
     out = capsys.readouterr().out
     assert "MP01" in out and "meal_voucher" in out
+
+
+# ── mock ──────────────────────────────────────────────────────────────────
+
+
+def test_mock_follows_an_invoice_to_its_outcome(invoice_file, capsys):
+    assert main(["mock", invoice_file]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "sdi.b2b" in out and "Ricevuta di consegna" in out
+    assert "stato finale: delivered" in out
+
+
+def test_mock_exits_with_a_finding_when_the_network_discards(invoice_file, capsys):
+    """In a pipeline it is a check like any other: a discarded file fails it."""
+    assert main(["mock", invoice_file, "--scenario", "rejected:00404"]) == EXIT_INVALID
+    out = capsys.readouterr().out
+    assert "SCARTO  [00404] Fattura duplicata" in out and "stato finale: rejected" in out
+
+
+def test_mock_json_and_receipts(invoice_file, tmp_path, capsys):
+    target = tmp_path / "ricevute"
+    assert main(["mock", invoice_file, "--json", "--receipts", str(target)]) == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    assert data["state"] == "delivered" and data["workflow"] == "sdi.b2b"
+    assert [event["key"] for event in data["events"]] == ["T0", "RC"]
+    saved = sorted(path.name for path in target.iterdir())
+    assert saved == ["IT07643520567_00001_RC_002.xml"]
+
+    from einvoice import parse_sdi_receipt
+    assert parse_sdi_receipt((target / saved[0]).read_bytes()).kind == "RC"
+
+
+def test_mock_runs_every_scenario_of_the_network(invoice_file, capsys):
+    assert main(["mock", invoice_file, "--all"]) == EXIT_OK
+    lines = capsys.readouterr().out.splitlines()
+    names = [line.split()[0] for line in lines]
+    assert {"delivered", "rejected", "not_delivered", "stuck", "error"} <= set(names)
+    assert any(line.startswith("rejected") and "T0 → NS" in line for line in lines)
+
+
+def test_mock_checks_a_file_that_is_already_rendered(invoice_file, tmp_path, capsys):
+    xml = tmp_path / "IT07643520567_00001.xml"
+    assert main(["render", invoice_file, "-o", str(xml)]) == EXIT_OK
+    capsys.readouterr()
+    assert main(["mock", str(xml), "--xml"]) == EXIT_OK
+    assert "nessuna regola violata" in capsys.readouterr().out
+
+    xml.write_bytes(xml.read_bytes().replace(b"<PrezzoTotale>100.00", b"<PrezzoTotale>90.00"))
+    assert main(["mock", str(xml), "--xml", "--json"]) == EXIT_INVALID
+    codes = [finding["code"] for finding in json.loads(capsys.readouterr().out)]
+    assert codes[0] == "00423"
+
+
+def test_mock_describes_workflows_and_codes(capsys):
+    assert main(["mock", "--workflows"]) == EXIT_OK
+    table = capsys.readouterr().out
+    assert "IT  B2B sdi.b2b   B2G sdi.pa" in table and "PL  B2B ksef" in table
+
+    assert main(["mock", "--workflows", "--country", "FR", "--b2g"]) == EXIT_OK
+    detail = json.loads(capsys.readouterr().out)
+    assert detail["key"] == "chorus" and "delivered" in detail["scenarios"]
+
+    assert main(["mock", "--code", "404"]) == EXIT_OK
+    assert "00404  Fattura duplicata" in capsys.readouterr().out
+    assert main(["mock", "--code"]) == EXIT_OK
+    assert len(capsys.readouterr().out.splitlines()) == 64
+    assert main(["mock", "--code", "99999"]) == EXIT_INVALID
+
+
+def test_mock_without_anything_to_do_is_a_usage_error(capsys):
+    assert main(["mock"]) == EXIT_USAGE
+    assert "serve una fattura" in capsys.readouterr().err

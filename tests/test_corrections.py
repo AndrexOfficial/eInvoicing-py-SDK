@@ -151,19 +151,20 @@ def test_the_simplified_debit_note_stays_on_the_invoice_root():
     DocumentType.SIMPLIFIED_DEBIT_NOTE,
 ])
 def test_fatturapa_preserves_the_simplified_code(doc_type):
-    """Read side: a file carrying TD07–TD09 keeps its code.
+    """A file carrying TD07–TD09 keeps its code, both ways.
 
-    Write side is the opposite since 0.10.0: the ORDINARY schema (FPR12) does
-    not list these types — they belong to the simplified format, FSM10 — so
-    the renderer refuses them instead of writing a file SdI rejects on format.
-    The read guarantee is tested on a document of the ordinary shape whose
-    TipoDocumento says TD0x, which is what arrives from senders who mix the two.
+    Write side: the ORDINARY schema (FPR12) does not list these types — they
+    belong to the simplified format, FSM10. Up to 0.10.1 the renderer refused
+    them; since 0.11.0 the type decides the schema and the document comes out
+    as a ``FatturaElettronicaSemplificata``, which reads back as itself.
+
+    Read side, on a document of the ordinary shape whose TipoDocumento says
+    TD0x: that is what arrives from senders who mix the two.
     """
-    from einvoice.errors import RenderError
-
     note = _doc(document_type=doc_type, references=CREDITED)
-    with pytest.raises(RenderError, match="semplificata"):
-        _rendered(note, "fatturapa")
+    written = _rendered(note, "fatturapa")
+    assert b"FatturaElettronicaSemplificata" in written
+    assert parse_invoice(written).document_type is doc_type
     ordinary = _rendered(_doc(document_type=DocumentType.CREDIT_NOTE, references=CREDITED),
                          "fatturapa")
     xml = ordinary.replace(b"<TipoDocumento>TD04</TipoDocumento>",

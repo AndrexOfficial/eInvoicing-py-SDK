@@ -27,7 +27,11 @@ _ALLOWED: dict[InvoiceState, set[InvoiceState]] = {
         InvoiceState.NOT_DELIVERED, InvoiceState.FAILED,
     },
     InvoiceState.DELIVERED: {InvoiceState.ACCEPTED, InvoiceState.REJECTED, InvoiceState.ARCHIVED},
-    InvoiceState.NOT_DELIVERED: {InvoiceState.DELIVERED, InvoiceState.ACCEPTED, InvoiceState.ARCHIVED},
+    # REJECTED: a customer refusal can follow a delivery whose own receipt never
+    # reached us — the outcome edges are permissive on purpose.
+    InvoiceState.NOT_DELIVERED: {
+        InvoiceState.DELIVERED, InvoiceState.ACCEPTED, InvoiceState.REJECTED, InvoiceState.ARCHIVED,
+    },
     InvoiceState.ACCEPTED: {InvoiceState.ARCHIVED},
     InvoiceState.REJECTED: {InvoiceState.DRAFT, InvoiceState.ARCHIVED},
     InvoiceState.FAILED: {InvoiceState.QUEUED, InvoiceState.DRAFT, InvoiceState.CANCELLED},
@@ -68,11 +72,19 @@ class LifecycleEvent:
     at: datetime
     detail: str | None = None
     actor: str | None = None
+    #: A notification that arrived and did NOT move the document (a duplicate, a
+    #: late one, one that would have taken it backwards). It is kept in the
+    #: trail because it happened; ``state`` is the state the document stayed in.
+    ignored: bool = False
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["state"] = self.state.value
         d["at"] = self.at.isoformat()
+        if not self.ignored:
+            # The key only appears when it says something: trails written
+            # before it existed keep reading the same.
+            del d["ignored"]
         return d
 
 
@@ -103,12 +115,33 @@ class Lifecycle:
         return self
 
     def apply(self, notification: Notification, *, actor: str | None = None) -> Lifecycle:
-        return self.transition(
-            notification.target_state(),
-            detail=notification.message or notification.type.value,
-            actor=actor,
-            at=notification.at,
-        )
+        """Advance from an incoming notification — or record that it did not.
+
+        :meth:`transition` is strict because it is what *we* ask for: an illegal
+        one is a bug in the caller. A notification is what the *network* says,
+        and the network repeats itself, delivers late and out of order: the
+        attestation that follows a failed delivery, a delivery receipt arriving
+        after the customer's outcome, the same receipt downloaded twice. None of
+        that is an error, and raising on it stopped reconciliation on the very
+        documents that needed it — the ones with a complicated history.
+
+        So a notification that cannot move the document forward is recorded in
+        the trail as ``ignored`` and the state stays where it is. Nothing is
+        lost, and nothing goes backwards.
+        """
+        target = notification.target_state()
+        detail = notification.message or notification.type.value
+        if target != self.state and self.can(target):
+            return self.transition(target, detail=detail, actor=actor, at=notification.at)
+        note = f"{notification.type.value}: {detail}" if notification.message else notification.type.value
+        # The same receipt read twice (a host that polls) is one fact, not two:
+        # with a timestamp to recognise it by, it is recorded once.
+        seen = notification.at is not None and any(
+            e.ignored and e.detail == note and e.at == notification.at for e in self.events)
+        if not seen:
+            self.events.append(LifecycleEvent(
+                self.state, notification.at or datetime.now(UTC), note, actor, ignored=True))
+        return self
 
     @property
     def is_terminal(self) -> bool:

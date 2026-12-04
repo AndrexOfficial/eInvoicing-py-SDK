@@ -58,11 +58,14 @@ from .models import (
     TransportDetails,
     WithholdingTax,
 )
+from .pos import PosPaymentMethod, ReceiptReference
 from .rates import ProductCategory
+from .receipt import CommercialDocument, ReceiptKind, ReceiptPayment
 
 __all__ = [
     "invoice_to_dict", "invoice_from_dict", "invoice_to_json", "invoice_from_json",
     "document_to_dict", "document_from_dict", "document_to_json", "document_from_json",
+    "receipt_to_dict", "receipt_from_dict",
 ]
 
 #: Any document :func:`document_to_dict` knows how to write.
@@ -583,11 +586,16 @@ def document_from_dict(data: dict) -> Document:
         raise ValidationError("Atteso un oggetto JSON alla radice")
     kind = _enum(DocumentKind, data.get("kind"), "kind")
     body = {k: v for k, v in data.items() if k != "kind"}
-    if kind in (None, DocumentKind.INVOICE, DocumentKind.CREDIT_NOTE):
+    if kind in (None, DocumentKind.INVOICE, DocumentKind.CREDIT_NOTE, DocumentKind.DEBIT_NOTE):
         invoice = invoice_from_dict(body)
         if kind is DocumentKind.CREDIT_NOTE and not invoice.document_type.is_credit_note:
             raise ValidationError(
                 f"kind 'credit_note' con document_type {invoice.document_type.value}")
+        if kind is DocumentKind.DEBIT_NOTE and not invoice.document_type.is_debit_note:
+            raise ValidationError(
+                f"kind 'debit_note' con document_type {invoice.document_type.value}")
+        # A debit note stored before 0.11.0 says kind "invoice": it reads as
+        # what its document_type says it is.
         return invoice
     if kind is DocumentKind.QUOTE:
         return Quote(**_priced_from_dict(body, "quote"),
@@ -646,3 +654,76 @@ def document_from_json(raw: str | bytes) -> Document:
         return document_from_dict(json.loads(raw))
     except json.JSONDecodeError as exc:
         raise ValidationError(f"JSON non valido: {exc}") from exc
+
+
+# ── il documento commerciale ───────────────────────────────────────────────
+
+
+def receipt_to_dict(receipt: CommercialDocument) -> dict:
+    """Uno scontrino — di vendita, di reso o di annullo — come dizionario JSON.
+
+    Stessa forma e stesse regole di :func:`invoice_to_dict`: importi come
+    stringhe, date ISO, niente chiavi vuote. Serve a chi tiene lo scontrino in
+    un database e deve poterlo ristampare identico, o farne il reso mesi dopo.
+    """
+    reference = receipt.refers_to
+    return _prune({
+        "kind": receipt.kind.value,
+        "number": receipt.number,
+        "date": receipt.date.isoformat(),
+        "lines": [_line_to_dict(line) for line in receipt.lines],
+        "payments": [{"method": p.method.value, "amount": _money(p.amount)}
+                     for p in receipt.payments],
+        "merchant": receipt.merchant or None,
+        "merchant_details": list(receipt.merchant_details) or None,
+        "rt_serial": receipt.rt_serial,
+        "lottery_code": receipt.lottery_code,
+        "fiscal": receipt.fiscal,
+        "currency": receipt.currency,
+        "footer": list(receipt.footer) or None,
+        "country": receipt.country,
+        "locale": receipt.locale,
+        "customer_tax_id": receipt.customer_tax_id,
+        "refers_to": _prune({
+            "number": reference.number, "date": reference.date.isoformat(),
+            "rt_serial": reference.rt_serial, "lottery_code": reference.lottery_code,
+        }) if reference is not None else None,
+    })
+
+
+def receipt_from_dict(data: dict) -> CommercialDocument:
+    """L'inverso di :func:`receipt_to_dict`.
+
+    :raises ValidationError: un campo obbligatorio manca o non è leggibile.
+    """
+    if not isinstance(data, dict):
+        raise ValidationError("scontrino: atteso un oggetto")
+    reference = data.get("refers_to")
+    if reference is not None and not isinstance(reference, dict):
+        raise ValidationError("scontrino: refers_to deve essere un oggetto")
+    return CommercialDocument(
+        number=str(_require(data, "number", "scontrino")),
+        date=_date(_require(data, "date", "scontrino"), "date"),
+        lines=[_line(line, index) for index, line in enumerate(data.get("lines") or [])],
+        payments=[
+            ReceiptPayment(_enum(PosPaymentMethod, _require(p, "method", "pagamento"), "method"),
+                           _dec(_require(p, "amount", "pagamento"), "amount"))
+            for p in data.get("payments") or []
+        ],
+        merchant=data.get("merchant") or "",
+        merchant_details=list(data.get("merchant_details") or []),
+        rt_serial=data.get("rt_serial"),
+        lottery_code=data.get("lottery_code"),
+        fiscal=bool(data.get("fiscal", False)),
+        currency=data.get("currency") or "EUR",
+        footer=list(data.get("footer") or []),
+        country=data.get("country") or "IT",
+        locale=data.get("locale"),
+        kind=_enum(ReceiptKind, data.get("kind") or "sale", "kind"),
+        refers_to=ReceiptReference(
+            number=str(_require(reference, "number", "refers_to")),
+            date=_date(_require(reference, "date", "refers_to"), "refers_to.date"),
+            rt_serial=reference.get("rt_serial"), lottery_code=reference.get("lottery_code"),
+        ) if reference is not None else None,
+        customer_tax_id=data.get("customer_tax_id"),
+    )

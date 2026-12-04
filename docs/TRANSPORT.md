@@ -33,6 +33,7 @@ class Transport(ABC):
 | `sdi` | (= fattureincloud) | alias del canale SdI di default; sovrascrivibile. |
 | `fattureincloud_xml` | `api_key`, `company_id` | Come sopra ma **carica la FatturaPA già renderizzata** invece di farla ri-derivare a FIC: da preferire quando l'XML è il documento di riferimento. |
 | `hub` · `infocert` · `notartel` · `wolters_kluwer` | `base_url` + `api_key` **o** `username`+`password` | Hub REST **configurabile** — vedi sotto. |
+| `mock` (`sandbox`) | — | **Ambiente di prova**: applica le regole del paese, segue il percorso della sua rete, restituisce le ricevute. Zero rete, zero dipendenze — vedi [MOCK.md](MOCK.md). |
 
 Per le **piattaforme con preset pronto** (Fiscozen, Storecove, Chorus Pro, …)
 vedi [PROVIDERS.md](PROVIDERS.md): `transport_for_provider("fiscozen", …)`

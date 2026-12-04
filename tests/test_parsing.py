@@ -6,6 +6,7 @@ catches an asymmetry the moment it appears.
 """
 from datetime import date
 from decimal import Decimal
+from xml.etree import ElementTree as ET
 
 import pytest
 from lxml import etree
@@ -617,18 +618,43 @@ def test_fatturapa_stripped_of_its_namespace_is_still_read():
     assert invoice.total_document() == Decimal("122.00")
 
 
-def test_fatturapa_cannot_carry_the_vat_rate_of_a_document_charge():
-    """The one thing FatturaPA loses, and it is the format's limit, not ours.
+def _as_written_before_0_11(xml: bytes | str) -> str:
+    """The same invoice in the shape this package wrote up to 0.10.1.
 
-    `ScontoMaggiorazione` carries Tipo, Percentuale and Importo — there is no
-    field for the VAT rate the charge belongs to. The rendered document is
-    still correct and internally consistent (the riepiloghi and
-    ImportoTotaleDocumento account for it); it is only on the way back in that
-    the rate has to be assumed, and the model assumes the first line's.
+    Since 0.11.0 a document allowance is a line typed SC/AC, which carries its
+    VAT rate. Files in the old shape — a rate-less `ScontoMaggiorazione` in
+    DatiGeneraliDocumento — are in every archive and still arrive from other
+    software, so the reader that reconstructs the rate from the riepiloghi
+    stays, and stays tested: here on the very files it was written for.
+    """
+    root = ET.fromstring(xml)
+    body = root.find("FatturaElettronicaBody")
+    doc = body.find("DatiGenerali/DatiGeneraliDocumento")
+    beni = body.find("DatiBeniServizi")
+    anchor = list(doc).index(doc.find("ImportoTotaleDocumento"))
+    for det in beni.findall("DettaglioLinee"):
+        kind = det.findtext("TipoCessionePrestazione")
+        if kind not in ("SC", "AC"):
+            continue
+        beni.remove(det)
+        block = ET.Element("ScontoMaggiorazione")
+        ET.SubElement(block, "Tipo").text = "MG" if kind == "AC" else "SC"
+        ET.SubElement(block, "Importo").text = det.findtext("PrezzoTotale").lstrip("-")
+        doc.insert(anchor, block)
+        anchor += 1
+    return ET.tostring(root, encoding="unicode")
 
-    Recovering it by comparing the riepiloghi against the lines would work, and
-    is deliberately not done: it means reconstructing a value from totals this
-    module makes a point of recomputing rather than trusting.
+
+def test_a_document_charge_at_a_rate_no_line_uses_comes_back_at_its_own_rate():
+    """`ScontoMaggiorazione` has no field for the VAT rate the charge belongs
+    to, so the rate is read back from where the file does state it: the
+    riepilogo of that rate (see ``_attribute_document_allowances``).
+
+    That lookup only considered the rates some LINE uses. A charge at 5% on an
+    invoice whose lines are all at 22% has a riepilogo of its own and nothing
+    to be compared with, so it came back without a rate — and on re-issue
+    landed on the first line's bucket: fifty euros taxed at 22% instead of 5%,
+    eight euros and a half of VAT that the original never had.
     """
     original = Invoice(
         number="SC-1", date=date(2026, 8, 24),
@@ -641,15 +667,44 @@ def test_fatturapa_cannot_carry_the_vat_rate_of_a_document_charge():
                                             vat_rate=Decimal("5"))],
     )
     xml = _rendered(original, "fatturapa").decode()
-    # The document itself states the right total...
     assert "<ImportoTotaleDocumento>174.50</ImportoTotaleDocumento>" in xml
     assert "<AliquotaIVA>5.00</AliquotaIVA>" in xml
 
-    # ...but the charge comes back without its rate, so it lands on the first
-    # line's bucket instead of its own.
-    restored = parse_invoice(xml)
-    assert restored.allowances_charges[0].vat_rate is None
-    assert restored.total_document() != original.total_document()
+    # In both shapes: the line written since 0.11.0, and the rate-less block
+    # of the files written before it.
+    for shape in (xml, _as_written_before_0_11(xml)):
+        restored = parse_invoice(shape)
+        assert restored.allowances_charges[0].vat_rate == Decimal("5")
+        assert restored.allowances_charges[0].is_charge is True
+        assert restored.total_document() == original.total_document()
+        assert restored.tax_total() == original.tax_total()
+
+
+def test_a_document_charge_nothing_can_place_is_left_without_a_rate():
+    """Two charges and two riepiloghi that moved, neither matching exactly: the
+    file does not say which went where, and guessing would move taxable amount
+    from one rate to another while looking deliberate."""
+    original = Invoice(
+        number="SC-3", date=date(2026, 8, 24),
+        seller=Party(name="S", vat_number="07643520567",
+                     address=Address("Via Roma 1", "20100", "Milano", "MI")),
+        buyer=Party(name="B", vat_number="09876543217", sdi_code="ABCDEFG",
+                    address=Address("Via Verdi 9", "00100", "Roma", "RM")),
+        lines=[LineItem("A", Decimal("1"), Decimal("100"), Decimal("22")),
+               LineItem("B", Decimal("1"), Decimal("100"), Decimal("10"))],
+        allowances_charges=[AllowanceCharge(Decimal("6"), vat_rate=Decimal("22")),
+                            AllowanceCharge(Decimal("4"), vat_rate=Decimal("22"))],
+    )
+    xml = _rendered(original, "fatturapa")
+    restored = parse_invoice(_as_written_before_0_11(xml))
+    # One bucket moved by ten, and no single charge is ten.
+    assert [ac.vat_rate for ac in restored.allowances_charges] == [None, None]
+
+    # Written as lines there is nothing left to guess: each says its rate.
+    exact = parse_invoice(xml)
+    assert [ac.vat_rate for ac in exact.allowances_charges] == [Decimal("22"), Decimal("22")]
+    assert [ac.amount for ac in exact.allowances_charges] == [Decimal("6"), Decimal("4")]
+    assert len(exact.lines) == 2
 
 
 @pytest.mark.parametrize("standard", EN16931)

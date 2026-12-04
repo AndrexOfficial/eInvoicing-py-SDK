@@ -118,6 +118,23 @@ def test_document_kind_names_every_document():
     assert DocumentKind.INVOICE.is_fiscal and not DocumentKind.PROFORMA.is_fiscal
 
 
+def test_a_debit_note_is_a_kind_of_its_own():
+    """It used to answer «invoice»: a host listing invoices showed the note
+    that raises what a customer owes among them, with nothing to tell it apart."""
+    from einvoice import debit_note_for, document_from_dict, document_to_dict
+
+    invoice = _quote().to_invoice(number="1/2026", date=date(2026, 9, 5))
+    note = debit_note_for(invoice, number="2/2026", date=date(2026, 9, 6), amount="10")
+    assert document_kind(note) is DocumentKind.DEBIT_NOTE and DocumentKind.DEBIT_NOTE.is_fiscal
+    data = document_to_dict(note)
+    assert data["kind"] == "debit_note"
+    assert document_kind(document_from_dict(data)) is DocumentKind.DEBIT_NOTE
+    # Stored before 0.11.0 it said "invoice": it still reads, as what it is.
+    assert document_kind(document_from_dict({**data, "kind": "invoice"})) is DocumentKind.DEBIT_NOTE
+    with pytest.raises(ValidationError, match="debit_note"):
+        document_from_dict({**document_to_dict(invoice), "kind": "debit_note"})
+
+
 # ── conversions keep the money and cut the ties ──────────────────────────
 
 

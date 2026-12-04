@@ -280,6 +280,11 @@ class CountryProfile:
     regime: EInvoicingRegime = field(default_factory=EInvoicingRegime)
     fiscal_rules: FiscalRules = field(default_factory=FiscalRules)
     notes: str = ""
+    #: Whether an invoice issued here must identify its BUYER fiscally. True
+    #: for Italy (SdI discards a file with neither IdFiscaleIVA nor
+    #: CodiceFiscale, 00417); false elsewhere, where a sale to a consumer
+    #: carries a name and an address and nothing more.
+    buyer_tax_id_required: bool = False
 
     # ── tax-id ─────────────────────────────────────────────────────────
 
@@ -359,6 +364,25 @@ class CountryProfile:
                     f"note per {self.code} ({', '.join(self.vat_rates)}) — "
                     "verificare che non sia un errore di battitura"
                 )
+        if self.code == "RO":
+            # CIUS-RO wants the county as an ISO 3166-2:RO code, and for
+            # Bucharest the sector as the city. It is the most common reason a
+            # structurally valid invoice comes back «nok» from e-Factura.
+            for role, party in (("Cedente/Prestatore", invoice.seller),
+                                ("Cessionario/Committente", invoice.buyer)):
+                address = party.address
+                if address is None or address.country != "RO":
+                    continue
+                county = (address.province or "").upper()
+                if not (county.startswith("RO-") and 4 <= len(county) <= 5):
+                    out.append(
+                        f"{role}: per e-Factura l'indirizzo romeno deve indicare il "
+                        "județ col codice ISO 3166-2 (es. RO-CJ, RO-B) in Address.province")
+                elif county == "RO-B" and not address.city.upper().replace(" ", "").startswith(
+                        "SECTOR"):
+                    out.append(
+                        f"{role}: per Bucarest (RO-B) e-Factura vuole il settore come "
+                        "città: SECTOR1 … SECTOR6")
         if invoice.buyer.vat_number and not profile_for(
             invoice.buyer.country_code
         ).validate_tax_id(invoice.buyer.vat_number):
@@ -391,6 +415,8 @@ class _ItalyProfile(CountryProfile):
             raise ValidationError(
                 f"FPR12: CodiceDestinatario '{code}' deve essere di 7 caratteri"
             )
+        if invoice.document_type.is_simplified:
+            self._validate_simplified(invoice)
         for role, party in (("Cedente/Prestatore", invoice.seller),
                             ("Cessionario/Committente", invoice.buyer)):
             a = party.address
@@ -409,11 +435,66 @@ class _ItalyProfile(CountryProfile):
                 )
         self._validate_sdi_content(invoice)
 
-    #: TipoDocumento for which SdI refuses a seller equal to the buyer (00471).
+    #: TipoDocumento for which SdI refuses a seller equal to the buyer (00471,
+    #: specifiche tecniche 1.9: TD29 and the simplified invoice TD07 included).
     _SELF_BILLING_FORBIDDEN = frozenset({
-        "TD01", "TD02", "TD03", "TD06", "TD16", "TD17", "TD18", "TD19",
-        "TD20", "TD24", "TD25", "TD28",
+        "TD01", "TD02", "TD03", "TD06", "TD07", "TD16", "TD17", "TD18", "TD19",
+        "TD20", "TD24", "TD25", "TD28", "TD29",
     })
+    #: …and those where the seller MUST be the buyer (00472): the taxpayer
+    #: invoicing itself for exceeding its plafond, or for self-consumption.
+    _SELF_BILLING_REQUIRED = frozenset({"TD21", "TD27"})
+    #: Types that are always about a FOREIGN supplier (00473): an Italian
+    #: seller on one of these is the wrong document type, not a wrong seller.
+    _FOREIGN_SELLER_ONLY = frozenset({"TD17", "TD18", "TD19", "TD28"})
+    #: Types where the buyer's VAT number is mandatory (00475).
+    _BUYER_VAT_REQUIRED = frozenset({
+        "TD16", "TD17", "TD18", "TD19", "TD20", "TD22", "TD23", "TD28", "TD29",
+    })
+
+    #: The cap of the simplified invoice (art. 21-bis DPR 633/72; DM 10 May
+    #: 2019 raised it from 100 to 400 euro), VAT included.
+    SIMPLIFIED_LIMIT = Decimal("400")
+    #: Regimes the cap does not apply to (SdI check 00460): forfettario and
+    #: the cross-border franchise regime.
+    _SIMPLIFIED_UNCAPPED = frozenset({"RF19", "RF20"})
+
+    def _validate_simplified(self, invoice: Invoice) -> None:
+        """What the simplified invoice (schema FSM10) can and cannot say.
+
+        It is a short document on purpose: a description, an amount with the
+        VAT inside, who bought. Everything the ordinary invoice adds —
+        withholding, pension fund, payment terms, transport — has no element
+        to go in, and writing a simplified invoice that silently drops them
+        would be issuing a different document from the one asked for.
+        """
+        from .enums import TransmissionFormat
+
+        doc_type = invoice.document_type.value
+        if invoice.transmission_format is TransmissionFormat.PA:
+            raise ValidationError(
+                f"{doc_type}: la fattura semplificata non si emette verso la pubblica "
+                "amministrazione (il formato FSM10 è solo fra privati)")
+        for label, present in (("ritenuta d'acconto", invoice.withholdings),
+                               ("cassa previdenziale", invoice.funds),
+                               ("dati di trasporto", invoice.transport)):
+            if present:
+                raise ValidationError(
+                    f"{doc_type}: la fattura semplificata non prevede {label} — "
+                    "emettere una fattura ordinaria")
+        rectifies = [r for r in invoice.references if r.kind == "invoice"]
+        if invoice.document_type.corrects_an_earlier_document:
+            if len(rectifies) != 1 or rectifies[0].date is None:
+                raise ValidationError(
+                    f"{doc_type}: una nota semplificata rettifica UNA fattura, di cui "
+                    "servono numero e data (DatiFatturaRettificata)")
+        elif (invoice.total_document() > self.SIMPLIFIED_LIMIT
+                and not any(r.date is not None for r in rectifies)
+                and invoice.seller.tax_regime not in self._SIMPLIFIED_UNCAPPED):
+            raise ValidationError(
+                f"{doc_type}: totale {invoice.total_document()} oltre il limite di "
+                f"{self.SIMPLIFIED_LIMIT} euro della fattura semplificata (SdI scarta "
+                "con codice 00460) — emettere una fattura ordinaria")
 
     def _validate_sdi_content(self, invoice: Invoice) -> None:
         """The SdI content checks this package can reproduce before sending.
@@ -458,6 +539,31 @@ class _ItalyProfile(CountryProfile):
             raise ValidationError(
                 f"Cedente e cessionario hanno la stessa partita IVA: per "
                 f"{invoice.document_type.value} SdI scarta con codice 00471")
+        doc_type = invoice.document_type.value
+        # 00472: the mirror image — these two types are self-invoices.
+        if doc_type in self._SELF_BILLING_REQUIRED and not (
+                invoice.buyer.vat_number
+                and invoice.seller.country_code == invoice.buyer.country_code
+                and invoice.seller.normalized_vat() == invoice.buyer.normalized_vat()):
+            raise ValidationError(
+                f"{doc_type}: cedente e cessionario devono essere lo stesso soggetto "
+                "(SdI scarta con codice 00472)")
+        # 00473: this profile only ever sees an Italian seller.
+        if doc_type in self._FOREIGN_SELLER_ONLY:
+            raise ValidationError(
+                f"{doc_type}: il cedente non può essere italiano — è il documento con "
+                "cui il cessionario italiano integra la fattura di un fornitore estero "
+                "(SdI scarta con codice 00473)")
+        # 00474: an autofattura per splafonamento exists to add VAT.
+        if doc_type == "TD21" and any(ln.vat_rate == 0 for ln in invoice.lines):
+            raise ValidationError(
+                "TD21: non sono ammesse righe con aliquota zero (SdI scarta con "
+                "codice 00474)")
+        # 00475: no VAT number, no document of these types.
+        if doc_type in self._BUYER_VAT_REQUIRED and not invoice.buyer.vat_number:
+            raise ValidationError(
+                f"{doc_type}: la partita IVA del cessionario è obbligatoria (SdI "
+                "scarta con codice 00475)")
 
 
 class _NoVatNatureProfile(CountryProfile):
@@ -535,6 +641,7 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
         tax_scheme="VAT", tax_id_label="P.IVA", tax_id_pattern=_VAT_PATTERNS["IT"],
         eu_member=True, vat_rates=_VAT_RATES["IT"],
         fiscal_rules=_FISCAL_RULES["IT"],
+        buyer_tax_id_required=True,
         regime=EInvoicingRegime(
             network="sdi", b2g="mandatory", b2b="mandatory",
             notes="SdI obbligatorio B2B e B2G; dal 2024 anche per i forfettari. "
@@ -549,7 +656,15 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
         b2g="mandatory", b2b="mandatory",
         notes="B2B obbligatorio dal 2026-01-01 via Peppol (legge 2024).")),
     "BG": _eu("BG", "BGN"),
-    "HR": _eu("HR"),
+    "HR": _eu("HR", regime=EInvoicingRegime(
+        b2g="mandatory", b2b="mandatory",
+        national_format="EN 16931 con le estensioni croate (specifica eRačun)",
+        notes="Fiskalizacija 2.0 (Zakon o fiskalizaciji, NN 89/25): dal 2026-01-01 "
+              "i soggetti IVA emettono e ricevono eRačun fra imprese; gli altri "
+              "ricevono dal 2026 ed emettono dal 2027-01-01. Il documento è EN "
+              "16931 con le estensioni croate, che questo pacchetto non scrive: "
+              "un access point non accetta un eRačun che ne è privo. "
+              "(Verificato sul sito della Porezna uprava il 2026-12-04.)")),
     "CY": _eu("CY"),
     "CZ": _eu("CZ", "CZK"),
     "DK": _eu("DK", "DKK", regime=EInvoicingRegime(
@@ -584,11 +699,15 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
         b2g="mandatory", customization=NLCIUS_CUSTOMIZATION,
         notes="B2G: NLCIUS via Peppol/Digipoort. B2B volontario.")),
     "PL": _eu("PL", "PLN", regime=EInvoicingRegime(
-        network="ksef", b2g="mandatory", b2b="phased",
-        national_format="KSeF FA(2) XML",
-        notes="KSeF obbligatorio in fasi dal 2026. Il formato nazionale FA(2) "
-              "NON è UBL: questo pacchetto genera EN 16931 valido, ma per KSeF "
-              "serve un convertitore verso FA(2).")),
+        network="ksef", b2g="mandatory", b2b="mandatory",
+        national_format="KSeF FA(3) XML",
+        notes="KSeF 2.0 obbligatorio dal 2026-02-01 per chi nel 2024 ha superato "
+              "200 mln PLN di vendite, dal 2026-04-01 per tutti gli altri; fino "
+              "al 2026-12-31 chi fattura fuori da KSeF non oltre 10.000 PLN al "
+              "mese può ancora farlo. La struttura è FA(3), che NON è UBL: questo "
+              "pacchetto genera EN 16931 valido, ma per KSeF serve un "
+              "convertitore verso FA(3). (Verificato su ksef.podatki.gov.pl il "
+              "2026-12-04.)")),
     "PT": _eu("PT", regime=EInvoicingRegime(
         b2g="mandatory",
         notes="B2G obbligatorio. Servono anche ATCUD + QR code e SAF-T (PT): "
@@ -691,9 +810,10 @@ def renderer_for_country(
     profile's tax scheme.
 
     ``b2g=True`` selects the country's public-sector CIUS when it has one —
-    XRechnung for Germany, NLCIUS for the Netherlands, CIUS-RO for Romania —
-    because sending plain Peppol BIS to a receiver expecting a CIUS is a
-    rejection, not a warning. ``xrechnung=True`` is kept as an explicit
+    XRechnung for Germany, NLCIUS for the Netherlands — because sending plain
+    Peppol BIS to a receiver expecting a CIUS is a rejection, not a warning.
+    Where the CIUS is mandatory between businesses as well (CIUS-RO for
+    Romania) it is selected always. ``xrechnung=True`` is kept as an explicit
     override. ``standard`` forces a renderer outright (e.g. ``"cii"`` for
     Factur-X / Chorus Pro).
     """
@@ -707,7 +827,12 @@ def renderer_for_country(
 
     if xrechnung:
         kwargs.setdefault("customization", XRECHNUNG_CUSTOMIZATION)
-    elif b2g and profile.regime.customization:
+    elif (b2g or profile.regime.b2b == "mandatory") and profile.regime.customization:
+        # Where the national CIUS is mandatory between businesses too — Romania:
+        # e-Factura takes CIUS-RO for B2B exactly as for B2G — it is not a
+        # public-sector option but the only document the channel accepts. Asking
+        # for it only with ``b2g=True`` produced, by default, a Romanian invoice
+        # ANAF refuses.
         kwargs.setdefault("customization", profile.regime.customization)
     if profile.tax_scheme != "VAT":
         kwargs.setdefault("tax_scheme", profile.tax_scheme)

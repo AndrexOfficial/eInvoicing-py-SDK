@@ -33,6 +33,7 @@ __all__ = [
     "normalize_tax_id",
     "validate_tax_id_full",
     "validation_level",
+    "validate_codice_fiscale",
     "CHECKSUM_COUNTRIES",
 ]
 
@@ -358,3 +359,48 @@ def validate_tax_id_full(country_code: str, value: str | None, *, pattern: str |
     if pattern is None:
         return True
     return re.fullmatch(pattern, v) is not None
+
+
+# ───────────────────────────────────────────────────── codice fiscale (IT) ──
+
+#: La forma del codice fiscale di una persona. Le sette posizioni numeriche
+#: ammettono anche le lettere dell'omocodia (``LMNPQRSTUV`` al posto di 0–9):
+#: due persone con lo stesso codice calcolato ne ricevono uno con una cifra
+#: sostituita, ed è un codice valido quanto l'altro.
+_CF_PERSON = re.compile(
+    r"[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}"
+    r"[A-Z][0-9LMNPQRSTUV]{3}[A-Z]")
+_CF_ODD = {
+    **dict(zip("0123456789", (1, 0, 5, 7, 9, 13, 15, 17, 19, 21), strict=True)),
+    **dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+               (1, 0, 5, 7, 9, 13, 15, 17, 19, 21, 2, 4, 18, 20, 11, 3, 6, 8,
+                12, 14, 16, 10, 22, 25, 24, 23), strict=True)),
+}
+
+
+def validate_codice_fiscale(value: str | None) -> bool:
+    """Il codice fiscale italiano, col suo carattere di controllo.
+
+    Due forme, ed entrambe compaiono su una fattura: i **16 caratteri** di una
+    persona fisica (col carattere di controllo finale, e con l'omocodia) e le
+    **11 cifre** di un soggetto diverso dalla persona fisica, che seguono la
+    stessa regola della partita IVA.
+
+    Dice che il codice è *scritto bene*, non che esiste: l'esistenza la sa solo
+    l'anagrafe tributaria, ed è il controllo che SdI fa al posto nostro (scarto
+    00306). Ma un carattere sbagliato si ferma qui, prima di una trasmissione.
+    """
+    if not value:
+        return False
+    cf = _NOISE.sub("", value).upper()
+    if len(cf) == 11:
+        return cf.isdigit() and _it(cf)
+    if len(cf) != 16 or _CF_PERSON.fullmatch(cf) is None:
+        return False
+    total = 0
+    for index, ch in enumerate(cf[:15]):
+        if index % 2 == 0:            # posizioni dispari, contando da uno
+            total += _CF_ODD[ch]
+        else:
+            total += int(ch) if ch.isdigit() else ord(ch) - ord("A")
+    return chr(ord("A") + total % 26) == cf[15]

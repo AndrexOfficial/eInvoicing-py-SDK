@@ -3,11 +3,12 @@ from einvoice import REGIMI_FISCALI, DocumentType, PaymentMeans, VatExigibility,
 
 def test_document_type_complete_and_uncl1001_roundtrip():
     codes = {dt.value for dt in DocumentType}
-    # TD01–TD09 and TD16–TD28. The "semplificata" trio (TD07 fattura, TD08 nota
+    # TD01–TD09 and TD16–TD29. The "semplificata" trio (TD07 fattura, TD08 nota
     # di credito, TD09 nota di debito) was missing, which mattered most for
-    # TD08: a credit note the package did not know was one.
+    # TD08: a credit note the package did not know was one. TD29 arrived with
+    # the technical specifications 1.9 (1 April 2025) and was missing too.
     expected = {f"TD{n:02d}" for n in range(1, 10)} | {
-        f"TD{n}" for n in range(16, 29)
+        f"TD{n}" for n in range(16, 30)
     }
     assert codes == expected
     for dt in DocumentType:

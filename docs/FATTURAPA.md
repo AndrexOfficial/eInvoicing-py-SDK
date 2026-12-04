@@ -41,7 +41,8 @@ persiste solo l'`int`.
 
 ## Codici (liste complete 1.2.2)
 
-- **TipoDocumento** (`DocumentType`): TD01–TD06 + TD16–TD28 completi.
+- **TipoDocumento** (`DocumentType`): TD01–TD09 + TD16–TD29 completi (TD29,
+  comunicazione di omessa o irregolare fatturazione, dalle specifiche 1.9).
   Per la ristorazione è fondamentale `TD24` (**fattura differita** art. 21
   c.4 lett. a, `DocumentType.DEFERRED_INVOICE`). TD16–TD19 sono le
   integrazioni/autofatture estero e reverse charge, TD20–TD23 e TD26–TD28 le
@@ -74,7 +75,15 @@ sempre nell'ordine della sequence XSD):
   AlCassa, ImportoContributoCassa, ImponibileCassa?, AliquotaIVA, Ritenuta SI?,
   Natura?). Il contributo **concorre all'imponibile IVA** della sua aliquota
   nei `DatiRiepilogo` (via `vat_summary()`).
-- **ScontoMaggiorazione** (documento) ← `Invoice.allowances_charges`
+- **Sconto o maggiorazione di documento** ← `Invoice.allowances_charges`, scritto
+  come **riga** tipizzata: `TipoCessionePrestazione` `SC` (sconto) o `AC` (spesa
+  accessoria), prezzo col segno, l'aliquota del riepilogo che riduce. Fino alla
+  0.10.1 usciva nel blocco `ScontoMaggiorazione` di `DatiGeneraliDocumento`
+  (2.1.1.8) mentre il riepilogo portava l'imponibile già ridotto: SdI ricalcola
+  quell'imponibile dalle sole righe (controllo **00422**, tolleranza 1 euro) e
+  quel blocco nella formula non c'è, quindi ogni fattura con uno sconto di
+  documento sopra un euro era un file scartato. In lettura torna uno sconto di
+  documento, con la sua aliquota; i file nella vecchia forma si leggono ancora.
 - **Arrotondamento** ← `Invoice.rounding` (incluso in `ImportoTotaleDocumento`)
 - **Art73 = "SI"** ← `Invoice.art73`
 - **CodiceArticolo** ← `LineItem.article_code` (+ `article_code_type`, default `INTERNO`)
@@ -145,9 +154,21 @@ codice: **00425** numero senza cifre (e al massimo 20 caratteri ASCII),
 **00418** documento anteriore alla fattura collegata, **00471** cedente uguale
 al cessionario per TD01/02/03/06/16–20/24/25/28, DDT senza data.
 
-Non coperto: **fattura semplificata** (TD07–TD09, schema FSM10). Il renderer
-ordinario la **rifiuta** con `RenderError`: prima scriveva un tipo che il
-tracciato FPR12 non ammette.
+## Fattura semplificata (FSM10)
+
+`TD07`, `TD08` e `TD09` escono nello schema della **fattura semplificata**
+(`FatturaElettronicaSemplificata`, versione `FSM10`): è il tipo a decidere lo
+schema, `build_fattura_xml` e il renderer `fatturapa` non vanno cambiati. Il
+cessionario è identificato dalla sola partita IVA o dal solo codice fiscale;
+ogni riga diventa una voce con l'importo **IVA inclusa** e l'aliquota. Limite di
+400 euro (controllo **00460**), non applicato a `RF19`/`RF20` e alle rettifiche.
+Ritenuta, cassa previdenziale, dati di trasporto e pubblica amministrazione non
+hanno un elemento in cui andare e vengono rifiutati. Dettagli in
+[COMMERCE.md](COMMERCE.md).
+
+Anche il telefono del cedente (`Party.phone` → `Contatti/Telefono`) è scritto
+solo se sta nei 5–12 caratteri del tracciato: un numero tagliato è peggio di
+nessuno.
 
 ## Firma e trasmissione
 

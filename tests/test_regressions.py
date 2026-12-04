@@ -3,6 +3,8 @@
 One test per defect, named for the behaviour rather than the fix, and written
 so that reverting the corresponding change turns it red.
 """
+import os
+import pathlib
 from datetime import date
 from decimal import Decimal
 
@@ -430,3 +432,319 @@ def test_an_out_of_scope_charge_keeps_a_zero_rate_not_an_inherited_one():
     stamp = next(a for a in restored.allowances_charges
                  if a.amount == Decimal("2.00"))
     assert stamp.vat_rate == Decimal("0"), "inherited the line's 22% instead"
+
+
+# ── 0.11.0 ─────────────────────────────────────────────────────────────────
+
+
+def _italian(**kw) -> Invoice:
+    base = {
+        "number": "7/2026", "date": date(2026, 12, 1),
+        "seller": Party(name="Trattoria da Mario S.r.l.", vat_number="07643520567",
+                        address=Address("Via Roma 1", "20100", "Milano", "MI")),
+        "buyer": Party(name="ACME S.p.A.", vat_number="09876543217", sdi_code="ABCDEFG",
+                       address=Address("Via Verdi 9", "00100", "Roma", "RM")),
+        "lines": [LineItem("Menu", Decimal("2"), Decimal("45"), Decimal("10"))],
+    }
+    base.update(kw)
+    return Invoice(**base)
+
+
+def test_a_certificate_is_judged_on_the_clock_it_was_dated_in(monkeypatch):
+    """Validity is read in UTC; "today" was the LOCAL date. Just after local
+    midnight the two differ, and every answer was a day off: this is the test
+    that failed only when the suite ran between midnight and one."""
+    from datetime import UTC, datetime
+
+    import einvoice.signer as signer
+    from einvoice import SigningCertificate
+
+    class _JustAfterLocalMidnight(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # 00:30 in Rome on the 4th is still 23:30 on the 3rd in UTC.
+            return datetime(2026, 12, 3, 23, 30, tzinfo=UTC) if tz else datetime(2026, 12, 4, 0, 30)
+
+    monkeypatch.setattr(signer, "datetime", _JustAfterLocalMidnight)
+    cert = SigningCertificate(subject="CN=x", issuer="CN=y", serial_number="1",
+                              valid_from=date(2026, 1, 1), valid_until=date(2026, 12, 3))
+
+    assert not cert.is_expired(), "expired a day early: judged on the local date"
+    assert cert.days_until_expiry() == 0
+
+
+def test_a_consumer_abroad_needs_no_tax_identifier():
+    """Outside Italy an invoice to a private person carries a name and an
+    address. Requiring a VAT number or tax code for every buyer refused every
+    B2C invoice of a German, French, British or American seller."""
+    for code, tax_id, postcode in (("DE", "136695976", "10115"), ("FR", "40303265045", "75001"),
+                                   ("GB", "434031494", "SW1A 1AA")):
+        invoice = Invoice(
+            number="B2C-1", date=date(2026, 12, 1),
+            seller=Party(name="Seller", vat_number=tax_id, country_code=code,
+                         address=Address("Main 1", postcode, "City", country=code)),
+            buyer=Party(first_name="Anna", last_name="Muster", country_code=code,
+                        address=Address("Weg 2", postcode, "Town", country=code)),
+            lines=[LineItem("Dinner", Decimal("1"), Decimal("50"), Decimal("19"))],
+        )
+        invoice.validate()
+        for standard in ("ubl", "cii"):
+            assert get_renderer(standard).render(invoice).content.startswith(b"<?xml")
+
+
+def test_italy_still_requires_the_buyer_to_be_identified():
+    """SdI discards a file with neither IdFiscaleIVA nor CodiceFiscale (00417)."""
+    buyer = Party(first_name="Anna", last_name="Rossi",
+                  address=Address("Via Verdi 9", "00100", "Roma", "RM"))
+    assert profile_for("IT").buyer_tax_id_required
+    assert not profile_for("DE").buyer_tax_id_required
+    with pytest.raises(Exception, match=r"P\.IVA oppure Codice Fiscale"):
+        _italian(buyer=buyer).validate()
+
+
+def test_a_document_with_no_lines_still_totals_and_checks():
+    """`check()` promises never to raise. A credit note with a document
+    discount and no lines yet took the rate of `lines[0]`: IndexError."""
+    from einvoice import DocumentType
+
+    draft = _italian(lines=[], document_type=DocumentType.CREDIT_NOTE,
+                     allowances_charges=[AllowanceCharge(Decimal("5"))])
+    assert draft.total_document() == Decimal("-5.00")
+    assert isinstance(draft.check(), list)
+
+
+@pytest.mark.parametrize(("doc_type", "code"), [("TD21", "00472"), ("TD27", "00472")])
+def test_a_self_invoice_must_name_the_same_taxpayer_twice(doc_type, code):
+    from einvoice import DocumentType
+
+    with pytest.raises(Exception, match=code):
+        _italian(document_type=DocumentType(doc_type)).validate()
+    same = _italian(document_type=DocumentType(doc_type))
+    same.buyer = Party(name=same.seller.name, vat_number=same.seller.vat_number,
+                       sdi_code="ABCDEFG", address=same.seller.address)
+    same.lines = [LineItem("Splafonamento", Decimal("1"), Decimal("100"), Decimal("22"))]
+    same.validate()
+
+
+@pytest.mark.parametrize("doc_type", ["TD17", "TD18", "TD19", "TD28"])
+def test_an_integration_document_cannot_have_an_italian_supplier(doc_type):
+    """00473: these types exist to integrate the invoice of a FOREIGN supplier."""
+    from einvoice import DocumentType
+
+    with pytest.raises(Exception, match="00473"):
+        _italian(document_type=DocumentType(doc_type)).validate()
+
+
+def test_a_plafond_self_invoice_cannot_carry_a_zero_rated_line():
+    from einvoice import DocumentType
+
+    invoice = _italian(document_type=DocumentType.SELF_INVOICE_PLAFOND,
+                       lines=[LineItem("Voce", Decimal("1"), Decimal("100"), Decimal("0"),
+                                       nature=VatNature.NOT_TAXABLE_DECLARATION_INTENT)])
+    invoice.buyer = Party(name=invoice.seller.name, vat_number=invoice.seller.vat_number,
+                          sdi_code="ABCDEFG", address=invoice.seller.address)
+    with pytest.raises(Exception, match="00474"):
+        invoice.validate()
+
+
+@pytest.mark.parametrize("doc_type", ["TD16", "TD20", "TD22", "TD23", "TD29"])
+def test_these_types_need_the_buyers_vat_number(doc_type):
+    """00475 — a tax code alone is not enough for them."""
+    from einvoice import DocumentType
+
+    buyer = Party(name="Ditta Rossi", tax_code="RSSMRA80A01H501U", sdi_code="ABCDEFG",
+                  address=Address("Via Verdi 9", "00100", "Roma", "RM"))
+    with pytest.raises(Exception, match="00475"):
+        _italian(document_type=DocumentType(doc_type), buyer=buyer).validate()
+    _italian(document_type=DocumentType(doc_type)).validate()
+
+
+def test_td29_exists_and_reaches_the_xml():
+    """Specifiche tecniche 1.9 (1 April 2025): the report of an omitted or
+    irregular invoice is its own type, no longer a TD20 self-invoice."""
+    from einvoice import DocumentType, build_fattura_xml, parse_invoice
+
+    report = _italian(document_type=DocumentType.OMITTED_INVOICE_REPORT)
+    xml = build_fattura_xml(report)
+    assert b"<TipoDocumento>TD29</TipoDocumento>" in xml
+    assert parse_invoice(xml).document_type is DocumentType.OMITTED_INVOICE_REPORT
+    assert DocumentType.OMITTED_INVOICE_REPORT.uncl1001 == "380"
+
+
+def test_the_pdf_font_error_names_what_the_tried_fonts_lack(monkeypatch, tmp_path):
+    """The message listed every character outside Latin-1 — including letters
+    the font it had tried draws perfectly well — and repeated a font found
+    under two paths."""
+    pytest.importorskip("reportlab")
+    import einvoice.pdf as pdf
+
+    # A font that draws Latin-1 and nothing else, found under two paths.
+    base = next((path for path in pdf.SYSTEM_FONT_CANDIDATES if os.path.isfile(path)), None)
+    if base is None:
+        pytest.skip("nessun font di sistema su questa macchina")
+    twin = tmp_path / "a" / os.path.basename(base)
+    twin.parent.mkdir()
+    twin.write_bytes(pathlib.Path(base).read_bytes())
+    monkeypatch.setattr(pdf, "SYSTEM_FONT_CANDIDATES", (base, str(twin)))
+
+    with pytest.raises(pdf.PdfFontUnavailable) as raised:
+        pdf.font_for_text(["Ăă \U0001F355"])       # Romanian letters and a slice of pizza
+    message = str(raised.value)
+    # Named once, however many paths it was found under.
+    assert message.count(os.path.basename(base)) == 1
+    # Ă and ă are in every candidate: what it lacks is the pizza.
+    assert "\U0001f355" in message.lower() or "🍕" in message
+    assert "Ă" not in message.split("Provati")[0]
+
+
+# ── 0.11.0: ciò che l'ambiente di mock ha fatto emergere ──────────────────
+#
+# Il verificatore dei controlli SdI e delle regole EN 16931, usato come
+# oracolo sui documenti che il pacchetto stesso scrive, ha trovato difetti che
+# il round trip col proprio parser non poteva vedere. Ognuno ha qui la sua
+# guardia.
+
+
+def test_a_document_discount_is_a_line_sdi_can_add_up():
+    """SdI recomputes the taxable amount of each rate from the lines alone
+    (check 00422, tolerance 1 euro). The document discount used to sit in
+    `ScontoMaggiorazione` (2.1.1.8), which that formula does not count: every
+    invoice with a document discount above one euro was a discarded file."""
+    from xml.etree import ElementTree as ET
+
+    from einvoice import AllowanceCharge, build_fattura_xml, parse_invoice
+    from einvoice.mock import check_sdi_file
+
+    invoice = _italian()
+    invoice.allowances_charges = [AllowanceCharge(Decimal("15"), reason="Sconto fedeltà"),
+                                  AllowanceCharge(Decimal("4"), is_charge=True)]
+    xml = build_fattura_xml(invoice)
+    root = ET.fromstring(xml)
+    assert root.find("FatturaElettronicaBody/DatiGenerali/DatiGeneraliDocumento/"
+                     "ScontoMaggiorazione") is None
+    kinds = [line.findtext("TipoCessionePrestazione") for line in
+             root.findall("FatturaElettronicaBody/DatiBeniServizi/DettaglioLinee")]
+    assert kinds[-2:] == ["SC", "AC"]
+    assert check_sdi_file(xml).findings == []
+    # And it comes back as what it was: a document allowance, with its reason
+    # and — which the old block could not carry — its rate.
+    back = parse_invoice(xml)
+    assert len(back.lines) == len(invoice.lines)
+    assert [(a.amount, a.is_charge, a.reason) for a in back.allowances_charges] == [
+        (Decimal("15"), False, "Sconto fedeltà"), (Decimal("4"), True, None)]
+    assert all(a.vat_rate is not None for a in back.allowances_charges)
+    assert back.total_document() == invoice.total_document()
+
+
+def test_a_discount_line_written_by_someone_else_stays_a_line():
+    """Only the exact shape this package writes is read back as a document
+    allowance: a discount line with a quantity is a line of the invoice."""
+    from einvoice import AllowanceCharge, build_fattura_xml, parse_invoice
+
+    invoice = _italian()
+    invoice.allowances_charges = [AllowanceCharge(Decimal("15"))]
+    from xml.etree import ElementTree as ET
+
+    root = ET.fromstring(build_fattura_xml(invoice))
+    discount = next(line for line in
+                    root.findall("FatturaElettronicaBody/DatiBeniServizi/DettaglioLinee")
+                    if line.findtext("TipoCessionePrestazione") == "SC")
+    quantity = ET.Element("Quantita")
+    quantity.text = "1.00"
+    discount.insert(list(discount).index(discount.find("Descrizione")) + 1, quantity)
+    back = parse_invoice(ET.tostring(root))
+    assert back.allowances_charges == []
+    assert len(back.lines) == len(invoice.lines) + 1
+    assert back.total_document() == invoice.total_document()
+
+
+def test_a_seller_contact_can_be_written_at_all():
+    """XRechnung demands the seller's contact name and telephone (BR-DE-5,
+    BR-DE-6). The model had neither field, so a document declaring that CIUS
+    could only ever be rejected."""
+    from einvoice import parse_invoice, renderer_for_country
+
+    seller = Party(name="Verkäufer GmbH", vat_number="DE136695976", country_code="DE",
+                   email="rechnung@example.de", phone="+49 30 1234567",
+                   contact_name="Buchhaltung",
+                   address=Address("Hauptstr. 1", "10115", "Berlin", country="DE"))
+    buyer = Party(name="Stadt Beispiel", vat_number="DE811907980", country_code="DE",
+                  address=Address("Rathausplatz 1", "80331", "München", country="DE"))
+    invoice = Invoice(number="R-1", date=date(2026, 12, 1), seller=seller, buyer=buyer,
+                      lines=[LineItem("Beratung", Decimal("1"), Decimal("100"), Decimal("19"))],
+                      buyer_reference="04011000-12345-06")
+    for standard in ("ubl", "cii"):
+        xml = renderer_for_country("DE", b2g=True, standard=standard).render(invoice).content
+        back = parse_invoice(xml)
+        assert (back.seller.contact_name, back.seller.phone, back.seller.email) == (
+            "Buchhaltung", "+49 30 1234567", "rechnung@example.de"), standard
+        assert back.buyer.phone is None and back.buyer.contact_name is None
+
+
+def test_the_seller_telephone_in_fatturapa_is_whole_or_absent():
+    """`Telefono` is 5–12 characters: a number that does not fit is left out,
+    never cut — and what is written passes the official schema."""
+    from einvoice import build_fattura_xml, parse_invoice
+    from test_fatturapa_schema import assert_valid
+
+    invoice = _italian()
+    invoice.seller.phone = "+39 02 1234567"
+    xml = assert_valid(invoice)
+    assert b"<Telefono>+39021234567</Telefono>" in xml
+    assert parse_invoice(xml).seller.phone == "+39021234567"
+    invoice.seller.phone = "+39 02 1234567 int. 204"
+    assert b"Telefono" not in build_fattura_xml(invoice)
+
+
+def test_romania_gets_its_profile_without_being_asked():
+    """e-Factura takes CIUS-RO between businesses exactly as towards the public
+    sector. It used to be selected only with ``b2g=True``: the default document
+    of a Romanian seller was one ANAF refuses."""
+    from einvoice import CIUS_RO_CUSTOMIZATION, PEPPOL_CUSTOMIZATION, renderer_for_country
+
+    def customization(code: str, **kwargs) -> str:
+        seller = Party(name="S", vat_number={"RO": "14388698", "DE": "DE136695976",
+                                             "NL": "004495445B01"}[code], country_code=code,
+                       address=Address("Str. 1", "400001", "Cluj", "RO-CJ", country=code))
+        invoice = Invoice(number="1", date=date(2026, 12, 1), seller=seller, buyer=seller,
+                          lines=[LineItem("x", Decimal("1"), Decimal("1"), Decimal("19"))])
+        text = renderer_for_country(code, **kwargs).render(invoice).text()
+        return text.split("<cbc:CustomizationID>")[1].split("<")[0]
+
+    assert customization("RO") == CIUS_RO_CUSTOMIZATION
+    assert customization("RO", b2g=True) == CIUS_RO_CUSTOMIZATION
+    # Where the national profile is only for the public sector, nothing changes.
+    assert customization("DE") == PEPPOL_CUSTOMIZATION
+    assert customization("NL") == PEPPOL_CUSTOMIZATION
+
+
+def test_a_dutch_or_french_legal_identifier_says_which_register_it_is_from():
+    """NLCIUS wants the KvK number labelled 0106 (BR-NL-1) and Chorus Pro finds
+    the recipient by a SIRET labelled 0009. Written without a scheme, a right
+    number was unfindable."""
+    cases = {("NL", "12345678"): "0106", ("NL", "00000001234567890123"): "0190",
+             ("FR", "123 456 789"): "0002", ("FR", "12345678901234"): "0009",
+             ("IT", "MI-1234567"): None, ("NL", "ABC"): None, ("DE", "12345678"): None}
+    for (code, number), scheme in cases.items():
+        assert Party(name="x", country_code=code,
+                     registration_number=number).legal_id_scheme() == scheme, (code, number)
+
+
+def test_a_code_on_a_receipt_is_never_cut_by_a_long_label():
+    """On 58 mm paper, or in a language with long labels, the line was cut at
+    the paper width — taking the last characters of the lottery code with it."""
+    from einvoice import CommercialDocument, ReceiptPayment, receipt_lines
+    from einvoice.i18n import LOCALES
+
+    for locale in LOCALES:
+        doc = CommercialDocument(
+            number="0001-0001", date=date(2026, 12, 1), locale=locale, fiscal=True,
+            rt_serial="99MEX000001", lottery_code="ABCD1234",
+            customer_tax_id="RSSMRA80A01H501U",
+            lines=[LineItem.from_gross("Pane", 1, "3.00", 4)],
+            payments=[ReceiptPayment("card", "3.00")])
+        for width in (32, 42, 48):
+            lines = receipt_lines(doc, width)
+            for value in ("ABCD1234", "RSSMRA80A01H501U", "99MEX000001"):
+                assert any(line.endswith(value) for line in lines), (locale, width, value)
+            assert all(len(line) <= width for line in lines), (locale, width)

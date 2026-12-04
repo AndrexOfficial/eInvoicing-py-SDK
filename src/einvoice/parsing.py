@@ -82,6 +82,8 @@ RSM = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
 RAM = "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
 UDT = "urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100"
 FPA = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2"
+#: The simplified invoice (FSM10) lives in a namespace of its own.
+FSM = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.0"
 
 _UBL = {"cbc": CBC, "cac": CAC}
 _CII = {"rsm": RSM, "ram": RAM, "udt": UDT}
@@ -192,7 +194,8 @@ def detect_standard(xml: bytes | str) -> str:
         return "cii"
     if tag.startswith(f"{{{INV_NS}}}") or tag.startswith(f"{{{CN_NS}}}"):
         return "ubl"
-    if tag.startswith(f"{{{FPA}}}") or tag.endswith("FatturaElettronica"):
+    if tag.startswith((f"{{{FPA}}}", f"{{{FSM}}}")) or tag.endswith(
+            ("FatturaElettronica", "FatturaElettronicaSemplificata")):
         return "fatturapa"
     raise ValidationError(
         f"Formato non riconosciuto: elemento radice {tag!r}. "
@@ -251,6 +254,8 @@ def _ubl_party(el: ET.Element | None) -> Party:
         endpoint_id=endpoint.text if endpoint is not None else None,
         endpoint_scheme=endpoint.get("schemeID") if endpoint is not None else None,
         email=_text(party, "cac:Contact/cbc:ElectronicMail", _UBL),
+        phone=_text(party, "cac:Contact/cbc:Telephone", _UBL),
+        contact_name=_text(party, "cac:Contact/cbc:Name", _UBL),
         address=Address(
             street=_text(addr, "cbc:StreetName", _UBL) or "—",
             postcode=_text(addr, "cbc:PostalZone", _UBL) or "00000",
@@ -444,6 +449,9 @@ def _cii_party(el: ET.Element | None) -> Party:
         email=_text(el, "ram:DefinedTradeContact/"
                         "ram:EmailURIUniversalCommunication/ram:URIID", _CII)
         or (uri.text if uri is not None and scheme == "EM" else None),
+        phone=_text(el, "ram:DefinedTradeContact/"
+                        "ram:TelephoneUniversalCommunication/ram:CompleteNumber", _CII),
+        contact_name=_text(el, "ram:DefinedTradeContact/ram:PersonName", _CII),
         address=Address(
             street=_text(addr, "ram:LineOne", _CII) or "—",
             postcode=_text(addr, "ram:PostcodeCode", _CII) or "00000",
@@ -621,6 +629,7 @@ def _fpa_party(el: ET.Element | None, *, seller: bool) -> Party:
         tax_regime=(_text(anag, "RegimeFiscale", {}) or "RF01") if seller else "RF01",
         registration_number=rea,
         email=_text(el, "Contatti/Email", {}),
+        phone=_text(el, "Contatti/Telefono", {}),
         address=Address(
             street=_text(sede, "Indirizzo", {}) or "—",
             postcode=_text(sede, "CAP", {}) or "00000",
@@ -678,7 +687,117 @@ def parse_fattura_batch(xml: bytes | str) -> list[Invoice]:
     return [_parse_fattura_body(root, body) for body in _fattura_bodies(root)]
 
 
+def _is_simplified(root: ET.Element) -> bool:
+    return root.tag.rsplit("}", 1)[-1] == "FatturaElettronicaSemplificata"
+
+
+def _simplified_party(el: ET.Element | None, *, seller: bool) -> Party:
+    """A party of the simplified invoice.
+
+    The seller is spelled out as in the ordinary one, only flatter. The buyer
+    is the reason the format exists: ``IdentificativiFiscali`` is mandatory and
+    everything else — name, address — is one optional block, so a buyer with a
+    codice fiscale and nothing more is a complete buyer here.
+    """
+    if el is None:
+        raise ValidationError("FatturaPA semplificata: blocco anagrafico mancante")
+    ids = el if seller else el.find("IdentificativiFiscali")
+    names = el if seller else el.find("AltriDatiIdentificativi")
+    sede = names.find("Sede") if names is not None else None
+    country = _text(ids, "IdFiscaleIVA/IdPaese", {}) or (
+        _text(sede, "Nazione", {}) if sede is not None else None) or "IT"
+    office = _text(el, "IscrizioneREA/Ufficio", {})
+    number = _text(el, "IscrizioneREA/NumeroREA", {})
+    return Party(
+        name=_text(names, "Denominazione", {}),
+        first_name=_text(names, "Nome", {}),
+        last_name=_text(names, "Cognome", {}),
+        vat_number=_text(ids, "IdFiscaleIVA/IdCodice", {}),
+        tax_code=_text(ids, "CodiceFiscale", {}),
+        country_code=country,
+        tax_regime=(_text(el, "RegimeFiscale", {}) or "RF01") if seller else "RF01",
+        registration_number=f"{office}-{number}" if office and number else None,
+        address=Address(
+            street=_text(sede, "Indirizzo", {}) or "—",
+            postcode=_text(sede, "CAP", {}) or "00000",
+            city=_text(sede, "Comune", {}) or "—",
+            province=_text(sede, "Provincia", {}),
+            country=_text(sede, "Nazione", {}) or country,
+        ) if sede is not None else None,
+    )
+
+
+def _parse_simplified_body(root: ET.Element, body: ET.Element) -> Invoice:
+    """One body of a *fattura semplificata* (FSM10).
+
+    Each ``DatiBeniServizi`` is an amount with the VAT inside plus what it
+    takes to remove it — the rate, or the tax itself. It comes back as a line
+    of quantity one whose net price is the amount scorporated, which is the
+    only reading that re-adds up to what the document says.
+    """
+    header = root.find("FatturaElettronicaHeader")
+    general = body.find("DatiGenerali/DatiGeneraliDocumento")
+    if header is None or general is None:
+        raise ValidationError("FatturaPA semplificata: header o DatiGeneraliDocumento mancante")
+    issue = _iso_date(_text(general, "Data", {}))
+    if issue is None:
+        raise ValidationError("FatturaPA semplificata: DatiGeneraliDocumento/Data mancante")
+
+    lines: list[LineItem] = []
+    for el in body.findall("DatiBeniServizi"):
+        gross = _dec(_text(el, "Importo", {}))
+        rate = _opt_dec(_text(el, "DatiIVA/Aliquota", {}))
+        tax = _opt_dec(_text(el, "DatiIVA/Imposta", {}))
+        if rate is None:
+            # Only the tax is given: the rate is whatever turns the net into it.
+            net = gross - (tax or Decimal("0"))
+            rate = q2((tax or Decimal("0")) / net * Decimal("100")) if net else Decimal("0")
+        nature_code = _text(el, "Natura", {})
+        line = LineItem.from_gross(_text(el, "Descrizione", {}) or "—", Decimal("1"), gross, rate)
+        line.nature = _fpa_nature(nature_code)
+        line.exemption_reason = _text(el, "RiferimentoNormativo", {})
+        lines.append(line)
+
+    references = []
+    rectified = body.find("DatiGenerali/DatiFatturaRettificata")
+    causale = None
+    if rectified is not None:
+        references.append(DocumentReference(
+            "invoice", _text(rectified, "NumeroFR", {}) or "—",
+            _iso_date(_text(rectified, "DataFR", {}))))
+        causale = _text(rectified, "ElementiRettificati", {})
+    attachments = []
+    for att in body.findall("Allegati"):
+        payload = _text(att, "Attachment", {})
+        if not payload:
+            continue
+        fmt = (_text(att, "FormatoAttachment", {}) or "").lower()
+        attachments.append(Attachment(
+            filename=_text(att, "NomeAttachment", {}) or "allegato",
+            content=base64.b64decode(payload),
+            mime=f"application/{fmt}" if fmt else "application/octet-stream",
+            description=_text(att, "DescrizioneAttachment", {}),
+        ))
+    doc_type = _text(general, "TipoDocumento", {})
+    return Invoice(
+        number=_text(general, "Numero", {}) or "—",
+        date=issue,
+        seller=_simplified_party(header.find("CedentePrestatore"), seller=True),
+        buyer=_simplified_party(header.find("CessionarioCommittente"), seller=False),
+        lines=lines,
+        document_type=DocumentType(doc_type) if doc_type else DocumentType.SIMPLIFIED_INVOICE,
+        currency=_text(general, "Divisa", {}) or "EUR",
+        causale=causale,
+        references=references,
+        recipient_code=_text(header, "DatiTrasmissione/CodiceDestinatario", {}),
+        recipient_pec=_text(header, "DatiTrasmissione/PECDestinatario", {}),
+        attachments=attachments,
+    )
+
+
 def _parse_fattura_body(root, body) -> Invoice:
+    if _is_simplified(root):
+        return _parse_simplified_body(root, body)
     header = root.find(f"{{{FPA}}}FatturaElettronicaHeader") or root.find("FatturaElettronicaHeader")
     if header is None:
         raise ValidationError("FatturaPA: header o body mancante")
@@ -695,7 +814,12 @@ def _parse_fattura_body(root, body) -> Invoice:
         raise ValidationError("FatturaPA: DatiGeneraliDocumento/Data mancante")
 
     lines: list[LineItem] = []
+    line_allowances: list[AllowanceCharge] = []
     for el in body.findall("DatiBeniServizi/DettaglioLinee"):
+        allowance = _fpa_allowance_line(el)
+        if allowance is not None:
+            line_allowances.append(allowance)
+            continue
         nature_code = _text(el, "Natura", {})
         line = LineItem(
             description=_text(el, "Descrizione", {}) or "—",
@@ -779,7 +903,9 @@ def _parse_fattura_body(root, body) -> Invoice:
     goods = sum((ln.total for ln in lines), Decimal("0")) + sum(
         (_dec(_text(f, "ImportoContributoCassa", {})) for f in general.findall("DatiCassaPrevidenziale")),
         Decimal("0"))
-    allowances = []
+    # First the ones written as lines (their rate is explicit), then the
+    # 2.1.1.8 block of files written before 0.11.0 or by other software.
+    allowances = list(line_allowances)
     for sm in general.findall("ScontoMaggiorazione"):
         amount = _opt_dec(_text(sm, "Importo", {}))
         percent = _opt_dec(_text(sm, "Percentuale", {}))
@@ -831,6 +957,41 @@ def _parse_fattura_body(root, body) -> Invoice:
     )
     _attribute_document_allowances(invoice, body)
     return invoice
+
+
+#: The description this package writes on an allowance line that has no reason.
+_FPA_ALLOWANCE_DEFAULTS = {"SC": "Sconto", "AC": "Maggiorazione"}
+
+
+def _fpa_allowance_line(el: ET.Element) -> AllowanceCharge | None:
+    """A ``DettaglioLinee`` that is a document allowance or charge, or ``None``.
+
+    Since 0.11.0 the renderer writes document-level allowances as lines typed
+    ``TipoCessionePrestazione`` SC / AC, because that is the only place where
+    SdI's own arithmetic (check 00422) sees them. Read back, they return to
+    being what they are in the model — and with their VAT rate, which the old
+    2.1.1.8 block could not carry.
+
+    Recognised strictly by the shape we write: the type, **no** ``Quantita``,
+    and the sign that type implies. A discount line another program wrote with
+    a quantity, or a "premio" (PR) with goods and a normal value, stays a line:
+    turning those into allowances would be a reinterpretation, not a reading.
+    """
+    kind = _text(el, "TipoCessionePrestazione", {})
+    if kind not in _FPA_ALLOWANCE_DEFAULTS or _text(el, "Quantita", {}) is not None:
+        return None
+    if el.find("ScontoMaggiorazione") is not None:
+        return None
+    total = _dec(_text(el, "PrezzoTotale", {}))
+    is_charge = kind == "AC"
+    if total == 0 or (total > 0) != is_charge:
+        return None
+    description = _text(el, "Descrizione", {})
+    return AllowanceCharge(
+        amount=abs(total), is_charge=is_charge,
+        vat_rate=_dec(_text(el, "AliquotaIVA", {})),
+        reason=None if description == _FPA_ALLOWANCE_DEFAULTS[kind] else description,
+    )
 
 
 def _fpa_line_discounts(el: ET.Element, line: LineItem) -> list[AllowanceCharge]:
@@ -975,7 +1136,20 @@ def _attribute_document_allowances(invoice: Invoice, body: ET.Element) -> None:
     for fund in invoice.funds:
         key = f"{fund.vat_rate:.2f}"
         computed[key] = computed.get(key, Decimal("0")) + fund.amount
+    # Gli sconti scritti come riga (dalla 0.11.0) la loro aliquota la portano
+    # già, e nel riepilogo dichiarato ci sono: vanno contati qui, altrimenti la
+    # loro differenza verrebbe attribuita a uno sconto del vecchio blocco.
+    for ac in invoice.allowances_charges:
+        if ac.vat_rate is not None:
+            key = f"{ac.vat_rate:.2f}"
+            computed[key] = computed.get(key, Decimal("0")) + ac.signed
 
+    # Anche le aliquote che NESSUNA riga usa: una maggiorazione di documento al
+    # 4% su una fattura di sole righe al 22% ha un riepilogo tutto suo, e senza
+    # guardare lì restava senza aliquota — per rinascere al 22% alla
+    # riemissione, con 0,54 € di IVA in più su tre euro di maggiorazione.
+    for key in declared:
+        computed.setdefault(key, Decimal("0"))
     deltas = {
         key: q2(value) - declared[key]
         for key, value in computed.items()
@@ -1064,8 +1238,14 @@ def compare_declared_totals(xml: bytes | str) -> dict[str, Decimal | None]:
                   "ram:GrandTotalAmount", _CII))
     else:
         body = root.find(f"{{{FPA}}}FatturaElettronicaBody") or root.find("FatturaElettronicaBody")
-        declared = _opt_dec(_text(
-            body, "DatiGenerali/DatiGeneraliDocumento/ImportoTotaleDocumento", {}))
+        if _is_simplified(root):
+            # The simplified invoice states no total: it IS its amounts.
+            amounts = [_opt_dec(_text(el, "Importo", {}))
+                       for el in (body.findall("DatiBeniServizi") if body is not None else [])]
+            declared = sum((a for a in amounts if a is not None), Decimal("0")) if amounts else None
+        else:
+            declared = _opt_dec(_text(
+                body, "DatiGenerali/DatiGeneraliDocumento/ImportoTotaleDocumento", {}))
 
     computed = parse_invoice(xml, standard=standard).total_document()
     return {

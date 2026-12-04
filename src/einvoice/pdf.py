@@ -57,7 +57,8 @@ _PDF_LABEL_KEYS = (
     "doc.description", "doc.quantity", "doc.unit_price", "doc.vat",
     "doc.line_total", "doc.taxable", "doc.total", "doc.payment", "doc.notes",
     "doc.kind.quote", "doc.kind.proforma", "doc.kind.delivery_note",
-    "doc.kind.credit_note", "doc.kind.debit_note", "doc.valid_until",
+    "doc.kind.credit_note", "doc.kind.debit_note", "doc.kind.simplified_invoice",
+    "doc.kind.advance_invoice", "doc.valid_until",
     "doc.acceptance", "doc.proforma_disclaimer", "doc.due_date",
     "doc.withholding", "doc.stamp_duty", "doc.amount_due", "doc.references",
     "doc.ref.invoice", "doc.ref.delivery_note", "doc.ref.order", "doc.ref.contract",
@@ -236,8 +237,17 @@ SYSTEM_FONT_CANDIDATES: tuple[str, ...] = (
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/Library/Fonts/Arial Unicode.ttf",
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    # Arial Unicode è larga ma vecchia: non ha le lettere romene con la
+    # virgola (Ș ș Ț ț, U+0218–021B), quindi su un Mac un documento in romeno
+    # non trovava nessun font. L'Arial ordinaria e Times New Roman le hanno.
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
+    "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+    "/System/Library/Fonts/Supplemental/Tahoma.ttf",
     "C:\\Windows\\Fonts\\arialuni.ttf",
     "C:\\Windows\\Fonts\\arial.ttf",
+    "C:\\Windows\\Fonts\\segoeui.ttf",
+    "C:\\Windows\\Fonts\\tahoma.ttf",
 )
 
 
@@ -360,17 +370,25 @@ def _resolve_font(texts: Iterable[str], branding: PdfBranding | None) -> str | N
         return None
 
     tried: list[str] = []
+    # Ciò che manca al candidato che ci è andato più vicino: è questo che
+    # serve leggere nell'errore, non l'elenco di tutto ciò che esce da Latin-1
+    # (che comprendeva lettere che il font provato sapeva disegnare benissimo).
+    closest: set[str] | None = None
     for path in SYSTEM_FONT_CANDIDATES:
         if not os.path.isfile(path):
             continue
         name = _load_font(path, required=False)
         if name is None:
             continue
-        tried.append(os.path.basename(path))
-        if not _missing_glyphs(texts, name):
+        if os.path.basename(path) not in tried:
+            tried.append(os.path.basename(path))
+        lacking = _missing_glyphs(texts, name)
+        if not lacking:
             return name
+        if closest is None or len(lacking) < len(closest):
+            closest = lacking
 
-    missing = _missing_glyphs(texts, None)
+    missing = closest if closest is not None else _missing_glyphs(texts, None)
     trovati = f" Provati senza successo: {', '.join(tried)}." if tried else \
         " Nessun font Unicode di sistema trovato."
     raise PdfFontUnavailable(
@@ -741,6 +759,10 @@ def invoice_pdf(invoice: Invoice, *, branding: PdfBranding | None = None,
         key = "doc.kind.credit_note"
     elif invoice.document_type.is_debit_note:
         key = "doc.kind.debit_note"
+    elif invoice.document_type.is_simplified:
+        key = "doc.kind.simplified_invoice"
+    elif invoice.document_type.value in ("TD02", "TD03"):
+        key = "doc.kind.advance_invoice"
     else:
         key = "doc.invoice"
     meta = [f'{translate("doc.number", lang)} {invoice.number}',

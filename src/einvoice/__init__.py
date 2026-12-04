@@ -5,8 +5,9 @@ Three layers, mix and match:
   * **Core domain** (zero deps): one country-neutral, EN 16931-aligned
     :class:`Invoice` model + a unified state machine (:class:`Lifecycle`).
   * **Format renderers** (zero deps): turn the model into a standard's bytes —
-    ``fatturapa`` (Italy/SdI, full 1.2.2 code lists: TD01–TD28, N1–N7 dotted,
-    MP01–MP23, cassa previdenziale, sconti di linea, art. 73 …) and ``ubl``
+    ``fatturapa`` (Italy/SdI, full 1.2.3 code lists: TD01–TD29, N1–N7 dotted,
+    MP01–MP23, cassa previdenziale, sconti di linea, art. 73 …, plus the
+    simplified invoice FSM10 for TD07–TD09) and ``ubl``
     (Peppol BIS Billing 3.0 / EN 16931, Invoice + CreditNote roots, Peppol
     EAS endpoints, VAT categories S/Z/E/AE/K/G/O). Add more.
   * **Transport channels** (optional ``httpx``): deliver the document — SdI via
@@ -36,6 +37,18 @@ from .business import (
     business_schemes,
     business_supplies,
     business_types,
+)
+from .commerce import (
+    NumberFormat,
+    Takings,
+    advance_invoice,
+    balance_invoice,
+    check_sequence,
+    daily_takings,
+    debit_note_for,
+    invoice_from_receipt,
+    refund,
+    simplified_eligibility,
 )
 from .conservation import (
     ConservationProvider,
@@ -135,6 +148,7 @@ from .formats import (
     available_renderers,
     build_cii_xml,
     build_fattura_xml,
+    build_simplified_fattura_xml,
     build_ubl_xml,
     get_renderer,
     register_renderer,
@@ -240,10 +254,12 @@ from .rates import (
 )
 from .receipt import (
     CommercialDocument,
+    ReceiptKind,
     ReceiptPayment,
     check_receipt,
     print_receipt,
     receipt_lines,
+    returned_quantities,
 )
 from .reference import (
     all_country_references,
@@ -263,6 +279,12 @@ from .reference import (
     reference_metadata,
     renderer_reference,
 )
+from .sdi_codes import (
+    SDI_ERRORS,
+    SDI_ERRORS_VERIFIED_AGAINST,
+    SdiErrorInfo,
+    describe_sdi_error,
+)
 from .serde import (
     document_from_dict,
     document_from_json,
@@ -272,6 +294,8 @@ from .serde import (
     invoice_from_json,
     invoice_to_dict,
     invoice_to_json,
+    receipt_from_dict,
+    receipt_to_dict,
 )
 from .signer import (
     P12Signer,
@@ -280,7 +304,12 @@ from .signer import (
     sign_cades,
     sign_filename,
 )
-from .taxid import CHECKSUM_COUNTRIES, normalize_tax_id, validation_level
+from .taxid import (
+    CHECKSUM_COUNTRIES,
+    normalize_tax_id,
+    validate_codice_fiscale,
+    validation_level,
+)
 from .transport import (
     PROVIDER_KINDS,
     PROVIDER_PRESETS,
@@ -304,7 +333,7 @@ from .transport import (
     transport_for_provider,
 )
 
-__version__ = "0.10.1"
+__version__ = "0.11.0"
 
 __all__ = [
     "business_types",
@@ -349,6 +378,14 @@ __all__ = [
     "link_receipt", "check_pos_alignment", "validate_lottery_code",
     # il documento commerciale e la sua copia stampabile
     "CommercialDocument", "ReceiptPayment", "receipt_lines", "print_receipt",
+    "ReceiptKind", "returned_quantities", "receipt_to_dict", "receipt_from_dict",
+    # ciò che un'attività emette oltre alla fattura semplice (0.11.0)
+    "advance_invoice", "balance_invoice", "debit_note_for", "invoice_from_receipt",
+    "simplified_eligibility", "refund", "NumberFormat", "check_sequence",
+    "Takings", "daily_takings", "build_simplified_fattura_xml",
+    # i codici di scarto di SdI, con cosa farne
+    "SdiErrorInfo", "SDI_ERRORS", "SDI_ERRORS_VERIFIED_AGAINST", "describe_sdi_error",
+    "validate_codice_fiscale",
     "check_receipt", "invoice_pdf", "receipt_pdf", "PdfBranding", "PdfUnavailable",
     "PdfFontUnavailable", "needs_unicode_font", "locales_without_font", "system_unicode_font", "font_for_text",
     "LOTTERY_CODE_PATTERN", "REQUIREMENT_KINDS", "REPORTING_KINDS",

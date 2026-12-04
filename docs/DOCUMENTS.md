@@ -203,7 +203,5 @@ modalità di pagamento con IBAN. Dalla riga di comando: `einvoice pdf doc.json`.
   `DespatchAdvice` / Peppol BIS Despatch Advice): in Italia il DDT non si
   trasmette a SdI, e i canali che li usano (per esempio il nodo NSO della sanità
   pubblica) hanno regole proprie che questo pacchetto non modella.
-- **La fattura semplificata** (TD07–TD09, formato FSM10): il renderer
-  ordinario la rifiuta invece di produrre un file che SdI scarterebbe.
 - **Le scadenze di legge dello storno** (art. 26 DPR 633/72): il termine di un
   anno vale solo per alcune cause della variazione, che il documento non dice.

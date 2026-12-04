@@ -42,3 +42,63 @@ def test_outcome_negative_rejects():
         lc.transition(s)
     lc.apply(Notification(type=NotificationType.CUSTOMER_OUTCOME, positive=False))
     assert lc.state == InvoiceState.REJECTED
+
+
+# ── 0.11.0: la rete si ripete, arriva tardi e fuori ordine ─────────────────
+
+
+def _sent() -> Lifecycle:
+    return Lifecycle(InvoiceState.SENT)
+
+
+def test_a_repeated_receipt_is_recorded_and_changes_nothing():
+    from datetime import UTC, datetime
+
+    lc = _sent()
+    when = datetime(2026, 12, 1, 10, 5, tzinfo=UTC)
+    lc.apply(Notification(type=NotificationType.DELIVERED, at=when))
+    lc.apply(Notification(type=NotificationType.DELIVERED, at=when))
+    lc.apply(Notification(type=NotificationType.DELIVERED, at=when))
+
+    assert lc.state == InvoiceState.DELIVERED
+    ignored = [e for e in lc.audit_trail() if e.get("ignored")]
+    # Read three times, it is still one fact.
+    assert len(ignored) == 1 and ignored[0]["state"] == "delivered"
+
+
+def test_a_notification_never_takes_a_document_backwards():
+    """A generic acknowledgement after the delivery, a delivery receipt after a
+    rejection: each used to raise IllegalTransition and stop reconciliation on
+    exactly the documents with a complicated history."""
+    lc = _sent()
+    lc.apply(Notification(type=NotificationType.DELIVERED))
+    lc.apply(Notification(type=NotificationType.RECEIPT, message="presa in carico"))
+    assert lc.state == InvoiceState.DELIVERED
+
+    rejected = _sent()
+    rejected.apply(Notification(type=NotificationType.REJECTED, message="[00404] Fattura duplicata"))
+    rejected.apply(Notification(type=NotificationType.DELIVERED))
+    assert rejected.state == InvoiceState.REJECTED
+    assert rejected.audit_trail()[-1]["ignored"] is True
+
+
+def test_a_refusal_can_follow_a_failed_delivery():
+    """The delivery receipt in between may never have reached us."""
+    lc = _sent()
+    lc.apply(Notification(type=NotificationType.NOT_DELIVERED))
+    lc.apply(Notification(type=NotificationType.OUTCOME, positive=False, message="rifiutata"))
+    assert lc.state == InvoiceState.REJECTED
+
+
+def test_transition_itself_stays_strict():
+    """What WE ask for must be legal: only the network gets the benefit of the doubt."""
+    lc = _sent()
+    lc.apply(Notification(type=NotificationType.DELIVERED))
+    with pytest.raises(IllegalTransition):
+        lc.transition(InvoiceState.SENT)
+
+
+def test_an_ordinary_trail_does_not_grow_a_new_key():
+    lc = _sent()
+    lc.apply(Notification(type=NotificationType.DELIVERED))
+    assert all("ignored" not in e for e in lc.audit_trail())

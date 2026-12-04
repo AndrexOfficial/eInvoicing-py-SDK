@@ -38,6 +38,7 @@ python -m einvoice --help   # equivalente, senza dipendere dal PATH
 | `pdf PATH` | La fattura come PDF leggibile (`--logo`, `--lang`, `-o`) — extra `[pdf]` |
 | `devices [PAESE]` | Regimi di cassa per paese; `--models` per il catalogo dei dispositivi |
 | `pos` | Incassi di cassa → `ModalitaPagamento`; `--terminals` per i terminali |
+| `mock [FILE]` | Simula la rete: regole, percorso ed esito, per paese (`--scenario`, `--all`, `--b2g`, `--xml`, `--receipts DIR`, `--json`, `--workflows`, `--code`). Esce **1** se il documento è scartato — vedi [MOCK.md](MOCK.md) |
 
 `FILE` può essere `-` per leggere da stdin, così la CLI si compone in pipeline.
 
@@ -160,7 +161,7 @@ Tutti facoltativi; si impostano solo quando servono.
 
 | Campo | Tipo | Note |
 |---|---|---|
-| `document_type` | `"TD01"`…`"TD28"` | Default `TD01`. `TD04`/`TD08` = nota di credito, `TD05`/`TD09` = nota di debito — vedi [CORRECTIONS.md](CORRECTIONS.md) |
+| `document_type` | `"TD01"`…`"TD29"` | Default `TD01`. `TD04`/`TD08` = nota di credito, `TD05`/`TD09` = nota di debito — vedi [CORRECTIONS.md](CORRECTIONS.md) |
 | `causale` | stringa | Causale del documento |
 | `currency` | stringa | Default `"EUR"` |
 | `payments[]` | `means`, `amount`, `due_date`, `condition`, `account{iban,bic,…}` | `means` = `MP01`…`MP23` |

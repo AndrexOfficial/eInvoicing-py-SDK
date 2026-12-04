@@ -37,7 +37,7 @@ from .countries import (
 )
 from .devices import INTEGRATION_CHANNELS
 from .errors import EInvoiceError
-from .formats import available_renderers, get_renderer
+from .formats import RenderedDocument, available_renderers, get_renderer
 from .i18n import available_locales
 from .parsing import compare_declared_totals, detect_standard, parse_invoice
 from .rates import (
@@ -601,6 +601,114 @@ def cmd_locales(_args) -> int:
     return EXIT_OK
 
 
+def cmd_mock(args) -> int:
+    """L'ambiente di mock dalla riga di comando.
+
+    Quattro usi, uno per domanda: «cosa succede a questa fattura?» (il JSON),
+    «questo file passerebbe?» (``--xml``), «che percorso fa una fattura in quel
+    paese?» (``--workflows``), «cosa vuol dire questo scarto?» (``--code``).
+    Esce con 1 quando il documento è scartato o non parte: va in una pipeline
+    come un qualunque controllo.
+    """
+    from .mock import WORKFLOWS, MockClock, MockEnvironment, workflow_for, workflows_by_country
+    from .sdi_codes import SDI_ERRORS, describe_sdi_error
+
+    if args.code is not None:
+        if args.code == "":
+            for code, info in sorted(SDI_ERRORS.items()):
+                print(f"{code}  {info.description}")
+            return EXIT_OK
+        found = describe_sdi_error(args.code)
+        if found is None:
+            print(f"errore: «{args.code}» non è fra i controlli del Sistema di Interscambio",
+                  file=sys.stderr)
+            return EXIT_INVALID
+        print(f"{found.code}  {found.description}\n       {found.hint}")
+        return EXIT_OK
+
+    if args.workflows:
+        if args.country:
+            workflow = workflow_for(args.country, b2g=args.b2g)
+            print(json.dumps({
+                "key": workflow.key, "title": workflow.title, "model": workflow.model,
+                "formats": list(workflow.formats), "national_format": workflow.national_format,
+                "default": workflow.default, "reference": workflow.reference,
+                "verified_on": workflow.verified_on.isoformat() if workflow.verified_on else None,
+                "notes": workflow.notes,
+                "scenarios": {name: list(keys) for name, keys in workflow.scenarios.items()},
+                "steps": {key: {"status": step.status, "native": step.native,
+                                "message": step.message} for key, step in workflow.steps.items()},
+            }, indent=2, ensure_ascii=False))
+            return EXIT_OK
+        for code, entry in sorted(workflows_by_country().items()):
+            b2b, b2g = WORKFLOWS[entry["b2b"]], WORKFLOWS[entry["b2g"]]
+            print(f"{code}  B2B {b2b.key:<9} B2G {b2g.key:<9} {b2b.title}")
+        return EXIT_OK
+
+    if not args.path:
+        print("errore: serve una fattura (JSON, o XML con --xml), oppure --workflows / --code",
+              file=sys.stderr)
+        return EXIT_USAGE
+
+    env = MockEnvironment(clock=MockClock(), step=None, strict_formats=args.strict_formats)
+
+    if args.xml:
+        raw = sys.stdin.buffer.read() if args.path == "-" else Path(args.path).read_bytes()
+        rendered = RenderedDocument(
+            standard=args.standard or detect_standard(raw), content=raw,
+            mime="application/xml",
+            filename="documento.xml" if args.path == "-" else Path(args.path).name)
+        findings = env.check(rendered, country=args.country, b2g=args.b2g)
+        if args.json:
+            print(json.dumps([f.to_dict() for f in findings], indent=2, ensure_ascii=False))
+        else:
+            for finding in findings:
+                print(f"{'SCARTO' if finding.blocking else 'avviso'}  {finding}")
+                if finding.hint:
+                    print(f"        {finding.hint}")
+            if not findings:
+                print("OK  nessuna regola violata")
+        return EXIT_INVALID if any(f.blocking for f in findings) else EXIT_OK
+
+    invoice = _load(args.path)
+    if args.all:
+        runs = env.scenarios_for(invoice, b2g=args.b2g, standard=args.standard)
+        if args.json:
+            print(json.dumps({name: run.to_dict() for name, run in runs.items()},
+                             indent=2, ensure_ascii=False))
+        else:
+            for name, run in runs.items():
+                print(f"{name:<18} {run.state.value:<14} "
+                      f"{' → '.join(event.key for event in run.events)}")
+        return EXIT_OK
+
+    run = env.simulate(invoice, scenario=args.scenario, b2g=args.b2g, standard=args.standard)
+    if args.receipts and run.receipts:
+        target = Path(args.receipts)
+        target.mkdir(parents=True, exist_ok=True)
+        for receipt in run.receipts:
+            (target / receipt.name).write_bytes(receipt.content)
+    if args.json:
+        print(json.dumps(run.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        if run.submission is not None:
+            workflow = run.submission.workflow
+            print(f"{workflow.title}  [{workflow.key}, scenario {run.submission.scenario}]")
+            print(f"{run.submission.network_id_label}: {run.submission.network_id}")
+        for event in run.events:
+            print(f"  {event.at:%Y-%m-%d %H:%M}  {event.key:<12} {event.native_status}")
+            print(f"  {'':<16}  {event.message}")
+        for finding in run.findings:
+            print(f"{'SCARTO' if finding.blocking else 'avviso'}  {finding}")
+            if finding.hint:
+                print(f"        {finding.hint}")
+        print(f"stato finale: {run.state.value}")
+        if args.receipts and run.receipts:
+            print(f"{len(run.receipts)} ricevute in {args.receipts}", file=sys.stderr)
+    failed = run.state.value in ("rejected", "failed")
+    return EXIT_INVALID if failed else EXIT_OK
+
+
 # ──────────────────────────────────────────────────────────────  parser ──
 
 
@@ -712,6 +820,30 @@ def build_parser() -> argparse.ArgumentParser:
     pos.add_argument("--integrable", action="store_true",
                      help="solo ciò che si può comandare da software, e chi resta fuori")
     pos.set_defaults(func=cmd_pos)
+
+    mock = sub.add_parser(
+        "mock", help="simula la rete: regole, percorso ed esito di una fattura, per paese")
+    mock.add_argument("path", nargs="?", help="fattura JSON, o XML con --xml ('-' per stdin)")
+    mock.add_argument("--scenario", help="cosa deve succedere (default: auto), "
+                                         "es. rejected:00404, not_delivered, accepted")
+    mock.add_argument("--all", action="store_true",
+                      help="esegue ogni scenario che la rete del documento prevede")
+    mock.add_argument("--b2g", action="store_true",
+                      help="il destinatario è una pubblica amministrazione")
+    mock.add_argument("--standard", choices=available_renderers(),
+                      help="forza il formato invece di quello del paese")
+    mock.add_argument("--country", help="paese dell'emittente (con --xml o --workflows)")
+    mock.add_argument("--xml", action="store_true",
+                      help="il file è un XML già generato: applica solo le regole")
+    mock.add_argument("--strict-formats", action="store_true",
+                      help="rifiuta dove la rete vera pretende un formato nazionale")
+    mock.add_argument("--receipts", metavar="DIR", help="salva le ricevute in questa cartella")
+    mock.add_argument("--json", action="store_true", help="esito in JSON")
+    mock.add_argument("--workflows", action="store_true",
+                      help="il percorso di ogni paese (con --country: il dettaglio)")
+    mock.add_argument("--code", nargs="?", const="", default=None, metavar="CODICE",
+                      help="spiega un codice di scarto SdI (senza codice: l'elenco)")
+    mock.set_defaults(func=cmd_mock)
     return parser
 
 

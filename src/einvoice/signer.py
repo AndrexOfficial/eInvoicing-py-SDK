@@ -66,6 +66,19 @@ def _load_p12(p12: bytes | str | os.PathLike, passphrase: str | bytes | None):
     return key, cert, extra or []
 
 
+def _today_utc() -> date:
+    """Today, on the clock the certificate's validity is written in.
+
+    ``valid_from`` / ``valid_until`` are read in UTC. Comparing them with
+    ``date.today()`` — the *local* date — made every answer wrong by a day for
+    the hours in which the two dates differ: in Italy, between midnight and one
+    (two in summer) a certificate expiring "today" was already expired, and
+    ``days_until_expiry()`` was off by one. It showed up as a test that failed
+    only when run just after midnight.
+    """
+    return datetime.now(UTC).date()
+
+
 @dataclass(frozen=True)
 class SigningCertificate:
     """What a PKCS#12 archive actually contains, without signing anything.
@@ -83,14 +96,14 @@ class SigningCertificate:
     valid_until: date
 
     def is_expired(self, *, on: date | None = None) -> bool:
-        return (on or date.today()) > self.valid_until
+        return (on or _today_utc()) > self.valid_until
 
     def is_not_yet_valid(self, *, on: date | None = None) -> bool:
-        return (on or date.today()) < self.valid_from
+        return (on or _today_utc()) < self.valid_from
 
     def days_until_expiry(self, *, on: date | None = None) -> int:
         """Negative once expired."""
-        return (self.valid_until - (on or date.today())).days
+        return (self.valid_until - (on or _today_utc())).days
 
     def expires_within(self, days: int, *, on: date | None = None) -> bool:
         """True when renewal should already be under way (expired counts)."""

@@ -127,25 +127,61 @@ def test_the_full_invoice_is_valid():
 SIMPLIFIED = {"TD07", "TD08", "TD09"}
 
 
+#: Who the parties are depends on the type, and SdI checks it (00471–00473):
+#: TD17/TD18/TD19/TD28 integrate the invoice of a FOREIGN supplier, TD21/TD27
+#: are the taxpayer invoicing itself. A fixture with the same Italian seller and
+#: a different Italian buyer for all of them was a file SdI discards.
+FOREIGN_SELLER = Party(name="Weingut Muster GmbH", vat_number="136695976", country_code="DE",
+                       address=Address("Hauptstr. 1", "10115", "Berlin", country="DE"))
+
+
+def _parties_for(doc_type: DocumentType) -> dict:
+    if doc_type.value in {"TD17", "TD18", "TD19", "TD28"}:
+        return {"seller": FOREIGN_SELLER, "buyer": dataclasses.replace(SELLER, sdi_code="ABCDEFG")}
+    if doc_type.value in {"TD21", "TD27"}:
+        return {"buyer": dataclasses.replace(SELLER, sdi_code="ABCDEFG")}
+    return {}
+
+
 @pytest.mark.parametrize("doc_type", [t for t in DocumentType if t.value not in SIMPLIFIED])
 def test_every_document_type_is_valid(doc_type):
     lines = [LineItem("Voce", Decimal("1"), Decimal("100"), Decimal("22"))]
     refs = [DocumentReference("invoice", "7/2026", date(2026, 9, 1))] \
         if doc_type.corrects_an_earlier_document else []
-    assert_valid(_invoice(document_type=doc_type, lines=lines, references=refs))
+    assert_valid(_invoice(document_type=doc_type, lines=lines, references=refs,
+                          **_parties_for(doc_type)))
+
+
+def _simplified_schema() -> etree.XMLSchema:
+    source = (SCHEMAS / "Schema_VFSM10_v1.0.2.xsd").read_text(encoding="utf-8-sig")
+    source = source.replace(
+        "http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd",
+        (SCHEMAS / "xmldsig-core-schema.xsd").as_uri(),
+    )
+    parser = etree.XMLParser(load_dtd=False, no_network=True, resolve_entities=False)
+    return etree.XMLSchema(etree.fromstring(source.encode("utf-8"), parser,
+                                            base_url=SCHEMAS.as_uri() + "/"))
+
+
+SIMPLIFIED_SCHEMA = _simplified_schema()
 
 
 @pytest.mark.parametrize("code", sorted(SIMPLIFIED))
-def test_simplified_types_are_refused_rather_than_written_invalid(code):
+def test_simplified_types_are_written_in_their_own_schema(code):
     """TD07–TD09 belong to the simplified format (FSM10): the ordinary schema
-    does not list them, and writing one produced a file SdI refuses."""
-    from einvoice.errors import RenderError
-
+    does not list them. The type decides the schema — and the file that comes
+    out passes the official one, which is the only judge that does not share
+    our mistakes."""
     lines = [LineItem("Voce", Decimal("1"), Decimal("100"), Decimal("22"))]
     refs = [DocumentReference("invoice", "7/2026", date(2026, 9, 1))]
-    with pytest.raises(RenderError, match="semplificata"):
-        build_fattura_xml(_invoice(document_type=DocumentType(code), lines=lines,
-                                   references=refs))
+    xml = build_fattura_xml(_invoice(document_type=DocumentType(code), lines=lines,
+                                     references=refs))
+    document = etree.fromstring(xml)
+    assert etree.QName(document).localname == "FatturaElettronicaSemplificata"
+    if not SIMPLIFIED_SCHEMA.validate(document):
+        errors = "\n".join(f"  riga {e.line}: {e.message}" for e in SIMPLIFIED_SCHEMA.error_log)
+        pytest.fail(f"Fattura semplificata non conforme allo schema FSM10 1.0.2:\n{errors}")
+    assert not SCHEMA.validate(document)      # and it is NOT an ordinary invoice
 
 
 @pytest.mark.parametrize("nature", list(VatNature))

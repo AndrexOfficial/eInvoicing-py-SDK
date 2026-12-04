@@ -104,6 +104,10 @@ finisce sulla stessa radice `CreditNote`.
 > `TD08` era il problema serio: una nota di credito che il pacchetto non sapeva
 > essere tale.
 
+Dalla 0.11.0 i tre tipi si **scrivono** nel loro schema (FSM10): vedi
+[COMMERCE.md](COMMERCE.md). `refund(fattura_semplificata, …)` produce una
+`TD08`, `debit_note_for(…)` una `TD09`, entrambe con la fattura rettificata.
+
 **Attraverso EN 16931 il codice si restringe.** UNCL 1001 ha tre codici dove
 l'Italia ne ha nove, quindi «semplificata» non sopravvive a un giro in UBL o CII:
 

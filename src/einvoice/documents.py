@@ -735,8 +735,11 @@ def transition(kind: DocumentKind | str, current: DocumentStatus | str,
 def document_kind(document: object) -> DocumentKind:
     """The :class:`DocumentKind` of any document this package models."""
     if isinstance(document, Invoice):
-        return (DocumentKind.CREDIT_NOTE if document.document_type.is_credit_note
-                else DocumentKind.INVOICE)
+        if document.document_type.is_credit_note:
+            return DocumentKind.CREDIT_NOTE
+        if document.document_type.is_debit_note:
+            return DocumentKind.DEBIT_NOTE
+        return DocumentKind.INVOICE
     kind = getattr(document, "kind", None)
     if isinstance(kind, DocumentKind):
         return kind

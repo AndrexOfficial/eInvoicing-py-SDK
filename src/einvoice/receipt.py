@@ -48,19 +48,25 @@ default è ``False`` proprio per non lasciare quella distinzione all'intuito.
 from __future__ import annotations
 
 import contextlib
+import copy
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date as _date
 from decimal import Decimal
+from enum import Enum
 
 from .enums import VatNature
+from .errors import ValidationError
 from .i18n import locale_for_country, normalize_locale, translate
 from .models import Advisory, Invoice, LineItem, Party, VatSummary
 from .money import D, q2
 from .pos import PosPaymentMethod, ReceiptReference, validate_lottery_code
 
 __all__ = [
+    "ReceiptKind",
     "ReceiptPayment",
     "CommercialDocument",
+    "returned_quantities",
     "receipt_lines",
     "print_receipt",
     "check_receipt",
@@ -77,6 +83,26 @@ _ELECTRONIC = frozenset({
     PosPaymentMethod.PAGOPA,
     PosPaymentMethod.BANK_TRANSFER,
 })
+
+
+class ReceiptKind(str, Enum):
+    """I tre documenti commerciali che una cassa emette.
+
+    Un registratore telematico ne conosce tre, e sono tre documenti diversi,
+    non uno con il segno cambiato: la **vendita**, il **reso** di merce già
+    venduta e l'**annullo** di un documento emesso per errore. Gli ultimi due
+    esistono solo in riferimento a un documento di vendita, che citano per
+    numero, data e matricola.
+    """
+
+    SALE = "sale"
+    RETURN = "return"      # reso merce
+    VOID = "void"          # annullamento
+
+    @property
+    def reverses(self) -> bool:
+        """Toglie dagli incassi invece di aggiungere."""
+        return self is not ReceiptKind.SALE
 
 
 @dataclass
@@ -122,6 +148,17 @@ class CommercialDocument:
     country: str = "IT"
     #: Forza la lingua. Un negozio di Bolzano la vorrà diversa dal suo paese.
     locale: str | None = None
+    #: Vendita, reso o annullo. Gli importi restano positivi in tutti e tre: è
+    #: il tipo a dire in che verso vanno (vedi :meth:`signed_total`).
+    kind: ReceiptKind = ReceiptKind.SALE
+    #: Il documento di vendita a cui un reso o un annullo si riferisce.
+    refers_to: ReceiptReference | None = None
+    #: Codice fiscale o partita IVA del cliente, quando lo chiede: è lo
+    #: «scontrino parlante» che rende detraibile una spesa.
+    customer_tax_id: str | None = None
+
+    def __post_init__(self) -> None:
+        self.kind = ReceiptKind(self.kind)
 
     def resolved_locale(self) -> str:
         """La lingua in cui stampare: quella richiesta, altrimenti quella del
@@ -191,13 +228,91 @@ class CommercialDocument:
         return Invoice(number=self.number, date=self.date, seller=placeholder,
                        buyer=placeholder, lines=self.lines, currency=self.currency)
 
+    def signed_total(self) -> Decimal:
+        """Il totale col segno che ha negli incassi: negativo per reso e annullo."""
+        return -self.total() if self.kind.reverses else self.total()
+
     def paid(self) -> Decimal:
         return q2(sum((p.amount for p in self.payments), Decimal("0")))
 
     def change(self) -> Decimal:
-        """Il resto. Zero quando non è stato dato più del dovuto."""
+        """Il resto. Zero quando non è stato dato più del dovuto — e sempre
+        zero su un reso o un annullo, dove i soldi vanno nell'altro verso."""
+        if self.kind.reverses:
+            return Decimal("0.00")
         difference = self.paid() - self.total()
         return difference if difference > 0 else Decimal("0.00")
+
+    # ── reso e annullo ────────────────────────────────────────────────
+    def void_document(self, *, number: str, date: _date,
+                      payments: Sequence[ReceiptPayment] | None = None) -> CommercialDocument:
+        """Il documento che **annulla** questo, per intero.
+
+        Si annulla un documento emesso per errore: tutte le righe, lo stesso
+        totale, e i soldi tornano come erano arrivati (salvo ``payments``).
+        Per la merce che torna indietro dopo una vendita vera c'è
+        :meth:`return_document`.
+        """
+        self._require_sale("annullare")
+        return self._reversal(ReceiptKind.VOID, number, date, copy.deepcopy(self.lines),
+                              payments if payments is not None else copy.deepcopy(self.payments))
+
+    def return_document(self, *, number: str, date: _date,
+                        lines: Mapping[int, Decimal | int | str] | None = None,
+                        already_returned: Sequence[CommercialDocument] = (),
+                        payments: Sequence[ReceiptPayment] | None = None) -> CommercialDocument:
+        """Il documento di **reso** per la merce che torna.
+
+        ``lines={indice: quantità}`` (indici da zero) dice cosa torna; senza,
+        torna tutto ciò che non è già stato reso. ``already_returned`` sono i
+        resi precedenti sullo stesso documento: senza di essi il secondo reso
+        della stessa bottiglia passerebbe, e a fine giornata i corrispettivi
+        direbbero che si è restituito più di quanto si è venduto.
+
+        :raises ValidationError: una riga che non esiste, o una quantità oltre
+            quella ancora rendibile.
+        """
+        self._require_sale("rendere")
+        remaining = [line.quantity - done for line, done in zip(
+            self.lines, returned_quantities(self, already_returned), strict=True)]
+        wanted = {i: q for i, q in enumerate(remaining) if q > 0} if lines is None else {
+            int(i): D(q) for i, q in lines.items()}
+        if not wanted:
+            raise ValidationError("Reso: non resta niente da rendere su questo documento")
+        returned: list[LineItem] = []
+        for index, quantity in sorted(wanted.items()):
+            if not 0 <= index < len(self.lines):
+                raise ValidationError(f"Reso: la riga {index + 1} non esiste")
+            if not Decimal("0") < quantity <= remaining[index]:
+                raise ValidationError(
+                    f"Reso: quantità {quantity} per la riga {index + 1} "
+                    f"('{self.lines[index].description}') fuori da (0, {remaining[index]}]")
+            line = copy.deepcopy(self.lines[index])
+            ratio = quantity / line.quantity
+            line.quantity = quantity
+            for discount in line.discounts:
+                discount.amount = q2(discount.amount * ratio)
+            returned.append(line)
+        return self._reversal(ReceiptKind.RETURN, number, date, returned,
+                              list(payments) if payments is not None else [])
+
+    def _require_sale(self, verb: str) -> None:
+        if self.kind is not ReceiptKind.SALE:
+            raise ValidationError(
+                f"Si può {verb} solo un documento di vendita, non un reso o un annullo")
+
+    def _reversal(self, kind: ReceiptKind, number: str, date: _date,
+                  lines: list[LineItem], payments: Sequence[ReceiptPayment]) -> CommercialDocument:
+        if date < self.date:
+            raise ValidationError(
+                f"Il documento del {date:%d/%m/%Y} non può precedere quello che "
+                f"rettifica, del {self.date:%d/%m/%Y}")
+        return CommercialDocument(
+            number=number, date=date, lines=lines, payments=list(payments),
+            merchant=self.merchant, merchant_details=list(self.merchant_details),
+            rt_serial=self.rt_serial, fiscal=self.fiscal, currency=self.currency,
+            footer=list(self.footer), country=self.country, locale=self.locale,
+            kind=kind, refers_to=self.reference(), customer_tax_id=self.customer_tax_id)
 
     # ── l'aggancio alla fattura ───────────────────────────────────────
     def reference(self) -> ReceiptReference:
@@ -214,6 +329,35 @@ class CommercialDocument:
     def fully_electronic(self) -> bool:
         """Tutto l'incasso è elettronico — il requisito della lotteria."""
         return bool(self.payments) and all(p.method in _ELECTRONIC for p in self.payments)
+
+
+def returned_quantities(sale: CommercialDocument,
+                        returns: Sequence[CommercialDocument]) -> list[Decimal]:
+    """Quanto è già tornato indietro, riga per riga del documento di vendita.
+
+    I resi non portano l'indice della riga da cui vengono — una cassa non lo
+    stampa — quindi si riconoscono da ciò che hanno in comune con la vendita:
+    descrizione, codice articolo, prezzo e aliquota. Un annullo conta come il
+    reso di tutto.
+    """
+    done = [Decimal("0")] * len(sale.lines)
+    for doc in returns:
+        if doc.kind is ReceiptKind.VOID:
+            return [line.quantity for line in sale.lines]
+        if doc.kind is not ReceiptKind.RETURN:
+            continue
+        for returned in doc.lines:
+            left = returned.quantity
+            for index, line in enumerate(sale.lines):
+                same = (line.description, line.article_code, line.unit_price, line.vat_rate) == (
+                    returned.description, returned.article_code, returned.unit_price,
+                    returned.vat_rate)
+                room = line.quantity - done[index]
+                if same and room > 0 and left > 0:
+                    taken = min(room, left)
+                    done[index] += taken
+                    left -= taken
+    return done
 
 
 def _money(amount: Decimal) -> str:
@@ -240,6 +384,21 @@ def _row(left: str, right: str, width: int) -> str:
     if space < 1:
         return right[:width]
     return f"{left[:space]:<{space}} {right}"
+
+
+def _labelled(label: str, value: str, width: int) -> str:
+    """``Etichetta: valore`` su una riga, col **valore** intero.
+
+    Un codice fiscale, un codice lotteria, una matricola sono dati che qualcuno
+    ricopia o che una macchina rilegge: tagliati non valgono niente. Le
+    etichette invece cambiano lunghezza con la lingua — in maltese «codice
+    fiscale del cliente» occupa da sola mezza riga — e tagliare la riga in
+    coda mangiava l'ultimo carattere del codice. Si accorcia l'etichetta.
+    """
+    room = width - len(value) - 1
+    if room < 1:
+        return value[:width]
+    return f"{label[:room]} {value}"
 
 
 def receipt_lines(doc: CommercialDocument, width: int = DEFAULT_WIDTH,
@@ -272,6 +431,14 @@ def receipt_lines(doc: CommercialDocument, width: int = DEFAULT_WIDTH,
 
     title = t("receipt.commercial_document" if doc.fiscal else "receipt.courtesy_copy")
     out.append(_centre(title, width))
+    if doc.kind.reverses:
+        # Un reso letto come una vendita è un cliente che paga due volte: il
+        # tipo sta sotto il titolo, e subito dopo il documento che rettifica.
+        out.append(_centre(t(f"receipt.{doc.kind.value}_title"), width))
+        if doc.refers_to is not None:
+            out.append(_centre(
+                f'{t("receipt.reference")} {doc.refers_to.number} '
+                f'{doc.refers_to.date:%d/%m/%Y}', width))
     if not doc.fiscal:
         # Il documento fiscale lo emette il registratore. Dirlo qui, e non
         # lasciarlo dedurre dall'assenza di una matricola, è la differenza fra
@@ -300,18 +467,22 @@ def receipt_lines(doc: CommercialDocument, width: int = DEFAULT_WIDTH,
     if doc.payments:
         out.append("")
         for payment in doc.payments:
-            out.append(_row(t(f"pos_method.{payment.method.value}"),
-                            _money(payment.amount), width))
+            label = t(f"pos_method.{payment.method.value}")
+            if doc.kind.reverses:
+                label = f'{t("receipt.refund")} {label}'
+            out.append(_row(label, _money(payment.amount), width))
         if doc.change() > 0:
             out.append(_row(t("receipt.change"), _money(doc.change()), width))
 
     out.append(rule)
     out.append(_row(f'{t("doc.number")} {doc.number}',
                     doc.date.strftime("%d/%m/%Y"), width))
+    if doc.customer_tax_id:
+        out.append(_labelled(f'{t("receipt.customer_tax_id")}:', doc.customer_tax_id, width))
     if doc.rt_serial:
-        out.append(f'{t("receipt.device")} {doc.rt_serial}'[:width])
+        out.append(_labelled(t("receipt.device"), doc.rt_serial, width))
     if doc.lottery_code and doc.fully_electronic:
-        out.append(f'{t("receipt.lottery")}: {doc.lottery_code}'[:width])
+        out.append(_labelled(f'{t("receipt.lottery")}:', doc.lottery_code, width))
     out.extend(_centre(line, width) for line in doc.footer)
     return out
 
@@ -379,7 +550,21 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
     if not doc.lines:
         out.append(Advisory("receipt_no_lines", "Documento senza righe: non c'è niente da vendere."))
 
-    if doc.payments and doc.paid() < doc.total():
+    if doc.kind.reverses and doc.refers_to is None:
+        out.append(Advisory(
+            "receipt_reversal_without_reference",
+            "Reso o annullo senza il documento di vendita a cui si riferisce: un "
+            "registratore telematico lo rifiuta, e senza quel riferimento non si "
+            "può dire quale incasso viene tolto.",
+        ))
+    if doc.kind.reverses and doc.payments and doc.paid() > doc.total():
+        out.append(Advisory(
+            "receipt_refund_exceeds_total",
+            f"Rimborsato {_money(doc.paid())} a fronte di un documento da "
+            f"{_money(doc.total())}: si restituisce al massimo ciò che si era incassato.",
+        ))
+
+    if doc.kind is ReceiptKind.SALE and doc.payments and doc.paid() < doc.total():
         out.append(Advisory(
             "receipt_underpaid",
             f"Incassato {_money(doc.paid())} a fronte di {_money(doc.total())}: "

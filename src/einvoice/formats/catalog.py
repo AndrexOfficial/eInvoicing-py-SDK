@@ -99,7 +99,10 @@ RENDERER_SPECS: dict[str, RendererSpec] = {
         docs_url="https://www.fatturapa.gov.it/it/norme-e-regole/documentazione-fattura-elettronica/",
         options=("progressivo_invio", "trasmittente_country", "trasmittente_id"),
         profiles=(
-            RendererProfile(key="ordinaria", name="Fattura ordinaria (TD01–TD28)",
+            RendererProfile(key="ordinaria", name="Fattura ordinaria (TD01–TD29)",
+                            countries=("IT",)),
+            RendererProfile(key="semplificata",
+                            name="Fattura semplificata FSM10 (TD07–TD09)",
                             countries=("IT",)),
         ),
     ),

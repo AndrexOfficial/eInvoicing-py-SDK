@@ -46,13 +46,15 @@ def _domestic_invoice(code: str) -> Invoice:
     rate = Decimal(profile.vat_rates[0]) if profile.vat_rates else Decimal("20")
     postcode = "20100" if code == "IT" else "10115"
     party = {"country_code": code}
+    # Romania: e-Factura wants the county as an ISO 3166-2 code.
+    county = "RO-CJ" if code == "RO" else None
     seller = Party(name="Seller SA", vat_number=_tax_id(code),
-                   address=Address("Main 1", postcode, "City", country=code), **party)
+                   address=Address("Main 1", postcode, "City", county, country=code), **party)
     # A different taxpayer from the seller: an Italian invoice whose buyer is
     # its own seller is refused by SdI (00471), and elsewhere it is simply not
     # a plausible domestic invoice.
     buyer = Party(name="Buyer SA", vat_number="09876543217" if code == "IT" else _tax_id(code),
-                  address=Address("Second 2", postcode, "Town", country=code),
+                  address=Address("Second 2", postcode, "Town", county, country=code),
                   sdi_code="ABCDEFG" if code == "IT" else None, **party)
     return Invoice(
         number="2026-0001", date=date(2026, 8, 24), seller=seller, buyer=buyer,

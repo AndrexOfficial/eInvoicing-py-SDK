@@ -37,6 +37,7 @@ import base64
 import re
 from decimal import Decimal
 from pathlib import PurePosixPath
+from typing import Any
 from xml.etree import ElementTree as ET
 
 from ..errors import RenderError, ValidationError
@@ -253,12 +254,10 @@ def build_fattura_xml(
     require_invoice(invoice, "FatturaPA")
     if invoice.document_type.value in _SIMPLIFIED_ONLY:
         # TD07–TD09 exist only in the SIMPLIFIED invoice format (FSM10, a
-        # different schema). The ordinary FPR12/FPA12 schema does not list
-        # them, so this used to produce a file SdI refuses on format.
-        raise RenderError(
-            f"{invoice.document_type.value} è un tipo della fattura semplificata "
-            "(formato FSM10), che questo renderer non produce: emettere una "
-            "fattura ordinaria (TD01, o TD04/TD05 per le rettifiche).")
+        # different schema): the ordinary FPR12/FPA12 schema does not list
+        # them. The type decides the schema, so the caller does not have to.
+        return build_simplified_fattura_xml(
+            invoice, progressivo_invio=progressivo_invio, transmitter=transmitter)
     invoice.validate()
     code, pec = invoice.resolved_recipient()
     tx_country, tx_code = transmitter or (invoice.seller.country_code,
@@ -309,9 +308,19 @@ def build_fattura_xml(
         _txt(rea, "NumeroREA", match.group(2), field="Cedente/Prestatore: numero REA",
              max_len=20, ascii_only=True)
         _el(rea, "StatoLiquidazione", "LN")
-    if invoice.seller.email or invoice.seller.pec:
+    # `Telefono` is 5–12 Basic Latin characters (TelFaxType): a number that
+    # does not fit once its spaces are gone is left out rather than cut — half
+    # a telephone number is worse than none.
+    telefono = "".join((invoice.seller.phone or "").split())
+    if not (5 <= len(telefono) <= 12 and telefono.isascii()):
+        telefono = ""
+    if telefono or invoice.seller.email or invoice.seller.pec:
         contatti = _el(cedente, "Contatti")
-        _email(contatti, invoice.seller.email or invoice.seller.pec or "", "Cedente/Prestatore")
+        if telefono:
+            _el(contatti, "Telefono", telefono)
+        if invoice.seller.email or invoice.seller.pec:
+            _email(contatti, invoice.seller.email or invoice.seller.pec or "",
+                   "Cedente/Prestatore")
 
     cess = _el(header, "CessionarioCommittente")
     bd = _el(cess, "DatiAnagrafici")
@@ -359,10 +368,8 @@ def build_fattura_xml(
             _el(dc, "Ritenuta", "SI")
         if fund.nature:
             _el(dc, "Natura", fund.nature.value)
-    for ac in invoice.allowances_charges:
-        sm = _el(doc, "ScontoMaggiorazione")
-        _el(sm, "Tipo", "MG" if ac.is_charge else "SC")
-        _el(sm, "Importo", fmt2(ac.amount))
+    # Document-level allowances and charges are NOT written here as
+    # `ScontoMaggiorazione` (2.1.1.8) any more: see the lines block below.
     _el(doc, "ImportoTotaleDocumento", fmt2(invoice.total_document()))
     if invoice.rounding:
         _el(doc, "Arrotondamento", fmt2(invoice.rounding))
@@ -446,6 +453,33 @@ def build_fattura_xml(
         if ln.vat_rate == 0 and ln.nature:
             _el(det, "Natura", ln.nature.value)
 
+    # A document-level allowance or charge becomes a LINE of its own, typed
+    # `TipoCessionePrestazione` SC (sconto) or AC (spesa accessoria).
+    #
+    # Up to 0.10.1 it was written as `ScontoMaggiorazione` in
+    # DatiGeneraliDocumento (2.1.1.8) while the riepilogo carried the taxable
+    # amount already reduced by it. SdI recomputes that amount from the lines
+    # alone — check 00422: Σ PrezzoTotale + Σ ImportoContributoCassa +
+    # Σ Arrotondamento per rate, tolerance ±1 € — and the 2.1.1.8 block is not
+    # in the formula. So every invoice with a document discount above one euro
+    # was a file SdI discards, and the XSD (which only checks shape) said it
+    # was fine. The schema has no VAT rate on 2.1.1.8 either: as a line the
+    # discount finally says which rate it reduces, instead of leaving it to be
+    # guessed from the riepiloghi on the way back.
+    for offset, ac in enumerate(invoice.allowances_charges, start=1):
+        number = len(invoice.lines) + offset
+        rate, nature = invoice.allowance_bucket(ac)
+        det = _el(beni, "DettaglioLinee")
+        _el(det, "NumeroLinea", number)
+        _el(det, "TipoCessionePrestazione", "AC" if ac.is_charge else "SC")
+        _txt(det, "Descrizione", ac.reason or ("Maggiorazione" if ac.is_charge else "Sconto"),
+             field=f"Riga {number}: descrizione", max_len=1000)
+        _el(det, "PrezzoUnitario", fmt6(ac.signed))
+        _el(det, "PrezzoTotale", fmt2(ac.signed))
+        _el(det, "AliquotaIVA", fmt_rate(rate))
+        if rate == 0 and nature:
+            _el(det, "Natura", nature.value)
+
     for vs in invoice.vat_summary():
         riep = _el(beni, "DatiRiepilogo")
         _el(riep, "AliquotaIVA", fmt_rate(vs.vat_rate))
@@ -483,6 +517,188 @@ def build_fattura_xml(
                 _el(det, "IBAN", "".join(p.account.iban.split()).upper())
                 if p.account.bic:
                     _el(det, "BIC", "".join(p.account.bic.split()).upper())
+
+    for n, att in enumerate(invoice.attachments, start=1):
+        a = _el(body, "Allegati")
+        _txt(a, "NomeAttachment", att.filename, field=f"Allegato {n}: nome", max_len=60)
+        ext = PurePosixPath(att.filename).suffix.lstrip(".").upper()
+        if ext:
+            _txt(a, "FormatoAttachment", ext, field=f"Allegato {n}: formato",
+                 max_len=10, ascii_only=True)
+        if att.description:
+            _txt(a, "DescrizioneAttachment", att.description,
+                 field=f"Allegato {n}: descrizione", max_len=100)
+        _el(a, "Attachment", base64.b64encode(att.content).decode("ascii"))
+
+    ET.indent(root)
+    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+
+
+# ── la fattura semplificata (FSM10) ───────────────────────────────────────
+
+FATTURA_SEMPLIFICATA_NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.0"
+# Same prefix as the ordinary invoice: a file has one root, never both.
+ET.register_namespace("ps", FATTURA_SEMPLIFICATA_NS)
+
+
+def _gross_amounts(invoice: Invoice) -> list[tuple[str, Decimal, Decimal, Any]]:
+    """The simplified invoice's entries: ``(description, gross, rate, nature)``.
+
+    The simplified format has no net price, no quantity and no riepilogo: each
+    entry is one amount **with the VAT inside** and the rate that lets a reader
+    take it out (art. 21-bis, c. 1, lett. f). The model, like every ordinary
+    invoice, is built the other way — net lines, VAT per rate on their sum —
+    and rounding each line's gross on its own would make the entries add up to
+    a cent more or less than :meth:`Invoice.total_document`, the number shown
+    to the customer and booked.
+
+    So the gross of each rate comes from the invoice's own VAT summary, and
+    the lines share it: every line gets its rounded gross, and the last one of
+    its rate absorbs the cent. The document then says exactly what the invoice
+    says.
+    """
+    entries: list[list] = []
+    for ln in invoice.lines:
+        text = ln.description
+        if ln.quantity != 1:
+            text = f"{ln.quantity.normalize():f} x {text}"
+        entries.append([text, ln.total, ln.vat_rate, ln.nature])
+    for ac in invoice.allowances_charges:
+        rate, nature = invoice.allowance_bucket(ac)
+        entries.append([ac.reason or ("Maggiorazione" if ac.is_charge else "Sconto"),
+                        ac.signed, rate, nature])
+
+    out: list[tuple[str, Decimal, Decimal, Any]] = []
+    summaries = {(vs.vat_rate, vs.nature): vs.taxable + vs.tax for vs in invoice.vat_summary()}
+    spent: dict[tuple, Decimal] = {}
+    last_of: dict[tuple, int] = {}
+    for index, (_text, _net, rate, nature) in enumerate(entries):
+        last_of[(rate, nature)] = index
+    for index, (text, net, rate, nature) in enumerate(entries):
+        key = (rate, nature)
+        gross = D(fmt2(net * (Decimal("1") + rate / Decimal("100"))))
+        if last_of[key] == index and key in summaries:
+            gross = summaries[key] - spent.get(key, Decimal("0"))
+        spent[key] = spent.get(key, Decimal("0")) + gross
+        out.append((text, gross, rate, nature))
+    if invoice.rounding and out:
+        # The simplified format has no element for a document rounding: it goes
+        # into the last amount, so the entries still add up to the total.
+        last_text, last_gross, last_rate, last_nature = out[-1]
+        out[-1] = (last_text, last_gross + D(invoice.rounding), last_rate, last_nature)
+    return out
+
+
+def build_simplified_fattura_xml(
+    invoice: Invoice,
+    *,
+    progressivo_invio: str = "00001",
+    transmitter: tuple[str, str] | None = None,
+) -> bytes:
+    """Render ``invoice`` as a *fattura semplificata* (schema FSM10 1.0.2).
+
+    For ``TD07`` (invoice), ``TD08`` (credit note) and ``TD09`` (debit note).
+    It is the invoice a shop or a restaurant issues at the till: up to 400 euro
+    VAT included, and the customer identified by a VAT number or a codice
+    fiscale alone — name and address are written when known, and are not
+    required (art. 21-bis DPR 633/72).
+
+    Each line becomes one ``DatiBeniServizi`` block: the description, the
+    amount with the VAT inside, the rate. See :func:`_gross_amounts` for why
+    the amounts are derived from the invoice's totals rather than line by line.
+    """
+    require_invoice(invoice, "FatturaPA semplificata")
+    if invoice.document_type.value not in _SIMPLIFIED_ONLY:
+        raise RenderError(
+            f"{invoice.document_type.value} non è un tipo della fattura semplificata: "
+            "usare TD07, TD08 o TD09 (oppure einvoice.documents.simplified_invoice).")
+    invoice.validate()
+    code, pec = invoice.resolved_recipient()
+    tx_country, tx_code = transmitter or (invoice.seller.country_code,
+                                          invoice.seller.normalized_vat())
+    seller, buyer = invoice.seller, invoice.buyer
+
+    root = ET.Element(f"{{{FATTURA_SEMPLIFICATA_NS}}}FatturaElettronicaSemplificata",
+                      {"versione": "FSM10"})
+    header = _el(root, "FatturaElettronicaHeader")
+    trasm = _el(header, "DatiTrasmissione")
+    idt = _el(trasm, "IdTrasmittente")
+    _el(idt, "IdPaese", tx_country)
+    _el(idt, "IdCodice", tx_code)
+    _el(trasm, "ProgressivoInvio", progressivo_invio)
+    _el(trasm, "FormatoTrasmissione", "FSM10")
+    _el(trasm, "CodiceDestinatario", code)
+    if pec:
+        _el(trasm, "PECDestinatario", pec.strip())
+
+    def names(parent: ET.Element, party: Party, role: str) -> None:
+        if party.name:
+            _txt(parent, "Denominazione", party.name, field=f"{role}: denominazione", max_len=80)
+        else:
+            _txt(parent, "Nome", party.first_name, field=f"{role}: nome", max_len=60)
+            _txt(parent, "Cognome", party.last_name, field=f"{role}: cognome", max_len=60)
+
+    cedente = _el(header, "CedentePrestatore")
+    civa = _el(cedente, "IdFiscaleIVA")
+    _el(civa, "IdPaese", seller.country_code)
+    _el(civa, "IdCodice", seller.normalized_vat())
+    _codice_fiscale(cedente, seller.tax_code, "Cedente/Prestatore")
+    names(cedente, seller, "Cedente/Prestatore")
+    _indirizzo(cedente, "Sede", seller.postal_address, "Cedente/Prestatore")
+    if seller.registration_number:
+        match = _REA.match(seller.registration_number.strip())
+        if match is None:
+            raise ValidationError(
+                f"Cedente/Prestatore: iscrizione REA '{seller.registration_number}' "
+                "non leggibile — atteso 'PR-NUMERO', es. MI-1234567")
+        rea = _el(cedente, "IscrizioneREA")
+        _el(rea, "Ufficio", match.group(1).upper())
+        _txt(rea, "NumeroREA", match.group(2), field="Cedente/Prestatore: numero REA",
+             max_len=20, ascii_only=True)
+        _el(rea, "StatoLiquidazione", "LN")
+    _el(cedente, "RegimeFiscale", seller.tax_regime)
+
+    cess = _el(header, "CessionarioCommittente")
+    ids = _el(cess, "IdentificativiFiscali")
+    if buyer.vat_number:
+        biva = _el(ids, "IdFiscaleIVA")
+        _el(biva, "IdPaese", buyer.country_code)
+        _txt(biva, "IdCodice", buyer.normalized_vat(),
+             field="Cessionario/Committente: partita IVA", max_len=28, ascii_only=True)
+    _codice_fiscale(ids, buyer.tax_code, "Cessionario/Committente")
+    # Name and address are one optional block, all or nothing: the schema
+    # wants both inside AltriDatiIdentificativi, so a buyer known only by
+    # name — or only by address — is written with identifiers alone.
+    if buyer.address is not None and (buyer.name or (buyer.first_name and buyer.last_name)):
+        altri = _el(cess, "AltriDatiIdentificativi")
+        names(altri, buyer, "Cessionario/Committente")
+        _indirizzo(altri, "Sede", buyer.address, "Cessionario/Committente")
+
+    body = _el(root, "FatturaElettronicaBody")
+    generali = _el(body, "DatiGenerali")
+    doc = _el(generali, "DatiGeneraliDocumento")
+    _el(doc, "TipoDocumento", invoice.document_type.value)
+    _el(doc, "Divisa", invoice.currency)
+    _el(doc, "Data", invoice.date.isoformat())
+    _el(doc, "Numero", invoice.number)
+    if invoice.stamp_duty:
+        _el(doc, "BolloVirtuale", "SI")
+    rectified = next((r for r in invoice.references if r.kind == "invoice"), None)
+    if rectified is not None and rectified.date is not None:
+        fr = _el(generali, "DatiFatturaRettificata")
+        _el(fr, "NumeroFR", rectified.doc_id)
+        _el(fr, "DataFR", rectified.date.isoformat())
+        _txt(fr, "ElementiRettificati",
+             invoice.causale or f"Rettifica della fattura n. {rectified.doc_id}",
+             field="Elementi rettificati", max_len=1000)
+
+    for index, (text, gross, rate, nature) in enumerate(_gross_amounts(invoice), start=1):
+        beni = _el(body, "DatiBeniServizi")
+        _txt(beni, "Descrizione", text, field=f"Voce {index}: descrizione", max_len=1000)
+        _el(beni, "Importo", fmt2(gross))
+        _el(_el(beni, "DatiIVA"), "Aliquota", fmt_rate(rate))
+        if rate == 0 and nature is not None:
+            _el(beni, "Natura", getattr(nature, "value", nature))
 
     for n, att in enumerate(invoice.attachments, start=1):
         a = _el(body, "Allegati")

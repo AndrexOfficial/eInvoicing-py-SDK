@@ -10,7 +10,7 @@ tentativi.
 """
 import pytest
 
-from einvoice import InvoiceState, NotificationType
+from einvoice import InvoiceState, Notification, NotificationType
 from einvoice.errors import ValidationError
 from einvoice.notifications import (
     SDI_RECEIPT_TYPES,
@@ -129,3 +129,95 @@ def test_an_unreadable_date_does_not_lose_the_receipt():
 ])
 def test_the_filename_gives_the_kind_as_a_cross_check(name, kind):
     assert receipt_kind_from_filename(name) == kind
+
+
+# ── 0.11.0: le ricevute fra privati, l'istante giusto, la nota giusta ──────
+
+B2B = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fattura/messaggi/v1.0"
+
+
+def _b2b(root: str, body: str) -> str:
+    return (f'<?xml version="1.0" encoding="UTF-8"?><ns3:{root} xmlns:ns3="{B2B}" versione="1.0">'
+            "<IdentificativoSdI>111</IdentificativoSdI><NomeFile>IT01234567890_11111.xml</NomeFile>"
+            f"<Hash>abc</Hash>{body}<MessageId>123456</MessageId></ns3:{root}>")
+
+
+def test_the_undeliverable_receipt_between_private_parties_is_read():
+    """`RicevutaImpossibilitaRecapito` is what EVERY invoice to a consumer or to
+    a recipient without a channel gets back. Its root was not in the table:
+    reading the most common receipt after the delivery one raised."""
+    receipt = parse_sdi_receipt(_b2b(
+        "RicevutaImpossibilitaRecapito",
+        "<DataOraRicezione>2026-12-01T10:00:00.000+01:00</DataOraRicezione>"
+        "<DataMessaADisposizione>2026-12-02T08:30:00.000+01:00</DataMessaADisposizione>"
+        "<Descrizione>Messa a disposizione nell'area riservata</Descrizione>"))
+
+    assert (receipt.kind, receipt.type) == ("MC", NotificationType.NOT_DELIVERED)
+    # The moment that matters is when it was made available, not when SdI got the file.
+    assert receipt.at.isoformat() == "2026-12-02T08:30:00+01:00"
+    assert receipt.received_at.isoformat() == "2026-12-01T10:00:00+01:00"
+    assert receipt.note == "Messa a disposizione nell'area riservata"
+
+
+def test_a_delivery_receipt_is_dated_when_the_invoice_was_delivered():
+    """T0 (`DataOraRicezione`) is when SdI received the file; T1
+    (`DataOraConsegna`) is the delivery. The first date in document order is
+    always T0, so the trail said "delivered" at the time it was sent."""
+    receipt = parse_sdi_receipt(_b2b(
+        "RicevutaConsegna",
+        "<DataOraRicezione>2026-12-01T10:00:00.000+01:00</DataOraRicezione>"
+        "<DataOraConsegna>2026-12-01T10:05:00.000+01:00</DataOraConsegna>"
+        "<Destinatario><Codice>ABCDEFG</Codice><Descrizione>Destinatario Srl</Descrizione></Destinatario>"))
+
+    assert receipt.at.isoformat() == "2026-12-01T10:05:00+01:00"
+    assert receipt.received_at.isoformat() == "2026-12-01T10:00:00+01:00"
+    # The recipient's name is not what the receipt has to say.
+    assert receipt.note is None
+    assert receipt.to_notification().message is None
+
+
+def test_the_customers_reason_for_refusing_is_the_note():
+    receipt = parse_sdi_receipt(
+        '<types:NotificaEsito xmlns:types="http://www.fatturapa.gov.it/sdi/messaggi/v1.0" versione="1.0">'
+        "<IdentificativoSdI>111</IdentificativoSdI><NomeFile>IT01234567890_11111.xml</NomeFile>"
+        "<EsitoCommittente><IdentificativoSdI>111</IdentificativoSdI><Esito>EC02</Esito>"
+        "<Descrizione>Importo non concordato</Descrizione></EsitoCommittente>"
+        "<MessageId>1</MessageId></types:NotificaEsito>")
+
+    assert not receipt.positive
+    assert receipt.note == "Importo non concordato"
+
+
+def test_the_attestation_is_a_final_non_delivery_not_a_generic_receipt():
+    """`AttestazioneTrasmissioneFattura` follows a failed delivery to the PA: it
+    used to map to a generic receipt, i.e. back to SENT, and applying it after
+    the MC it follows raised IllegalTransition."""
+    from einvoice import InvoiceState, Lifecycle
+
+    attestation = parse_sdi_receipt(
+        '<types:AttestazioneTrasmissioneFattura xmlns:types="http://www.fatturapa.gov.it/sdi/messaggi/v1.0">'
+        "<IdentificativoSdI>111</IdentificativoSdI><NomeFile>IT01234567890_11111.xml</NomeFile>"
+        "<DataOraRicezione>2026-12-01T10:00:00+01:00</DataOraRicezione>"
+        "<MessageId>1</MessageId><HashFileOriginale>abc</HashFileOriginale>"
+        "</types:AttestazioneTrasmissioneFattura>")
+    assert attestation.type is NotificationType.NOT_DELIVERED
+
+    lifecycle = Lifecycle(InvoiceState.SENT)
+    lifecycle.apply(Notification(type=NotificationType.NOT_DELIVERED))
+    lifecycle.apply(attestation.to_notification())
+    assert lifecycle.state is InvoiceState.NOT_DELIVERED
+
+
+@pytest.mark.parametrize("name", ["IT01234567890_00001_MT_001.xml", "IT01234567890_00001_SE_001.xml"])
+def test_the_files_of_the_receiving_side_are_recognised(name):
+    assert receipt_kind_from_filename(name) == name.split("_")[2]
+
+
+@pytest.mark.parametrize("root", ["MetadatiInvioFile", "FileMetadati", "ScartoEsitoCommittente"])
+def test_metadata_and_outcome_rejections_parse_without_moving_an_issued_invoice(root):
+    from einvoice import InvoiceState, Lifecycle
+
+    receipt = parse_sdi_receipt(f"<{root}><IdentificativoSdI>9</IdentificativoSdI></{root}>")
+    lifecycle = Lifecycle(InvoiceState.DELIVERED)
+    lifecycle.apply(receipt.to_notification())
+    assert lifecycle.state is InvoiceState.DELIVERED

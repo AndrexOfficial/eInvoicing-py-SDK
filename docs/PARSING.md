@@ -104,14 +104,16 @@ qui sotto. C'è un test che confronta
 era affatto — ritenuta, cassa, sconti di documento e allegati venivano scritti
 nell'XML e poi buttati via in lettura.
 
-La terza eccezione è **l'aliquota di uno sconto o onere di documento**:
-`ScontoMaggiorazione` porta `Tipo`, `Percentuale` e `Importo`, e non ha un campo
-per l'aliquota IVA a cui l'onere appartiene. Il documento emesso resta corretto e
-coerente — i riepiloghi e `ImportoTotaleDocumento` ne tengono conto — ma in
-lettura l'aliquota va assunta, e il modello assume quella della prima riga.
-Ricavarla confrontando i riepiloghi con le righe funzionerebbe, e **non** viene
-fatto di proposito: significherebbe ricostruire un valore a partire da totali
-che questo modulo per principio ricalcola invece di credere.
+La terza eccezione è **l'aliquota di uno sconto o onere di documento, quando il
+file non permette di ricostruirla**: `ScontoMaggiorazione` porta `Tipo`,
+`Percentuale` e `Importo`, e non ha un campo per l'aliquota IVA a cui l'onere
+appartiene. Il documento emesso resta corretto e coerente — i riepiloghi e
+`ImportoTotaleDocumento` ne tengono conto — e in lettura l'aliquota si rilegge
+dai riepiloghi (vedi sotto, «Lo sconto documento e l'aliquota che il formato non
+trasporta»), anche quando è un'aliquota che nessuna riga usa. Resta senza
+aliquota solo l'onere che i riepiloghi non permettono di collocare con
+certezza: lì il modello assume quella della prima riga, e
+`compare_declared_totals` mostra la differenza.
 
 Il **nome della banca** in UBL è l'unica omissione volontaria: Peppol BIS 3.0
 ammette in `cac:FinancialInstitutionBranch` il solo `cbc:ID` (il BIC), e

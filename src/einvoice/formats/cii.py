@@ -107,12 +107,23 @@ def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str) ->
     _e(p, "ram:Name", party.display_name())
     if party.registration_number:
         org = _e(p, "ram:SpecifiedLegalOrganization")
-        _e(org, "ram:ID", party.registration_number)
-    if party.email or party.pec:
-        # BT-43/BT-58. Schema order: DefinedTradeContact precedes the address.
+        scheme = party.legal_id_scheme()
+        if scheme:
+            _e(org, "ram:ID", "".join(party.registration_number.split()), schemeID=scheme)
+        else:
+            _e(org, "ram:ID", party.registration_number)
+    mail = party.email or party.pec
+    if mail or party.phone or party.contact_name:
+        # BG-6 / BG-9. Schema order: DefinedTradeContact precedes the address,
+        # and inside it the name, the telephone, then the email.
         contact = _e(p, "ram:DefinedTradeContact")
-        _e(_e(contact, "ram:EmailURIUniversalCommunication"), "ram:URIID",
-           party.email or party.pec)
+        if party.contact_name:
+            _e(contact, "ram:PersonName", party.contact_name)
+        if party.phone:
+            _e(_e(contact, "ram:TelephoneUniversalCommunication"), "ram:CompleteNumber",
+               party.phone)
+        if mail:
+            _e(_e(contact, "ram:EmailURIUniversalCommunication"), "ram:URIID", mail)
     addr_ = party.postal_address
     addr = _e(p, "ram:PostalTradeAddress")
     _e(addr, "ram:PostcodeCode", addr_.postcode)

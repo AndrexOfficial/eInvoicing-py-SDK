@@ -83,6 +83,31 @@ def main() -> int:
     if b"<CreditNote" not in get_renderer("ubl").render(credit).content:
         raise SystemExit("credit note did not use the UBL CreditNote root")
 
+    # The mock environment — rules, workflow, receipts — is core too: a test
+    # double that needed the network libraries would be useless exactly where
+    # it is used, in a CI job that has none of them.
+    from einvoice.mock import MockClock, MockEnvironment, MockRegister
+    from einvoice.notifications import parse_sdi_receipt
+
+    run = MockEnvironment(clock=MockClock(), step=None).simulate(invoice)
+    if run.state.value != "delivered" or run.findings:
+        raise SystemExit(f"mock: {run.state.value}, {[str(f) for f in run.findings]}")
+    if parse_sdi_receipt(run.receipts[0].content).kind != "RC":
+        raise SystemExit("mock: the delivery receipt does not read back")
+    simplified = Invoice(
+        number="FS-1", date=date(2026, 6, 6), seller=seller,
+        buyer=Party(tax_code="RSSMRA80A01H501U"),
+        document_type=DocumentType.SIMPLIFIED_INVOICE,
+        lines=[LineItem.from_gross("Pranzo", 1, Decimal("33.00"), 10)],
+    )
+    if parse_invoice(get_renderer("fatturapa").render(simplified).content).total_document() \
+            != simplified.total_document():
+        raise SystemExit("simplified invoice: round-trip total differs")
+    register = MockRegister()
+    register.sale([LineItem.from_gross("Caffè", 2, Decimal("1.20"), 10)])
+    if register.close_day().takings.total != Decimal("2.40"):
+        raise SystemExit("mock register: the day does not add up")
+
     # The reference data loads without any optional dependency either.
     if rate_for("IT", ProductCategory.BOOKS) != Decimal("4"):
         raise SystemExit("rate table did not load")

@@ -14,9 +14,9 @@ class TransmissionFormat(str, Enum):
 
 
 class DocumentType(str, Enum):
-    """Italian ``TipoDocumento`` (specifiche 1.2.2, complete list TD01–TD09 +
-    TD16–TD28); ``.uncl1001`` maps to the EN 16931 type code (UNCL 1001) used
-    by UBL/CII.
+    """Italian ``TipoDocumento`` (specifiche tecniche 1.9, schema 1.2.3:
+    complete list TD01–TD09 + TD16–TD29); ``.uncl1001`` maps to the EN 16931
+    type code (UNCL 1001) used by UBL/CII.
 
     Mapping rationale: 380 (commercial invoice) for ordinary invoices,
     self-invoices and the TD16–TD19 "integrazioni" (which on the EU side are
@@ -47,6 +47,21 @@ class DocumentType(str, Enum):
     DEPRECIABLE_ASSETS = "TD26"            # cessione beni ammortizzabili / passaggi interni
     SELF_CONSUMPTION = "TD27"              # autoconsumo / cessioni gratuite senza rivalsa
     SAN_MARINO_PURCHASE = "TD28"           # acquisti da San Marino con IVA (fattura cartacea)
+    #: Comunicazione per omessa o irregolare fatturazione (art. 6 c.8 D.lgs.
+    #: 471/97), introdotta dalle specifiche 1.9 (in vigore dal 1° aprile 2025):
+    #: il cessionario che non riceve la fattura non emette più un'autofattura
+    #: TD20, COMUNICA l'omissione all'Agenzia con questo tipo. Il cedente
+    #: indicato è sempre italiano (controllo 00473).
+    OMITTED_INVOICE_REPORT = "TD29"
+
+    @property
+    def is_simplified(self) -> bool:
+        """Whether this is a type of the *simplified* invoice (art. 21-bis DPR
+        633/72): TD07, TD08, TD09. They live on a schema of their own (FSM10),
+        identify the buyer by a tax id alone and are capped at 400 euro."""
+        return self in (DocumentType.SIMPLIFIED_INVOICE,
+                        DocumentType.SIMPLIFIED_CREDIT_NOTE,
+                        DocumentType.SIMPLIFIED_DEBIT_NOTE)
 
     @property
     def uncl1001(self) -> str:
@@ -293,9 +308,9 @@ class NotificationType(str, Enum):
 
 
 class DocumentKind(str, Enum):
-    """The five documents a business issues around a sale.
+    """The documents a business issues around a sale.
 
-    Only two of them are fiscal. A quote, a pro forma and a delivery note are
+    Three of them are fiscal. A quote, a pro forma and a delivery note are
     commercial documents: they carry prices and quantities, and none of them may
     ever reach SdI or a Peppol access point — a pro forma transmitted by mistake
     is a real invoice, and undoing it takes a credit note.
@@ -306,11 +321,16 @@ class DocumentKind(str, Enum):
     DELIVERY_NOTE = "delivery_note"  # documento di trasporto (DDT)
     INVOICE = "invoice"              # fattura
     CREDIT_NOTE = "credit_note"      # nota di credito
+    #: Nota di debito (0.11.0). It used to be told apart only by the invoice's
+    #: ``document_type``: a host listing «invoices» showed the note that raises
+    #: what a customer owes among them, with nothing to say it was one.
+    DEBIT_NOTE = "debit_note"
 
     @property
     def is_fiscal(self) -> bool:
         """Whether this document is itself a tax document (and is transmitted)."""
-        return self in (DocumentKind.INVOICE, DocumentKind.CREDIT_NOTE)
+        return self in (DocumentKind.INVOICE, DocumentKind.CREDIT_NOTE,
+                        DocumentKind.DEBIT_NOTE)
 
 
 class DocumentStatus(str, Enum):

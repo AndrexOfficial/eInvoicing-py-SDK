@@ -33,8 +33,31 @@ _REGISTRY: dict[str, type[Transport]] = {
 }
 
 
+#: Channels resolved on first use rather than imported here.
+#:
+#: The mock environment depends on most of the package (renderers, parsers,
+#: country profiles), and this registry is imported by all of it: importing it
+#: eagerly would be a cycle. It also keeps a test double out of the import
+#: path of a production process that never asks for it.
+_LAZY: dict[str, str] = {
+    "mock": "einvoice.mock.transport:MockTransport",
+    "sandbox": "einvoice.mock.transport:MockTransport",
+}
+
+
+def _resolve(key: str) -> type[Transport] | None:
+    cls = _REGISTRY.get(key)
+    if cls is None and key in _LAZY:
+        from importlib import import_module
+
+        module, _, name = _LAZY[key].partition(":")
+        cls = getattr(import_module(module), name)
+        _REGISTRY[key] = cls
+    return cls
+
+
 def available_transports() -> list[str]:
-    return sorted(_REGISTRY)
+    return sorted(set(_REGISTRY) | set(_LAZY))
 
 
 def register_transport(name: str, cls: type[Transport]) -> None:
@@ -43,7 +66,7 @@ def register_transport(name: str, cls: type[Transport]) -> None:
 
 def get_transport(name: str, config: TransportConfig | None = None) -> Transport:
     key = (name or "").lower()
-    cls = _REGISTRY.get(key)
+    cls = _resolve(key)
     if cls is None:
         raise ProviderConfigError(
             f"Transport sconosciuto: {name!r}. Disponibili: {', '.join(available_transports())}"

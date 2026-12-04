@@ -53,22 +53,54 @@ __all__ = [
 #: Nome locale della radice → tipo normalizzato.
 #:
 #: Le sigle sono quelle che SdI usa anche nel nome file (``..._NS_001.xml``).
+#:
+#: Gli schemi sono due e non usano gli stessi nomi: ``MessaggiTypes`` per le
+#: fatture alla pubblica amministrazione (``NotificaScarto``,
+#: ``NotificaMancataConsegna``…) e ``MessaggiFatturaTypes`` per quelle fra
+#: privati (``RicevutaScarto``, ``RicevutaImpossibilitaRecapito``). Mancava
+#: proprio quest'ultima: è la ricevuta di OGNI fattura a un consumatore o a un
+#: destinatario senza canale (codice ``0000000``), cioè la più frequente dopo
+#: quella di consegna, e leggerla sollevava «radice non riconosciuta».
 SDI_RECEIPT_TYPES: dict[str, tuple[str, NotificationType]] = {
     "RicevutaConsegna": ("RC", NotificationType.DELIVERED),
     "NotificaScarto": ("NS", NotificationType.REJECTED),
+    "RicevutaScarto": ("NS", NotificationType.REJECTED),
     "NotificaMancataConsegna": ("MC", NotificationType.NOT_DELIVERED),
+    "RicevutaImpossibilitaRecapito": ("MC", NotificationType.NOT_DELIVERED),
     "NotificaEsito": ("NE", NotificationType.OUTCOME),
     "NotificaDecorrenzaTermini": ("DT", NotificationType.DEADLINE_PASSED),
-    "AttestazioneTrasmissioneFattura": ("AT", NotificationType.RECEIPT),
+    # L'attestazione arriva quando SdI rinuncia a recapitare alla PA: non è
+    # una ricevuta qualunque, è l'esito definitivo «trasmessa, non recapitata».
+    "AttestazioneTrasmissioneFattura": ("AT", NotificationType.NOT_DELIVERED),
     "EsitoCommittente": ("EC", NotificationType.CUSTOMER_OUTCOME),
     "NotificaEsitoCommittente": ("EC", NotificationType.CUSTOMER_OUTCOME),
-    "RicevutaScarto": ("NS", NotificationType.REJECTED),
+    # Lo scarto dell'esito inviato dal committente, e i metadati che
+    # accompagnano una fattura RICEVUTA: non cambiano lo stato di una fattura
+    # emessa, ma chi riconcilia deve poterli leggere invece di fermarsi.
+    "ScartoEsitoCommittente": ("SE", NotificationType.RECEIPT),
+    "MetadatiInvioFile": ("MT", NotificationType.RECEIPT),
+    "FileMetadati": ("MT", NotificationType.RECEIPT),
 }
 
 #: ``IT01234567890_00001_NS_001.xml`` → ``NS``.
 _FILENAME_KIND = re.compile(
-    r"_(RC|NS|MC|NE|DT|AT|EC)_", re.IGNORECASE
+    r"_(RC|NS|MC|NE|DT|AT|EC|SE|MT)_", re.IGNORECASE
 )
+
+#: L'istante che conta per ogni ricevuta, in ordine di preferenza.
+#:
+#: Una ricevuta porta più di una data. ``DataOraRicezione`` (T0 nelle
+#: specifiche) è quando SdI ha ricevuto il FILE, ed è su tutte; ma il momento
+#: in cui la fattura è stata consegnata è ``DataOraConsegna`` (T1), e quello in
+#: cui è stata messa a disposizione è ``DataMessaADisposizione``. Prima si
+#: prendeva la prima data in ordine di documento, cioè sempre T0: lo storico
+#: diceva «consegnata» all'ora in cui era stata spedita.
+_EVENT_TIME: dict[str, tuple[str, ...]] = {
+    "RC": ("DataOraConsegna", "DataOraRicezione"),
+    "MC": ("DataMessaADisposizione", "DataOraRicezione"),
+}
+_EVENT_TIME_DEFAULT: tuple[str, ...] = (
+    "DataOraRicezione", "DataOraConsegna", "DataMessaADisposizione", "DataOraTrasmissione")
 
 
 @dataclass(frozen=True)
@@ -98,7 +130,12 @@ class SdiReceipt:
     sdi_id: str | None = None       # IdentificativoSdI
     filename: str | None = None     # NomeFile della fattura a cui si riferisce
     message_id: str | None = None
+    #: Quando è successo ciò che la ricevuta attesta: la consegna per una RC,
+    #: la messa a disposizione per una MC, la ricezione del file per le altre.
     at: datetime | None = None
+    #: Quando SdI ha ricevuto il file (``DataOraRicezione``, T0): è l'istante
+    #: da cui decorrono i termini, ed è diverso da :attr:`at` su RC e MC.
+    received_at: datetime | None = None
     #: Esito positivo. Ha senso solo su NE / EC; altrove segue il tipo.
     positive: bool = True
     errors: list[SdiError] = field(default_factory=list)
@@ -147,6 +184,17 @@ def _find_text(root: ET.Element, *names: str) -> str | None:
     return None
 
 
+def _child_text(root: ET.Element, *names: str) -> str | None:
+    """Il testo del primo figlio DIRETTO con uno di questi nomi, nell'ordine
+    in cui sono chiesti (non in quello del documento)."""
+    children = {_local(el.tag).lower(): (el.text or "").strip() for el in reversed(list(root))}
+    for name in names:
+        text = children.get(name.lower())
+        if text:
+            return text
+    return None
+
+
 def _parse_datetime(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -158,6 +206,23 @@ def _parse_datetime(value: str | None) -> datetime | None:
         # il fuso attaccato senza due punti. Una data illeggibile non vale una
         # ricevuta persa: si tiene il resto.
         return None
+
+
+def _receipt_note(root: ET.Element) -> str | None:
+    """Ciò che la ricevuta dice a parole.
+
+    ``Note`` e ``Descrizione`` della ricevuta stessa, cioè figli della radice —
+    oppure, su un esito del committente, il motivo che ha scritto lui. Mai una
+    ``Descrizione`` qualunque: su una ricevuta di consegna l'unica che c'è è il
+    nome del destinatario, e finiva nello storico come messaggio dell'esito.
+    """
+    direct = _child_text(root, "Note", "Descrizione")
+    if direct:
+        return direct
+    for el in root:
+        if _local(el.tag) == "EsitoCommittente":
+            return _child_text(el, "Descrizione")
+    return None
 
 
 def parse_sdi_receipt(xml: bytes | str) -> SdiReceipt:
@@ -207,11 +272,11 @@ def parse_sdi_receipt(xml: bytes | str) -> SdiReceipt:
         sdi_id=_find_text(root, "IdentificativoSdI"),
         filename=filename,
         message_id=_find_text(root, "MessageId", "MessageIdCommittente"),
-        at=_parse_datetime(_find_text(root, "DataOraRicezione", "DataOraConsegna",
-                                      "DataMessaMessaADisposizione", "DataOraTrasmissione")),
+        at=_parse_datetime(_child_text(root, *_EVENT_TIME.get(kind, _EVENT_TIME_DEFAULT))),
+        received_at=_parse_datetime(_child_text(root, "DataOraRicezione")),
         positive=positive,
         errors=errors,
-        note=_find_text(root, "Note", "Descrizione") if not errors else None,
+        note=_receipt_note(root) if not errors else None,
         raw={"root": name, "esito": esito or None},
     )
 

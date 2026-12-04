@@ -225,7 +225,7 @@ def test_every_public_module_is_reachable_from_the_package_root():
 
     mancanti: list[str] = []
     for nome in ("pos", "receipt", "pdf", "devices", "i18n", "onboarding", "reference",
-                 "documents", "serde"):
+                 "documents", "serde", "commerce", "sdi_codes"):
         modulo = importlib.import_module(f"einvoice.{nome}")
         for pubblico in getattr(modulo, "__all__", []):
             if pubblico.startswith("_"):

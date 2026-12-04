@@ -7,7 +7,7 @@ from .base import (
     register_renderer,
 )
 from .cii import FACTURX_PROFILES, CiiRenderer, build_cii_xml
-from .fatturapa import FatturaPARenderer, build_fattura_xml
+from .fatturapa import FatturaPARenderer, build_fattura_xml, build_simplified_fattura_xml
 from .ubl import UblRenderer, build_ubl_xml
 
 register_renderer("fatturapa", FatturaPARenderer)
@@ -28,6 +28,7 @@ __all__ = [
     "CiiRenderer",
     "FACTURX_PROFILES",
     "build_fattura_xml",
+    "build_simplified_fattura_xml",
     "build_ubl_xml",
     "build_cii_xml",
 ]
