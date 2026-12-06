@@ -304,20 +304,22 @@ def test_latin_accents_and_the_euro_sign_still_work():
 
 def test_a_unicode_font_makes_the_greek_invoice_work():
     """La via d'uscita dichiarata dall'errore deve funzionare davvero."""
-    import glob
     import os
 
     import reportlab
 
     from einvoice.pdf import PdfBranding
 
-    # Un TTF qualunque presente sul sistema di test: qui basta che la
-    # registrazione e il controllo di copertura passino per i caratteri usati.
-    candidati = glob.glob(os.path.join(os.path.dirname(reportlab.__file__), "fonts", "*.ttf"))
-    assert candidati, "reportlab non espone nessun TTF: il test non può girare"
+    # Il font si sceglie per nome. Fra i TTF di reportlab c'è anche
+    # `hb-test.ttf`, un font di prova di HarfBuzz con 9 glifi e senza cifre, e
+    # «il primo che glob trova» dipende dal filesystem: su APFS l'ordine è
+    # alfabetico ed esce Vera, sull'ext4 del runner è quello degli hash ed è
+    # uscito hb-test, che il controllo di copertura giustamente rifiuta.
+    vera = os.path.join(os.path.dirname(reportlab.__file__), "fonts", "Vera.ttf")
+    assert os.path.isfile(vera), "reportlab non porta più Vera.ttf: il test non può girare"
 
     latina = _invoice()
-    blob = invoice_pdf(latina, branding=PdfBranding(font_path=candidati[0]))
+    blob = invoice_pdf(latina, branding=PdfBranding(font_path=vera))
     assert blob.startswith(b"%PDF-")
 
 
