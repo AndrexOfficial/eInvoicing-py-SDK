@@ -84,6 +84,7 @@ adempiere all'obbligo di ricezione tedesco o francese.
 | `esker` | Esker | FR,EU | compliance_suite | ubl | api_key + base_url | — |
 | `exact` | Exact Online | NL,BE | accounting_platform | ubl | api_key + base_url | — |
 | `face` | FACe | ES | national_portal | ubl | api_key + base_url | — |
+| `fattura_elettronica_api` | Fattura Elettronica API | IT | sdi_intermediary | fatturapa | username, password | — |
 | `fattureincloud` | Fatture in Cloud (TeamSystem) | IT | accounting_platform | fatturapa | api_key, company_id | ✅ |
 | `fiscozen` | Fiscozen | IT | sdi_intermediary | fatturapa | api_key + base_url | — |
 | `fonoa` | Fonoa | global | compliance_suite | ubl | api_key + base_url | — |
@@ -91,8 +92,9 @@ adempiere all'obbligo di ricezione tedesco o francese.
 | `generix` | Generix Group | FR,EU | compliance_suite | ubl | api_key + base_url | — |
 | `inexchange` | InExchange | SE | access_point | ubl | api_key + base_url | — |
 | `infocert` | InfoCert Legalinvoice HUB | IT | sdi_intermediary | fatturapa | api_key + base_url | — |
+| `invoicetronic` | Invoicetronic | IT | sdi_intermediary | fatturapa | api_key | — |
 | `iopole` | Iopole | FR | access_point | ubl | api_key + base_url | — |
-| `ksef` | KSeF | PL | national_portal | ubl | api_key | — |
+| `ksef` | KSeF | PL | national_portal | ksef | api_key + company_id (NIP) | ✅ |
 | `logiq` | Logiq | NO,EU | access_point | ubl | api_key + base_url | — |
 | `maventa` | Maventa (Visma) | FI,SE | access_point | ubl | api_key + base_url | — |
 | `namirial` | Namirial | IT | sdi_intermediary | fatturapa | api_key + base_url | — |
@@ -108,6 +110,8 @@ adempiere all'obbligo di ricezione tedesco o francese.
 | `sage` | Sage | GB,FR,ES,DE | accounting_platform | ubl | api_key + base_url | — |
 | `sap_business_network` | SAP Business Network (Ariba) | global | accounting_platform | ubl | api_key + base_url | — |
 | `saphety` | Saphety | PT,ES | compliance_suite | ubl | api_key + base_url | — |
+| `sdi_pec` | SdI via PEC (automatica) | IT | national_portal | fatturapa | username, password, smtp_host, imap_host | — |
+| `sdicoop` | SdI via SdICoop (canale accreditato) | IT | national_portal | fatturapa | client_cert, client_key + base_url | — |
 | `seeburger` | SEEBURGER BIS | DE,EU | compliance_suite | ubl | api_key + base_url | — |
 | `seres` | SERES | ES,FR | compliance_suite | ubl | api_key + base_url | — |
 | `smartbill` | SmartBill | RO | accounting_platform | ubl | api_key + base_url | — |
@@ -152,10 +156,11 @@ Un preset dichiara il renderer da usare, e **non è intercambiabile**:
 - **Peppol** vuole UBL (o CII). Mandare FatturaPA a un Access Point è uno scarto.
 - **Chorus Pro** prende CII/Factur-X e UBL; il preset punta su CII perché è ciò
   che la riforma francese scambia davvero.
-- **KSeF (PL)** e **FACe (ES)** vogliono formati nazionali — FA(2) e Facturae —
-  che questo pacchetto **non genera**. I preset esistono per completezza e lo
-  dicono nelle note: serve un convertitore, o un provider che lo produca al
-  posto tuo (B2Brouter, EDICOM).
+- **KSeF (PL)** vuole il formato nazionale FA(3): il preset `ksef` lo rende con
+  il renderer `ksef` e lo invia col trasporto dedicato (vedi [KSEF.md](KSEF.md)).
+- **FACe (ES)** vuole Facturae, che questo pacchetto **non genera**. Il preset
+  esiste per completezza e lo dice nelle note: serve un convertitore, o un
+  provider che lo produca al posto tuo (B2Brouter, EDICOM).
 
 ## E per ricevere?
 
@@ -225,7 +230,39 @@ stato che può muovere solo una persona.
 |---|---|---|
 | `agenzia_entrate` | `portal` | Upload sul portale Fatture e Corrispettivi |
 | `sdipec` | `pec` | Allegato da PEC a `sdi01@pec.fatturapa.it` (poi all'indirizzo da cui SdI risponde) |
+
+La PEC c'è anche **automatica**: il preset `sdi_pec` (trasporto `pec`) spedisce
+dalla casella del cliente e ne legge le ricevute. Chiede indirizzo e password
+della casella e i server SMTP e IMAP del gestore, non un `base_url`. Dettagli in
+[SDI.md](SDI.md).
 | `assoinvoice` | `app` | Si apre il file in AssoInvoice e si invia da lì |
+
+## Ambienti di prova
+
+Ogni preset dice cosa la documentazione del fornitore pubblica sul suo ambiente
+di prova, con la fonte e il giorno in cui è stata letta:
+
+| Campo | Cosa contiene |
+|---|---|
+| `sandbox_status` | `public` (indirizzo pubblicato), `credentials` (stesso indirizzo, chiave di prova), `private` (indirizzo con l'account o l'accreditamento), `none` (non c'è: ogni invio è vero), `unknown` (niente di pubblicato) |
+| `sandbox_url` / `sandbox_auth_url` | Gli indirizzi di prova, solo dove la fonte li pubblica |
+| `sandbox_access` | `signup` (registrazione libera), `request`, `accreditation`, `membership` |
+| `sandbox_source` / `sandbox_verified_on` | La pagina letta e la data |
+| `sandbox_notes` | Cosa l'ambiente di prova non fa, in italiano come `notes` |
+
+```python
+preset = preset_for("fattureincloud")
+preset.sandbox_status            # 'none'
+preset.sandbox_switches_host     # False: l'interruttore «ambiente di prova» non cambia niente
+setup_guide("aruba", "it")["sandbox"]["url"]   # 'https://demows.fatturazioneelettronica.aruba.it'
+```
+
+`sandbox=True` sposta il collegamento solo dove `sandbox_switches_host` è vero;
+altrove la guida lo dice con un'avvertenza. La tabella dei fornitori con le
+fonti è in [SDI.md](SDI.md#ambienti-di-prova). L'host di `openapi_it` è
+cambiato: `ws.fatturazione.openapi.it` non risolve più, il contratto pubblico
+dichiara `sdi.openapi.it` e `test.sdi.openapi.it`, e il preset manda il file
+così com'è (`body_format="xml"`), come quel contratto chiede.
 
 ## Istruzioni di configurazione
 
@@ -248,6 +285,6 @@ per i fatti che una tupla di credenziali non rivela:
 | Campo | A cosa serve |
 |---|---|
 | `setup_flags` | `contract` (credenziali a contratto, non da form), `oauth2` (registri un'applicazione), `certificate` (serve un certificato qualificato per la connessione). |
-| `incompatible_national_format` | Il canale accetta **solo** una sintassi nazionale che non generiamo — `"FA(2)"` per KSeF, `"Facturae 3.2.x"` per FACe. Diventa un'avvertenza in cima alla guida, e sopprime il passo «renderizza X», che altrimenti contraddirebbe l'avvertenza stessa. |
+| `incompatible_national_format` | Il canale accetta **solo** una sintassi nazionale che non generiamo — `"Facturae 3.2.x"` per FACe (KSeF lo era con FA(2) fino alla 0.11). Diventa un'avvertenza in cima alla guida, e sopprime il passo «renderizza X», che altrimenti contraddirebbe l'avvertenza stessa. |
 
 Dettagli e regole di composizione: [SETUP.md](SETUP.md).

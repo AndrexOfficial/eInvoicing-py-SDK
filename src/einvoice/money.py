@@ -72,3 +72,20 @@ def fmt_price(value) -> str:
     # of the NaN/Infinity markers the type allows.
     decimals = -int(exponent)
     return f"{quantized:.{max(2, min(decimals, 6))}f}"
+
+
+def fmt_quantity(value, minimum: int = 2) -> str:
+    """A quantity with every decimal it carries, and at least ``minimum``.
+
+    A quantity is not money: nothing rounds it. UBL wrote it with two decimals
+    and CII with four, so 2.353 kg became 2.35 next to a line amount computed
+    on 2.353, a document whose line no longer equals quantity x price
+    (EN 16931 BR-CO-10 and Peppol R120 check exactly that) and that a reader
+    re-totals to a different amount. Quantities in kilograms, litres and
+    fractions of an hour carry three decimals as a matter of course.
+    """
+    exact = D(value)
+    exponent = exact.normalize().as_tuple().exponent
+    decimals = max(minimum, -int(exponent)) if isinstance(exponent, int) else minimum
+    return f"{exact:.{decimals}f}"
+

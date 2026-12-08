@@ -59,6 +59,7 @@ from .money import CENTS, D, q2
 __all__ = [
     "Quote", "ProForma", "DeliveryNote", "DeliveryLine",
     "deferred_invoice", "credit_note_for",
+    "CreditBalance", "RateBalance", "LineBalance", "credit_balance",
     "initial_status", "can_transition", "next_statuses", "transition",
     "document_kind",
 ]
@@ -544,39 +545,439 @@ def _net_for_gross(gross: Decimal, rate: Decimal) -> Decimal:
     return best
 
 
-def credit_note_for(invoice: Invoice, *, number: str, date: date,
-                    amount: Decimal | None = None,
-                    lines: Mapping[int, Decimal] | None = None,
-                    reason: str | None = None,
-                    document_type: DocumentType = DocumentType.CREDIT_NOTE) -> Invoice:
-    """A credit note (TD04) for ``invoice`` — whole, by lines, or by amount.
+def _settle(invoice: Invoice, gross: Decimal) -> Invoice:
+    """Fa dire al documento esattamente ``gross``.
 
-    * **Whole** (no ``amount``, no ``lines``): the invoice's lines, document
-      discounts, cassa and ritenuta, mirrored. The VAT summary of the note is
-      the invoice's own.
-    * **By lines** — ``lines={index: quantity}`` with 0-based indexes: the goods
-      that came back. Line discounts are scaled to the credited quantity.
-    * **By amount** — ``amount`` is the gross sum to give back. It is split
-      across the invoice's VAT rates in proportion to what each rate weighs in
-      the invoice, one line per rate. Crediting everything at a single
-      rate is the mistake this exists to prevent: on a bill of food at 10% and
-      wine at 22%, it moves VAT from one rate to the other on the return.
+    A certe aliquote un importo IVA inclusa non ha una scomposizione esatta in
+    netto più imposta: 500,00 al 22% e al 10% insieme può uscire 499,99. Chi
+    versa (o riceve indietro) cinquecento euro deve leggere cinquecento euro,
+    quindi il centesimo va nell'arrotondamento del documento
+    (``Arrotondamento``, 2.1.1.10) invece di cambiare la cifra che è passata di
+    mano.
+    """
+    drift = gross - invoice.total_document()
+    if drift:
+        invoice.rounding = (invoice.rounding or Decimal("0")) + drift
+    return invoice
 
-    Amounts on the note are positive — the type makes it a credit — and the note
-    cites the invoice (``DatiFattureCollegate``), dated not before it. Its
-    :meth:`~Invoice.total_document` is the figure to store: at some rates a
-    gross amount has no exact net-plus-VAT decomposition, and the note says
-    what it can say to the cent. The bollo is not copied: it was due on the
-    invoice and is not refunded by the note.
+
+# ── what is left to credit ───────────────────────────────────────────────
+
+_ZERO = Decimal("0.00")
+
+
+def _stamp(document: Invoice) -> Decimal:
+    return D(document.stamp_duty) if document.stamp_duty else Decimal("0")
+
+
+def _money(document: Invoice) -> Decimal:
+    """The money a document moves: its total, without the bollo.
+
+    The bollo was due on the invoice and is not given back by a credit note,
+    so it is neither creditable nor credited.
+    """
+    return q2(document.total_document() - _stamp(document))
+
+
+def _bucket_key(rate: Decimal, nature: VatNature | None) -> tuple[Decimal, VatNature | None]:
+    return q2(rate), nature
+
+
+def _line_key(line: LineItem) -> tuple[Any, ...]:
+    """What a credited line has in common with the invoice line it comes from.
+
+    A credit note does not carry the index of the invoice line it credits —
+    FatturaPA has no field for it — so a credited line is recognised the way
+    :func:`~einvoice.receipt.returned_quantities` recognises a returned one:
+    same description, article, net price, rate and nature.
+    """
+    return (line.description, line.article_code, line.unit_price, q2(line.vat_rate), line.nature)
+
+
+@dataclass(frozen=True)
+class RateBalance:
+    """Una aliquota della fattura: quanto è stato fatturato e quanto stornato.
+
+    ``invoiced_*`` comprende le note di debito, ``credited_*`` le note di
+    credito. ``taxable``, ``tax`` e ``gross`` sono ciò che resta, mai sotto zero.
+    """
+
+    vat_rate: Decimal
+    nature: VatNature | None
+    invoiced_taxable: Decimal
+    invoiced_tax: Decimal
+    credited_taxable: Decimal
+    credited_tax: Decimal
+
+    @property
+    def taxable(self) -> Decimal:
+        return max(_ZERO, q2(self.invoiced_taxable - self.credited_taxable))
+
+    @property
+    def tax(self) -> Decimal:
+        return max(_ZERO, q2(self.invoiced_tax - self.credited_tax))
+
+    @property
+    def gross(self) -> Decimal:
+        return q2(self.taxable + self.tax)
+
+
+@dataclass(frozen=True)
+class LineBalance:
+    """Una riga della fattura: la quantità e il netto ancora stornabili.
+
+    ``index`` parte da zero, come le chiavi di ``credit_note_for(lines=…)``.
+    Una riga a quantità zero o negativa (uno storno d'acconto, un reso già in
+    fattura) non si storna per righe: ``remaining_quantity`` è zero.
+    """
+
+    index: int
+    description: str
+    vat_rate: Decimal
+    nature: VatNature | None
+    quantity: Decimal
+    credited_quantity: Decimal
+    net: Decimal
+    credited_net: Decimal
+
+    @property
+    def remaining_quantity(self) -> Decimal:
+        if self.quantity <= 0:
+            return Decimal("0")
+        return max(Decimal("0"), self.quantity - self.credited_quantity)
+
+    @property
+    def remaining_net(self) -> Decimal:
+        if self.quantity <= 0:
+            return _ZERO
+        return max(_ZERO, q2(self.net - self.credited_net))
+
+
+@dataclass(frozen=True)
+class CreditBalance:
+    """Quanto resta stornabile di una fattura, in soldi, per aliquota e per riga.
+
+    ``total`` è la somma che una nota di credito può ancora restituire: il
+    totale della fattura e delle sue note di debito, bollo escluso, meno le note
+    di credito già emesse. ``rates`` dice lo stesso aliquota per aliquota e
+    ``lines`` riga per riga: le tre misure servono insieme, perché una nota per
+    importo consuma le aliquote senza toccare una riga, e una per righe consuma
+    entrambe.
+    """
+
+    invoice_number: str
+    invoice_date: date
+    invoiced: Decimal
+    credited: Decimal
+    rates: tuple[RateBalance, ...]
+    lines: tuple[LineBalance, ...]
+    notes: int = 0
+
+    @property
+    def total(self) -> Decimal:
+        return max(_ZERO, q2(self.invoiced - self.credited))
+
+    @property
+    def fully_credited(self) -> bool:
+        return self.total <= 0
+
+    def rate(self, vat_rate: Decimal | int | str,
+             nature: VatNature | None = None) -> RateBalance | None:
+        """The balance of one rate (and nature), or ``None`` if the invoice has none."""
+        key = _bucket_key(D(vat_rate), nature)
+        return next((r for r in self.rates if _bucket_key(r.vat_rate, r.nature) == key), None)
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-safe: amounts and quantities as strings, never floats."""
+        return {
+            "invoice_number": self.invoice_number,
+            "invoice_date": self.invoice_date.isoformat(),
+            "invoiced": f"{self.invoiced:.2f}", "credited": f"{self.credited:.2f}",
+            "total": f"{self.total:.2f}", "fully_credited": self.fully_credited,
+            "notes": self.notes,
+            "rates": [{
+                "vat_rate": f"{r.vat_rate:.2f}", "nature": r.nature.value if r.nature else None,
+                "taxable": f"{r.taxable:.2f}", "tax": f"{r.tax:.2f}", "gross": f"{r.gross:.2f}",
+                "invoiced_taxable": f"{r.invoiced_taxable:.2f}",
+                "invoiced_tax": f"{r.invoiced_tax:.2f}",
+                "credited_taxable": f"{r.credited_taxable:.2f}",
+                "credited_tax": f"{r.credited_tax:.2f}",
+            } for r in self.rates],
+            "lines": [{
+                "index": ln.index, "description": ln.description,
+                "vat_rate": f"{ln.vat_rate:.2f}", "nature": ln.nature.value if ln.nature else None,
+                "quantity": f"{ln.quantity.normalize():f}",
+                "credited_quantity": f"{ln.credited_quantity.normalize():f}",
+                "remaining_quantity": f"{ln.remaining_quantity.normalize():f}",
+                "net": f"{ln.net:.2f}", "credited_net": f"{ln.credited_net:.2f}",
+                "remaining_net": f"{ln.remaining_net:.2f}",
+            } for ln in self.lines],
+        }
+
+
+def _cites(note: Invoice, invoice: Invoice) -> bool:
+    return any(ref.kind == "invoice" and ref.doc_id == invoice.number
+               and (ref.date is None or ref.date == invoice.date)
+               for ref in note.references)
+
+
+def _check_history(invoice: Invoice, notes: Sequence[Invoice]) -> None:
+    """Le note passate come storia devono essere note, di questa fattura, una volta sola.
+
+    Una nota di un'altra fattura abbassa il residuo di questa, e la stessa nota
+    passata due volte lo abbassa due volte: in entrambi i casi il residuo è
+    sbagliato, e un residuo sbagliato è un rimborso rifiutato o uno di troppo.
     """
     if invoice.document_type.corrects_an_earlier_document:
         raise ValidationError(
             "Si storna una fattura, non una nota di credito o di debito: per "
             "annullare una nota di credito si emette una nuova fattura")
+    seen: set[tuple[str, date, str]] = set()
+    for note in notes:
+        if not isinstance(note, Invoice) or not note.document_type.corrects_an_earlier_document:
+            number = getattr(note, "number", "?")
+            raise ValidationError(
+                f"Storno: il documento {number} non è una nota di credito o di debito")
+        if not _cites(note, invoice):
+            raise ValidationError(
+                f"Storno: la nota {note.number} del {note.date:%d/%m/%Y} non cita la fattura "
+                f"{invoice.number} del {invoice.date:%d/%m/%Y}")
+        key = (note.number, note.date, note.document_type.value)
+        if key in seen:
+            raise ValidationError(
+                f"Storno: la nota {note.number} del {note.date:%d/%m/%Y} compare due volte")
+        seen.add(key)
+
+
+def _match_lines(invoice: Invoice,
+                 credit_notes: Sequence[Invoice]) -> tuple[list[Decimal], list[Decimal], bool]:
+    """Quantities and net amounts already credited, invoice line by invoice line.
+
+    The third value says whether every credited line was recognised as an
+    invoice line — that is, whether the history is made of credits *by lines*
+    only, so that "the rest" can be credited by lines too.
+    """
+    quantities = [Decimal("0")] * len(invoice.lines)
+    nets = [Decimal("0")] * len(invoice.lines)
+    keys = [_line_key(line) for line in invoice.lines]
+    all_matched = True
+    for note in credit_notes:
+        if note.allowances_charges or note.funds or note.withholdings:
+            all_matched = False
+        for credited in note.lines:
+            left = credited.quantity
+            if left <= 0:
+                all_matched = False
+                continue
+            key = _line_key(credited)
+            matched = False
+            for index, line in enumerate(invoice.lines):
+                if keys[index] != key or line.quantity <= 0:
+                    continue
+                room = line.quantity - quantities[index]
+                if room <= 0 or left <= 0:
+                    continue
+                taken = min(room, left)
+                quantities[index] += taken
+                nets[index] += credited.total * taken / credited.quantity
+                left -= taken
+                matched = True
+            if not matched or left > 0:
+                all_matched = False
+    return quantities, nets, all_matched
+
+
+def credit_balance(invoice: Invoice, notes: Sequence[Invoice] = ()) -> CreditBalance:
+    """Quanto resta stornabile di ``invoice``, date le sue note di credito e di debito.
+
+    ``notes`` sono le note già emesse su questa fattura (scartate da SdI
+    escluse: per SdI non esistono). Le note di debito aumentano ciò che si può
+    stornare — per importo, non per righe: le loro righe non sono righe della
+    fattura. Le note di credito lo riducono, in soldi, per aliquota e, quando
+    stornano righe della fattura, per riga.
+
+    È il conto che :func:`credit_note_for` fa prima di emettere: chi mostra
+    all'operatore «resta da stornare» deve mostrare lo stesso numero che la
+    nota poi rispetterà.
+
+    :raises ValidationError: ``invoice`` è a sua volta una nota, o una delle
+        ``notes`` non è una nota, non cita la fattura o compare due volte.
+    """
+    _check_history(invoice, notes)
+    credits = [n for n in notes if n.document_type.is_credit_note]
+    debits = [n for n in notes if n.document_type.is_debit_note]
+
+    buckets: dict[tuple[Decimal, VatNature | None], list[Decimal]] = {}
+    order: list[tuple[Decimal, VatNature | None]] = []
+
+    def add(document: Invoice, offset: int) -> None:
+        for summary in document.vat_summary():
+            key = _bucket_key(summary.vat_rate, summary.nature)
+            if key not in buckets:
+                buckets[key] = [Decimal("0")] * 4
+                order.append(key)
+            buckets[key][offset] += summary.taxable
+            buckets[key][offset + 1] += summary.tax
+
+    add(invoice, 0)
+    for debit in debits:
+        add(debit, 0)
+    for credit in credits:
+        add(credit, 2)
+    rates = tuple(RateBalance(rate, nature, q2(b[0]), q2(b[1]), q2(b[2]), q2(b[3]))
+                  for (rate, nature), b in ((key, buckets[key]) for key in order))
+
+    quantities, nets, _ = _match_lines(invoice, credits)
+    lines = tuple(LineBalance(
+        index=index, description=line.description, vat_rate=line.vat_rate,
+        nature=line.nature, quantity=line.quantity, credited_quantity=quantities[index],
+        net=line.total, credited_net=q2(nets[index]),
+    ) for index, line in enumerate(invoice.lines))
+
+    invoiced = _money(invoice) + sum((_money(d) for d in debits), Decimal("0"))
+    credited = sum((_money(c) for c in credits), Decimal("0"))
+    return CreditBalance(invoice.number, invoice.date, q2(invoiced), q2(credited),
+                         rates, lines, len(notes))
+
+
+def _net_within(share: Decimal, balance: RateBalance) -> Decimal:
+    """The net amount for ``share`` (VAT included) at one rate, never past what is left.
+
+    Closest to ``share`` among the nets whose taxable *and* tax both stay
+    within the rate's residual. Each document computes its own VAT, so the
+    last credit of a rate can find its residual taxable carrying one cent of
+    VAT more than is left: crediting a cent of VAT that was never charged is
+    the one thing a credit note must not do, so the net goes down instead and
+    the difference ends up in the note's rounding (:func:`_settle`).
+    """
+    rate = balance.vat_rate
+    factor = rate / Decimal("100")
+    cap_taxable, cap_tax = balance.taxable, balance.tax
+
+    def tax_of(net: Decimal) -> Decimal:
+        return q2(net * factor)
+
+    if rate == 0:
+        return min(share, cap_taxable)
+    start = q2(share / (Decimal("1") + factor))
+    best: Decimal | None = None
+    best_gap: Decimal | None = None
+    for step in (0, -1, 1, -2, 2):
+        net = start + CENTS * step
+        if net <= 0 or net > cap_taxable or tax_of(net) > cap_tax:
+            continue
+        gap = abs(net + tax_of(net) - share)
+        if best_gap is None or gap < best_gap:
+            best, best_gap = net, gap
+    if best is not None:
+        return best
+    # The tax ceiling bites harder than two cents (low rates: at 4% one cent
+    # of VAT is twenty-five cents of taxable): the largest net it allows.
+    net = min(start, cap_taxable,
+              ((cap_tax + Decimal("0.005")) / factor).quantize(CENTS, rounding=ROUND_FLOOR))
+    while net > 0 and tax_of(net) > cap_tax:
+        net -= CENTS
+    return max(net, _ZERO)
+
+
+def _within(note: Invoice, balance: CreditBalance) -> None:
+    """Refuse a note that credits more than is left — in money, or at any rate."""
+    for summary in note.vat_summary():
+        if summary.taxable <= 0 and summary.tax <= 0:
+            continue
+        left = balance.rate(summary.vat_rate, summary.nature)
+        label = f"{summary.vat_rate.normalize():f}%"
+        if summary.nature is not None:
+            label += f" {summary.nature.value}"
+        if left is None:
+            raise ValidationError(
+                f"Nota di credito: la fattura {balance.invoice_number} non ha importi "
+                f"all'aliquota {label}")
+        if summary.taxable > left.taxable or summary.tax > left.tax:
+            raise ValidationError(
+                f"Nota di credito: all'aliquota {label} restano stornabili {left.taxable} di "
+                f"imponibile e {left.tax} di imposta, la nota ne storna {summary.taxable} e "
+                f"{summary.tax}")
+    if _money(note) > balance.total:
+        raise ValidationError(
+            f"Nota di credito: {_money(note)} supera il residuo stornabile della fattura "
+            f"{balance.invoice_number} ({balance.total})")
+
+
+def _rest_by_lines(invoice: Invoice, history: Sequence[Invoice]) -> bool:
+    """Whether "the rest" of a partly credited invoice can be credited line by line.
+
+    Only when the invoice is made of lines alone (no document discount, cassa,
+    ritenuta or rounding the lines would not carry) and every earlier note
+    credited invoice lines — one credit by amount and the lines no longer say
+    what is left.
+    """
+    if invoice.allowances_charges or invoice.funds or invoice.withholdings or invoice.rounding:
+        return False
+    if any(note.document_type.is_debit_note for note in history):
+        return False
+    _, _, all_matched = _match_lines(invoice, [n for n in history if n.document_type.is_credit_note])
+    return all_matched
+
+
+def credit_note_for(invoice: Invoice, *, number: str, date: date,
+                    amount: Decimal | int | str | None = None,
+                    lines: Mapping[int, Decimal | int | str] | None = None,
+                    reason: str | None = None,
+                    document_type: DocumentType | None = None,
+                    already_credited: Sequence[Invoice] = ()) -> Invoice:
+    """A credit note for ``invoice`` — whole, by lines, or by amount.
+
+    * **Whole** (no ``amount``, no ``lines``): the invoice's lines, document
+      discounts, cassa, ritenuta and rounding, mirrored. The VAT summary of the
+      note is the invoice's own. After earlier partial credits it credits
+      **what is left**: by lines when every earlier note credited lines, by
+      rate otherwise.
+    * **By lines** — ``lines={index: quantity}`` with 0-based indexes: the goods
+      that came back. Line discounts are scaled to the credited quantity, and
+      the last credit of a line takes exactly what the line has left, so the
+      credits of a line never add up to more than the line.
+    * **By amount** — ``amount`` is the gross sum to give back, and the note
+      **says that sum to the cent**: it is split across the rates in
+      proportion to what each still has to credit, one line per rate, and the
+      cent that some gross amounts cannot be decomposed into (at 22%, for one
+      amount in four on a two-rate bill) goes into the note's rounding
+      (``Arrotondamento``), as for advances and debit notes.
+
+    ``already_credited`` are the notes already issued on this invoice — credit
+    and debit notes, discarded ones excluded. With them the note never takes
+    the sum of the notes past the invoice: not in money, not at any rate (in
+    taxable or in VAT), not on any line (see :func:`credit_balance`). Without
+    them it is measured against the invoice alone, as before 0.12.0.
+
+    ``document_type`` defaults to the invoice's family: TD08 for a simplified
+    invoice (TD07), TD04 otherwise. Amounts on the note are positive — the
+    type makes it a credit — and the note cites the invoice
+    (``DatiFattureCollegate``), dated not before it. The bollo is not copied:
+    it was due on the invoice and is not refunded by the note.
+
+    :raises ValidationError: a note to credit, a non-credit type, both
+        ``amount`` and ``lines``, a line or quantity that is not there, an
+        amount over what is left, a partial amount on an invoice with ritenuta
+        or cassa, or a history that does not belong to the invoice.
+    """
+    if invoice.document_type.corrects_an_earlier_document:
+        raise ValidationError(
+            "Si storna una fattura, non una nota di credito o di debito: per "
+            "annullare una nota di credito si emette una nuova fattura")
+    if document_type is None:
+        document_type = (DocumentType.SIMPLIFIED_CREDIT_NOTE if invoice.document_type.is_simplified
+                         else DocumentType.CREDIT_NOTE)
     if not document_type.is_credit_note:
         raise ValidationError(f"{document_type.value} non è un tipo di nota di credito")
     if amount is not None and lines is not None:
         raise ValidationError("Nota di credito: indicare l'importo OPPURE le righe, non entrambi")
+
+    history = list(already_credited)
+    balance = credit_balance(invoice, history)
+    if history and balance.fully_credited:
+        raise ValidationError(
+            f"Nota di credito: la fattura {invoice.number} è già stornata per intero")
 
     from .i18n import locale_for_country, translate
 
@@ -595,71 +996,157 @@ def credit_note_for(invoice: Invoice, *, number: str, date: date,
         "references": [DocumentReference("invoice", invoice.number, invoice.date)],
     }
 
+    if lines is None and amount is None:
+        if not history:
+            return Invoice(
+                lines=copy.deepcopy(invoice.lines),
+                allowances_charges=copy.deepcopy(invoice.allowances_charges),
+                funds=copy.deepcopy(invoice.funds),
+                withholdings=copy.deepcopy(invoice.withholdings),
+                rounding=invoice.rounding,
+                **base,
+            )
+        if _rest_by_lines(invoice, history):
+            lines = {lb.index: lb.remaining_quantity for lb in balance.lines
+                     if lb.remaining_quantity > 0}
+        else:
+            amount = balance.total
+
     if lines is not None:
         if not lines:
             raise ValidationError("Nota di credito: nessuna riga indicata")
         credited: list[LineItem] = []
-        for index, qty in sorted(lines.items()):
+        for index, qty in sorted((int(i), D(q)) for i, q in lines.items()):
             if not 0 <= index < len(invoice.lines):
                 raise ValidationError(f"Nota di credito: la riga {index + 1} non esiste")
             original = invoice.lines[index]
-            quantity = D(qty)
             if original.quantity <= 0:
                 raise ValidationError(
                     f"Nota di credito: la riga {index + 1} ('{original.description}') "
                     "è già una riga di reso")
-            if not Decimal("0") < quantity <= original.quantity:
+            left = balance.lines[index]
+            if not Decimal("0") < qty <= left.remaining_quantity:
                 raise ValidationError(
-                    f"Nota di credito: quantità {quantity} per la riga {index + 1} "
-                    f"fuori da (0, {original.quantity}]")
-            line = copy.deepcopy(original)
-            line.quantity = quantity
-            ratio = quantity / original.quantity
-            for d in line.discounts:
-                d.amount = q2(d.amount * ratio)
-            credited.append(line)
-        return Invoice(lines=credited, **base)
+                    f"Nota di credito: quantità {qty} per la riga {index + 1} "
+                    f"fuori da (0, {left.remaining_quantity}]")
+            credited.append(_credited_line(original, qty, left, locale))
+        everything = _rest_by_lines(invoice, history) and all(
+            lines.get(lb.index, Decimal("0")) == lb.remaining_quantity
+            for lb in balance.lines if lb.remaining_quantity > 0)
+        note = _fit_lines(Invoice(lines=credited, **base), balance, everything, locale)
+        _within(note, balance)
+        return note
 
-    if amount is None:
-        return Invoice(
-            lines=copy.deepcopy(invoice.lines),
-            allowances_charges=copy.deepcopy(invoice.allowances_charges),
-            funds=copy.deepcopy(invoice.funds),
-            withholdings=copy.deepcopy(invoice.withholdings),
-            **base,
-        )
-
-    gross = D(amount)
+    gross = q2(D(amount))
     if invoice.withholdings or invoice.funds:
         raise ValidationError(
             "Storno parziale per importo di una fattura con ritenuta o cassa "
             "previdenziale: l'importo da solo non dice come ripartirle — indicare "
             "le righe da stornare (lines=)")
-    summary = [s for s in invoice.vat_summary() if s.taxable + s.tax != 0]
-    weights = [s.taxable + s.tax for s in summary]
-    if any(w < 0 for w in weights):
+    if any(s.taxable + s.tax < 0 for s in invoice.vat_summary()):
         raise ValidationError(
             "Nota di credito: la fattura ha un riepilogo IVA negativo — indicare "
             "le righe da stornare (lines=)")
-    ceiling = sum(weights, Decimal("0"))
     if gross <= 0:
         raise ValidationError("Nota di credito: l'importo deve essere positivo")
-    if gross > ceiling:
+    if gross > balance.total:
+        what = "il residuo stornabile" if history else "il totale IVA inclusa"
         raise ValidationError(
-            f"Nota di credito: {gross} supera il totale IVA inclusa della fattura ({ceiling})")
-    shares = _allocate_cents(gross, weights)
+            f"Nota di credito: {gross} supera {what} della fattura ({balance.total})")
+    buckets = [r for r in balance.rates if r.gross > 0]
+    if not buckets:
+        raise ValidationError("Nota di credito: la fattura non ha importi da stornare")
+    shares = _allocate_cents(gross, [r.gross for r in buckets])
     note_lines = []
-    for bucket, share in zip(summary, shares, strict=True):
+    for bucket, share in zip(buckets, shares, strict=True):
         if share <= 0:
             continue
+        net = _net_within(share, bucket)
+        if net <= 0:
+            continue
         rate = f"{bucket.vat_rate.normalize():f}"
-        label = causale if len(summary) == 1 else f"{causale} — {rate}%"
+        label = causale if len(buckets) == 1 else f"{causale} — {rate}%"
+        reason_text = next((s.exemption_reason for s in invoice.vat_summary()
+                            if _bucket_key(s.vat_rate, s.nature)
+                            == _bucket_key(bucket.vat_rate, bucket.nature)), None)
         note_lines.append(LineItem(
-            description=label, quantity=Decimal("1"),
-            unit_price=_net_for_gross(share, bucket.vat_rate), vat_rate=bucket.vat_rate,
-            nature=bucket.nature, exemption_reason=bucket.exemption_reason if bucket.nature else None,
+            description=label, quantity=Decimal("1"), unit_price=net,
+            vat_rate=bucket.vat_rate, nature=bucket.nature,
+            exemption_reason=reason_text if bucket.nature else None,
         ))
-    return Invoice(lines=note_lines, **base)
+    if not note_lines:
+        raise ValidationError(
+            f"Nota di credito: {gross} è troppo poco per stornare imponibile a qualunque aliquota")
+    note = _settle(Invoice(lines=note_lines, **base), gross)
+    _within(note, balance)
+    return note
+
+
+def _fit_lines(note: Invoice, balance: CreditBalance, everything: bool, locale: str) -> Invoice:
+    """Una nota per righe che non storna un centesimo di IVA mai addebitato.
+
+    Ogni documento calcola la sua IVA sul suo imponibile, e le note parziali di
+    una stessa aliquota, arrotondate ciascuna per conto suo, possono arrivare
+    all'ultima con un centesimo d'imposta in più di quello che resta. Allora
+    l'imponibile dell'ultima riga di quell'aliquota scende dei centesimi che
+    servono (uno sconto di riga) e i soldi restano quelli: la differenza va
+    nell'arrotondamento. La nota restituisce ciò che le righe valgono — mai
+    oltre il residuo — e, quando storna tutto ciò che resta, esattamente il
+    residuo.
+    """
+    from .i18n import translate
+
+    natural = note.total_document()
+    for summary in note.vat_summary():
+        left = balance.rate(summary.vat_rate, summary.nature)
+        if left is None or summary.nature is not None or summary.tax <= left.tax:
+            continue
+        factor = summary.vat_rate / Decimal("100")
+        allowed = min(summary.taxable, ((left.tax + Decimal("0.005")) / factor)
+                      .quantize(CENTS, rounding=ROUND_FLOOR))
+        while allowed > 0 and q2(allowed * factor) > left.tax:
+            allowed -= CENTS
+        cut = summary.taxable - allowed
+        line = next(ln for ln in reversed(note.lines)
+                    if _bucket_key(ln.vat_rate, ln.nature) == _bucket_key(summary.vat_rate,
+                                                                          summary.nature))
+        line.discounts.append(AllowanceCharge(cut, reason=translate("doc.discount", locale)))
+    target = balance.total if everything else min(natural, balance.total)
+    return _settle(note, target)
+
+
+def _credited_line(original: LineItem, quantity: Decimal, left: LineBalance,
+                   locale: str) -> LineItem:
+    """``quantity`` of ``original``, priced so that the line's credits add up to the line.
+
+    Each credit takes the line's net in proportion to the *cumulative*
+    quantity credited, minus what earlier credits already took. Scaling the
+    discount of every partial credit on its own drifts: 3 × 0,335 is 1,01 on
+    the invoice and 0,34 + 0,34 + 0,34 = 1,02 on the notes. The cent of
+    difference becomes a line discount (or surcharge) on this credit, so price
+    and quantity stay the invoice's own and the next credit still recognises
+    the line.
+    """
+    from .i18n import translate
+
+    line = copy.deepcopy(original)
+    line.quantity = quantity
+    ratio = quantity / original.quantity
+    for discount in line.discounts:
+        discount.amount = q2(discount.amount * ratio)
+    target = q2(original.total * (left.credited_quantity + quantity) / original.quantity) \
+        - left.credited_net
+    if target < 0:
+        raise ValidationError(
+            f"Nota di credito: la riga '{original.description}' è già stornata oltre la sua "
+            "parte: stornarla per importo")
+    drift = line.total - target
+    if drift > 0:
+        line.discounts.append(AllowanceCharge(drift, reason=translate("doc.discount", locale)))
+    elif drift < 0:
+        line.discounts.append(AllowanceCharge(-drift, is_charge=True,
+                                              reason=translate("doc.surcharge", locale)))
+    return line
 
 
 # ── status ───────────────────────────────────────────────────────────────

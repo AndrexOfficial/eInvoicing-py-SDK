@@ -19,14 +19,15 @@ Docs: https://developers.fattureincloud.it/
 from __future__ import annotations
 
 import base64
-import contextlib
 
-from ..errors import ProviderConfigError, ProviderError
+from ..errors import ProviderConfigError, ProviderError, ValidationError
 from ..formats.base import RenderedDocument
 from ..models import Invoice
-from ._http import request_json
+from ..money import D
+from ._http import json_bytes, request_json
 from .base import (
     STATUS_ACCEPTED,
+    STATUS_ERROR,
     STATUS_PENDING,
     STATUS_REJECTED,
     STATUS_SUBMITTED,
@@ -61,6 +62,30 @@ class FattureInCloudTransport(Transport):
                 "Content-Type": "application/json", "Accept": "application/json"}
 
     def _payload(self, invoice: Invoice) -> dict:
+        """FIC's ``issued_document``: buyer, lines at their net price, payments.
+
+        Amounts are :class:`~decimal.Decimal` and travel as exact JSON numbers
+        (:func:`~einvoice.transport._http.json_bytes`), never as ``float``.
+
+        :raises ValidationError: the invoice carries something this payload
+            does not map and that changes the amount — FIC would issue a
+            document for a different total. Send those with
+            ``fattureincloud_xml``, which uploads the rendered FatturaPA.
+        """
+        dropped = [label for label, present in (
+            ("sconti o maggiorazioni di riga", any(ln.discounts for ln in invoice.lines)),
+            ("sconti o maggiorazioni di documento", bool(invoice.allowances_charges)),
+            ("ritenuta", bool(invoice.withholdings)),
+            ("cassa previdenziale", bool(invoice.funds)),
+            ("bollo", bool(invoice.stamp_duty)),
+            ("arrotondamento", bool(invoice.rounding)),
+        ) if present]
+        if dropped:
+            raise ValidationError(
+                "FattureInCloud (API strutturata): il documento porta "
+                f"{', '.join(dropped)}, che questo trasporto non trasmette: FIC emetterebbe "
+                "una fattura con un altro totale. Usare 'fattureincloud_xml', che carica la "
+                "FatturaPA prodotta dal pacchetto.")
         b = invoice.buyer
         code, pec = invoice.resolved_recipient()
         return {"data": {
@@ -77,13 +102,13 @@ class FattureInCloudTransport(Transport):
             "date": invoice.date.isoformat(), "number": invoice.number,
             "currency": {"id": invoice.currency},
             "items_list": [
-                {"name": ln.description, "qty": float(ln.quantity),
-                 "measure": ln.unit_of_measure, "net_price": float(ln.unit_price),
-                 "vat": {"value": float(ln.vat_rate)}}
+                {"name": ln.description, "qty": ln.quantity,
+                 "measure": ln.unit_of_measure, "net_price": ln.unit_price,
+                 "vat": {"value": ln.vat_rate}}
                 for ln in invoice.lines
             ],
             "payments_list": [
-                {"amount": float(p.amount if p.amount is not None else invoice.total_payable()),
+                {"amount": D(p.amount) if p.amount is not None else invoice.total_payable(),
                  "due_date": (p.due_date or invoice.date).isoformat()}
                 for p in invoice.payments
             ],
@@ -94,19 +119,38 @@ class FattureInCloudTransport(Transport):
         invoice.validate()
         url = f"{self.base}/c/{self.config.company_id}/issued_documents"
         created = await request_json("POST", url, headers=self._headers(),
-                                     json=self._payload(invoice), timeout=self.config.timeout)
+                                     content=json_bytes(self._payload(invoice)),
+                                     timeout=self.config.timeout)
         doc = created.get("data", {})
         doc_id = str(doc.get("id")) if doc.get("id") is not None else None
-        if doc_id:
-            send = f"{self.base}/c/{self.config.company_id}/issued_documents/{doc_id}/e_invoice/send"
-            # Best-effort: the document already exists on FIC, so a failed
-            # hand-off to SdI is recoverable from their UI and must not lose it.
-            with contextlib.suppress(Exception):
-                await request_json("POST", send, headers=self._headers(), json={"data": {}},
-                                   timeout=self.config.timeout)
+        if not doc_id:
+            raise ProviderError("FattureInCloud: documento creato senza id", raw=created)
+        # The document now exists on FIC. A failed hand-off to SdI must not lose
+        # its id — retrying the whole transmit would create a second document —
+        # but it must not be reported as sent either: it used to be swallowed
+        # and the result said «inviato a SdI» for an invoice SdI never saw.
+        try:
+            await self.send_existing(doc_id)
+        except ProviderError as exc:
+            return SubmissionResult(
+                transport=self.name,
+                status=STATUS_UNKNOWN if exc.status == STATUS_UNKNOWN else STATUS_ERROR,
+                provider_id=doc_id,
+                message=f"Creato su FattureInCloud ({doc_id}) ma l'invio a SdI non è riuscito: "
+                        f"{exc}. Ritentare solo l'invio (send_existing), non transmit: "
+                        "ricreerebbe il documento.",
+                raw={"created": created, "send_error": str(exc), "retry": "send_existing"},
+            )
         return SubmissionResult(transport=self.name, status=STATUS_SUBMITTED,
                                 provider_id=doc_id, message="Creato su FattureInCloud e inviato a SdI",
                                 raw=created)
+
+    async def send_existing(self, doc_id: str) -> dict:
+        """Hand an existing FIC document to SdI (``e_invoice/send``) — the
+        second half of :meth:`transmit`, to retry on its own."""
+        send = f"{self.base}/c/{self.config.company_id}/issued_documents/{doc_id}/e_invoice/send"
+        return await request_json("POST", send, headers=self._headers(), json={"data": {}},
+                                  timeout=self.config.timeout)
 
     async def fetch_status(self, provider_id: str) -> TransportStatus:
         url = f"{self.base}/c/{self.config.company_id}/issued_documents/{provider_id}"

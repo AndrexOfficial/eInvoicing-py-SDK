@@ -5,6 +5,7 @@ onto the European code lists (UNCL) used by UBL / EN 16931.
 """
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
 
 
@@ -13,10 +14,97 @@ class TransmissionFormat(str, Enum):
     PA = "FPA12"               # FatturaPA Pubblica Amministrazione
 
 
+#: Dal 1° gennaio 2027 il DPR 633/72 è sostituito dal testo unico IVA: «Le
+#: disposizioni del presente testo unico si applicano a decorrere dal 1° gennaio
+#: 2027» (D.Lgs. 19 gennaio 2026, n. 10, allegato, art. 171; l'art. 170 abroga
+#: gli articoli del DPR dalla stessa data). Normattiva, verificato l'08/12/2026.
+TESTO_UNICO_IVA_FROM = date(2027, 1, 1)
+
+
+#: ``RegimeFiscale`` ammessi dallo schema 1.2.3 (specifiche 1.9 e 1.9.1): RF03
+#: è stato ritirato con le specifiche 1.2.2; RF20 (regime transfrontaliero di
+#: franchigia IVA, dir. UE 2020/285) è stato aggiunto dalle specifiche 1.9, in
+#: vigore dal 1° aprile 2025.
+REGIMI_FISCALI_1_2_3 = frozenset(
+    {"RF01", "RF02"}
+    | {f"RF{n:02d}" for n in range(4, 20)}
+    | {"RF20"}
+)
+
+#: Tutti i ``RegimeFiscale`` che il pacchetto conosce: quelli dello schema
+#: 1.2.4 (specifiche 1.10, utilizzabili dall'11 gennaio 2027), che aggiunge
+#: **RF21**, «Regime forfetario di cui all'art. 86 del Decreto Legislativo n.
+#: 117 del 3 luglio 2017» (il forfetario delle organizzazioni di volontariato e
+#: delle associazioni di promozione sociale). RF21 è nella lista perché è un
+#: codice vero; lo schema in cui si scrive il file decide se si può usare
+#: (:attr:`FatturaPASchema.tax_regimes`): prima dell'11/01/2027 SdI lo scarta.
+REGIMI_FISCALI = REGIMI_FISCALI_1_2_3 | {"RF21"}
+
+
+class FatturaPASchema(str, Enum):
+    """The FatturaPA schema a file is written for.
+
+    The file does not say which one: the root keeps ``versione="FPR12"`` (or
+    ``FPA12``) and the namespace is the same. What changes is what SdI accepts
+    on the day it **receives** the file — the format check is one of the
+    controls SdI runs «per ogni file correttamente ricevuto» (specifiche 1.10,
+    §1.6), at T0 — so the day that matters is the transmission, not the date of
+    the document.
+
+    * ``1.2.3`` — specifiche tecniche 1.9 (dal 1° aprile 2025) e 1.9.1 (dal 15
+      maggio 2026); fattura semplificata FSM10 1.0.2.
+    * ``1.2.4`` — specifiche tecniche 1.10, «utilizzabili dall'11 gennaio 2027»;
+      fattura semplificata FSM10 1.0.3. Against 1.2.3 it only rewrites the
+      descriptions (the references move to the testi unici) and adds the
+      regime RF21; the simplified schema also drops an unused ``Art73Type``.
+      No new error code: the list in Appendice 1 is the same 65 codes.
+
+    1.2.4 accepts every file 1.2.3 accepts, so from 11 January 2027 a file
+    written for 1.2.3 is still valid; before that day a file that uses what
+    1.2.4 adds (RF21) is discarded with ``00200``. Sources (downloaded and
+    compared on 08/12/2026): agenziaentrate.gov.it, «Specifiche tecniche
+    versione 1.10 utilizzabili dall'11 gennaio 2027»; fatturapa.gov.it,
+    «Documentazione valida dal 11 gennaio 2027» (same XSD files, byte for byte).
+    """
+
+    V1_2_3 = "1.2.3"
+    V1_2_4 = "1.2.4"
+
+    @property
+    def specifications(self) -> str:
+        """The version of the *specifiche tecniche* that publishes this schema."""
+        return {"1.2.3": "1.9.1", "1.2.4": "1.10"}[self.value]
+
+    @property
+    def simplified_version(self) -> str:
+        """The FSM10 schema published with it (fattura semplificata)."""
+        return {"1.2.3": "1.0.2", "1.2.4": "1.0.3"}[self.value]
+
+    @property
+    def usable_from(self) -> date:
+        """The first day SdI accepts files written for this schema."""
+        return {"1.2.3": date(2025, 4, 1), "1.2.4": date(2027, 1, 11)}[self.value]
+
+    @property
+    def tax_regimes(self) -> frozenset[str]:
+        """The ``RegimeFiscale`` values the schema's enumeration admits."""
+        return REGIMI_FISCALI if self is FatturaPASchema.V1_2_4 else REGIMI_FISCALI_1_2_3
+
+    @classmethod
+    def for_transmission(cls, day: date) -> FatturaPASchema:
+        """The newest schema SdI accepts on ``day``.
+
+        Before 1 April 2025 SdI was on 1.2.2, which this package does not
+        write: the answer is then 1.2.3, the oldest it knows.
+        """
+        return cls.V1_2_4 if day >= cls.V1_2_4.usable_from else cls.V1_2_3
+
+
 class DocumentType(str, Enum):
     """Italian ``TipoDocumento`` (specifiche tecniche 1.9, schema 1.2.3:
-    complete list TD01–TD09 + TD16–TD29); ``.uncl1001`` maps to the EN 16931
-    type code (UNCL 1001) used by UBL/CII.
+    complete list TD01–TD09 + TD16–TD29 — unchanged by the specifiche 1.10,
+    schema 1.2.4, which only rewrite the descriptions); ``.uncl1001`` maps to
+    the EN 16931 type code (UNCL 1001) used by UBL/CII.
 
     Mapping rationale: 380 (commercial invoice) for ordinary invoices,
     self-invoices and the TD16–TD19 "integrazioni" (which on the EU side are
@@ -37,14 +125,18 @@ class DocumentType(str, Enum):
     SELF_INVOICE = "TD16"                  # alias storico di REVERSE_CHARGE_INTERNAL
     SELF_INVOICE_FOREIGN_SERVICES = "TD17"  # integrazione/autofattura servizi dall'estero
     INTRA_EU_GOODS = "TD18"                # integrazione beni intracomunitari
-    SELF_INVOICE_ART17 = "TD19"            # integrazione/autofattura art. 17 c.2 DPR 633/72
+    #: Integrazione/autofattura art. 17 c.2 DPR 633/72; dal 2027 «art. 64, comma 2,
+    #: e art. 72, comma 5, del D.Lgs. 10/2026» (schema 1.2.4).
+    SELF_INVOICE_ART17 = "TD19"
     SELF_INVOICE_REGULARIZATION = "TD20"   # autofattura regolarizzazione (art. 6 c.8 D.lgs 471/97)
     SELF_INVOICE_PLAFOND = "TD21"          # autofattura splafonamento
     VAT_WAREHOUSE_EXTRACTION = "TD22"      # estrazione beni da deposito IVA
     VAT_WAREHOUSE_EXTRACTION_VAT = "TD23"  # estrazione beni da deposito IVA con versamento IVA
-    DEFERRED_INVOICE = "TD24"              # fattura differita art. 21 c.4 lett. a
+    #: Fattura differita art. 21 c.4 lett. a DPR 633/72; dal 2027 art. 72 c.4 lett. a
+    #: D.Lgs. 10/2026 (TD25: lett. b).
+    DEFERRED_INVOICE = "TD24"
     DEFERRED_INVOICE_TRIANGULAR = "TD25"   # fattura differita art. 21 c.4 terzo periodo lett. b
-    DEPRECIABLE_ASSETS = "TD26"            # cessione beni ammortizzabili / passaggi interni
+    DEPRECIABLE_ASSETS = "TD26"            # beni ammortizzabili / passaggi interni (dal 2027 art. 63)
     SELF_CONSUMPTION = "TD27"              # autoconsumo / cessioni gratuite senza rivalsa
     SAN_MARINO_PURCHASE = "TD28"           # acquisti da San Marino con IVA (fattura cartacea)
     #: Comunicazione per omessa o irregolare fatturazione (art. 6 c.8 D.lgs.
@@ -57,8 +149,9 @@ class DocumentType(str, Enum):
     @property
     def is_simplified(self) -> bool:
         """Whether this is a type of the *simplified* invoice (art. 21-bis DPR
-        633/72): TD07, TD08, TD09. They live on a schema of their own (FSM10),
-        identify the buyer by a tax id alone and are capped at 400 euro."""
+        633/72, from 2027 art. 73 D.Lgs. 10/2026): TD07, TD08, TD09. They live
+        on a schema of their own (FSM10), identify the buyer by a tax id alone
+        and are capped at 400 euro."""
         return self in (DocumentType.SIMPLIFIED_INVOICE,
                         DocumentType.SIMPLIFIED_CREDIT_NOTE,
                         DocumentType.SIMPLIFIED_DEBIT_NOTE)
@@ -157,7 +250,14 @@ class VatNature(str, Enum):
     @property
     def default_exemption_reason(self) -> str:
         """Short Italian legal reference, used as fallback for the UBL
-        ``TaxExemptionReason`` and the FatturaPA ``RiferimentoNormativo``."""
+        ``TaxExemptionReason`` and the FatturaPA ``RiferimentoNormativo``.
+
+        It cites the law in force up to 31 December 2026 (DPR 633/72 and the
+        decrees around it). A document dated from 1 January 2027 cites the
+        testo unico IVA instead: :meth:`exemption_reason_on` picks the text by
+        date, and the FatturaPA renderer uses it whenever the text it is given
+        is this default.
+        """
         return {
             "N1": "Esclusa ex art. 15 DPR 633/72",
             "N2.1": "Non soggetta — artt. 7–7-septies DPR 633/72",
@@ -181,6 +281,67 @@ class VatNature(str, Enum):
             "N6.9": "Inversione contabile — altri casi",
             "N7": "IVA assolta in altro Stato UE",
         }[self.value]
+
+    @property
+    def testo_unico_reason(self) -> str:
+        """The same reference for a document dated from 1 January 2027, when
+        the testo unico IVA (D.Lgs. 19 gennaio 2026, n. 10) applies.
+
+        Each article comes from the testo unico itself: every article of it
+        names, in its heading, the provision it takes over («Esclusioni dal
+        computo della base imponibile (articolo 15 decreto del Presidente della
+        Repubblica 26 ottobre 1972, n. 633 …)» is art. 29), and the letters of
+        art. 64 c.6 were read one by one against those of art. 17 c.6 DPR
+        633/72. Where the Agenzia's schema 1.2.4 cites the testo unico in the
+        description of a code (N1, N2.1, N3.3, N3.5, N6.2), the two agree.
+        Sources: Normattiva, D.Lgs. 10/2026 vigente, allegato artt. 2, 15,
+        17-20, 22, 29, 37, 39, 45, 48, 50, 64, 139, 143; Schema_VFPR12_v1.2.4.xsd
+        — both read on 08/12/2026.
+
+        The texts that cite no article before 2027 (N2.2, N3.6, N6.9, N7) stay
+        as they were: nothing to move.
+        """
+        return {
+            "N1": "Esclusa ex art. 29 D.Lgs. 10/2026",
+            "N2.1": "Non soggetta - art. 2 c.1, art. 15, artt. 17-20 e 22 D.Lgs. 10/2026",
+            "N2.2": "Non soggetta - altri casi",
+            "N3.1": "Non imponibile - esportazione art. 45 D.Lgs. 10/2026",
+            "N3.2": "Non imponibile - cessione intraunionale art. 39 D.Lgs. 10/2026",
+            "N3.3": "Non imponibile - cessione verso San Marino art. 50 D.Lgs. 10/2026",
+            "N3.4": "Non imponibile - operazione assimilata art. 48 D.Lgs. 10/2026",
+            "N3.5": "Non imponibile - dichiarazione d'intento art. 45 c.1 lett. d D.Lgs. 10/2026",
+            "N3.6": "Non imponibile - altra operazione che non concorre al plafond",
+            "N4": "Esente art. 37 D.Lgs. 10/2026",
+            "N5": "Regime del margine / IVA non esposta art. 143 D.Lgs. 10/2026",
+            "N6.1": "Inversione contabile - cessione di rottami art. 139 c.7 D.Lgs. 10/2026",
+            "N6.2": "Inversione contabile - cessione di oro e argento art. 64 c.5 D.Lgs. 10/2026",
+            "N6.3": "Inversione contabile - subappalto nel settore edile art. 64 c.6 lett. a "
+                    "D.Lgs. 10/2026",
+            "N6.4": "Inversione contabile - cessione di fabbricati art. 64 c.6 lett. b "
+                    "D.Lgs. 10/2026",
+            "N6.5": "Inversione contabile - cessione di telefoni cellulari art. 64 c.6 lett. e "
+                    "D.Lgs. 10/2026",
+            "N6.6": "Inversione contabile - cessione di prodotti elettronici art. 64 c.6 lett. f "
+                    "D.Lgs. 10/2026",
+            "N6.7": "Inversione contabile - comparto edile e settori connessi art. 64 c.6 lett. c "
+                    "D.Lgs. 10/2026",
+            "N6.8": "Inversione contabile - settore energetico art. 64 c.6 lett. g/h/i "
+                    "D.Lgs. 10/2026",
+            "N6.9": "Inversione contabile - altri casi",
+            "N7": "IVA assolta in altro Stato UE",
+        }[self.value]
+
+    def exemption_reason_on(self, day: date) -> str:
+        """The default legal reference for a document dated ``day``.
+
+        Up to 31 December 2026 the DPR 633/72 (:attr:`default_exemption_reason`),
+        from 1 January 2027 the testo unico IVA (:attr:`testo_unico_reason`):
+        the testo unico «si applica a decorrere dal 1° gennaio 2027» (art. 171),
+        and the date of the document is the one the document itself states.
+        """
+        if day >= TESTO_UNICO_IVA_FROM:
+            return self.testo_unico_reason
+        return self.default_exemption_reason
 
 
 class PaymentMeans(str, Enum):
@@ -251,16 +412,6 @@ class VatExigibility(str, Enum):
     IMMEDIATE = "I"
     DEFERRED = "D"
     SPLIT_PAYMENT = "S"
-
-
-#: ``RegimeFiscale`` ammessi (specifiche 1.2.2+): RF03 è stato ritirato;
-#: RF20 (regime transfrontaliero di franchigia IVA, dir. UE 2020/285) è stato
-#: aggiunto dalle specifiche 1.9 in vigore dal 2025.
-REGIMI_FISCALI = frozenset(
-    {"RF01", "RF02"}
-    | {f"RF{n:02d}" for n in range(4, 20)}
-    | {"RF20"}
-)
 
 
 class WithholdingType(str, Enum):

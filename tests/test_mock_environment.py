@@ -487,6 +487,8 @@ def test_a_domestic_invoice_runs_through_its_country(code, b2g):
         if code == "US":
             for party in (invoice.seller, invoice.buyer):
                 party.endpoint_id, party.endpoint_scheme = "123456789", "0060"
+        if code == "ES" and b2g:
+            _facturae_ready(invoice)
     run = _env().simulate(invoice, b2g=b2g)
     assert run.submission is not None
     assert run.submission.workflow.key == workflows_by_country()[code]["b2g" if b2g else "b2b"]
@@ -508,6 +510,8 @@ WORKFLOW_SAMPLES = {
 def test_every_scenario_of_every_workflow_runs_to_its_end(key):
     code, b2g = WORKFLOW_SAMPLES[key]
     invoice = (_pa() if b2g else _it()) if code == "IT" else _eu(code)
+    if key == "face":
+        _facturae_ready(invoice)
     runs = _env().scenarios_for(invoice, b2g=b2g)
     workflow = WORKFLOWS[key]
     assert set(runs) == set(workflow.scenarios)
@@ -617,7 +621,7 @@ def test_romania_takes_its_own_profile_between_businesses_too():
 
 
 @pytest.mark.parametrize(("code", "b2g", "workflow"), [
-    ("PL", False, "ksef"), ("ES", True, "face"), ("GR", False, "mydata"), ("HU", False, "rtir"),
+    ("GR", False, "mydata"), ("HU", False, "rtir"),
 ])
 def test_national_formats_are_accepted_with_a_warning_or_refused_when_strict(code, b2g, workflow):
     run = _env().simulate(_eu(code), b2g=b2g)
@@ -628,6 +632,42 @@ def test_national_formats_are_accepted_with_a_warning_or_refused_when_strict(cod
     strict = _env(strict_formats=True).simulate(_eu(code), b2g=b2g)
     assert strict.state is InvoiceState.REJECTED
     assert strict.findings[0].blocking
+
+
+def _facturae_ready(invoice: Invoice) -> Invoice:
+    """What Facturae asks of the generic fixture: a province in a Spanish
+    address, and the IBAN to credit for a transfer (FACe code 426)."""
+    from einvoice import BankAccount
+
+    for party in (invoice.seller, invoice.buyer):
+        party.address.province = "Madrid"
+    invoice.payments[0].account = BankAccount("ES9121000418450200051332")
+    return invoice
+
+
+def test_spain_b2g_travels_as_facturae_and_face_takes_it_without_a_warning():
+    """Da quando il pacchetto scrive Facturae la Spagna verso la PA non passa più
+    per un UBL accettato con un avviso: il documento è quello che FACe legge,
+    anche con i formati stretti."""
+    for env in (_env(), _env(strict_formats=True)):
+        run = env.simulate(_facturae_ready(_eu("ES")), b2g=True)
+        assert run.submission.workflow.key == "face"
+        assert run.rendered.standard == "facturae"
+        assert b"Facturaev3_2_2.xml" in run.rendered.content
+        assert run.findings == []
+        assert run.state in (InvoiceState.DELIVERED, InvoiceState.ACCEPTED)
+
+
+def test_poland_travels_as_fa3_and_ksef_takes_it_without_a_warning():
+    """Da quando il pacchetto scrive FA(3) la Polonia non passa più per un UBL
+    accettato «per permettere di provare il flusso»: il documento è quello che
+    KSeF vuole, anche con i formati stretti."""
+    for env in (_env(), _env(strict_formats=True)):
+        run = env.simulate(_eu("PL"))
+        assert run.submission.workflow.key == "ksef"
+        assert run.rendered.standard == "ksef" and b"crd.gov.pl/wzor/2025/06/25/13775" in run.rendered.content
+        assert run.findings == []
+        assert run.state in (InvoiceState.DELIVERED, InvoiceState.ACCEPTED)
 
 
 def test_a_clearance_network_refuses_the_second_copy_and_peppol_does_not():

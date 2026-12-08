@@ -371,6 +371,16 @@ class MockEnvironment:
     def now(self) -> datetime:
         return self.clock()
 
+    def _transmit_today(self, renderer: Any) -> None:
+        """A FatturaPA renderer writes for the schema of the day it transmits:
+        in the simulation that day is the simulated clock's, not the
+        computer's, so a run set in February 2027 writes — and checks — the
+        file SdI would receive then. A schema or a date the caller chose stays."""
+        if (getattr(renderer, "standard", None) == "fatturapa"
+                and getattr(renderer, "schema", None) is None
+                and getattr(renderer, "transmission_date", None) is None):
+            renderer.transmission_date = self.now().date()
+
     def advance(self, delta: timedelta | None = None, **kwargs: float) -> datetime:
         """Fa scorrere l'orologio simulato."""
         advance = getattr(self.clock, "advance", None)
@@ -704,6 +714,7 @@ class MockEnvironment:
             invoice.validate()
             renderer = renderer_for_country(seller_country, b2g=b2g, standard=standard,
                                             **renderer_options)
+            self._transmit_today(renderer)
             rendered = renderer.render(invoice)
         except EInvoiceError as exc:
             lifecycle.transition(InvoiceState.FAILED, str(exc))
@@ -762,8 +773,9 @@ class MockEnvironment:
         """
         from ..countries import renderer_for_country
 
-        rendered = renderer_for_country(invoice.seller.country_code,
-                                        standard=standard).render(invoice)
+        renderer = renderer_for_country(invoice.seller.country_code, standard=standard)
+        self._transmit_today(renderer)
+        rendered = renderer.render(invoice)
         files = [MockArtifact(name=rendered.filename, kind="invoice", mime=rendered.mime,
                               content=rendered.content)]
         if rendered.standard == "fatturapa":

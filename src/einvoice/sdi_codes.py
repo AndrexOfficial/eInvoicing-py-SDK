@@ -7,8 +7,10 @@ codice, a volte con la descrizione tagliata. E la descrizione ufficiale dice
 fare: chi la legge al banco di un negozio non ha le specifiche tecniche aperte.
 
 Qui sta l'elenco completo dei controlli dell'Appendice 1 delle specifiche
-tecniche 1.9 (in vigore dal 1° aprile 2025), ognuno con la sua descrizione e
-con un'indicazione operativa scritta da noi:
+tecniche 1.9.1 (in vigore dal 15 maggio 2026: aggiungono il 00327 alla 1.9),
+ognuno con la sua descrizione e con un'indicazione operativa scritta da noi.
+Le specifiche 1.10, utilizzabili dall'11 gennaio 2027, non cambiano l'elenco
+(confrontato l'8 dicembre 2026):
 
     from einvoice.sdi_codes import describe_sdi_error
 
@@ -33,7 +35,7 @@ from dataclasses import dataclass
 __all__ = ["SdiErrorInfo", "SDI_ERRORS", "SDI_ERRORS_VERIFIED_AGAINST", "describe_sdi_error"]
 
 #: La versione delle specifiche da cui l'elenco è stato ricopiato.
-SDI_ERRORS_VERIFIED_AGAINST = "Specifiche tecniche SdI 1.9, Appendice 1"
+SDI_ERRORS_VERIFIED_AGAINST = "Specifiche tecniche SdI 1.9.1, Appendice 1 (verificato il 2026-12-08)"
 
 
 @dataclass(frozen=True)
@@ -234,6 +236,10 @@ SDI_ERRORS: dict[str, SdiErrorInfo] = dict([
     _e("00326", "Codice fiscale del cessionario assente a fronte di partita IVA di gruppo",
        "Con una partita IVA di gruppo va indicato il codice fiscale del partecipante.",
        "identity"),
+    _e("00327", "Codice fiscale di gruppo IVA non riferito a un partecipante, senza partita IVA "
+                "di gruppo",
+       "Senza la partita IVA del cliente, il codice fiscale deve essere quello della società "
+       "partecipante al gruppo IVA, non quello del gruppo.", "identity"),
     _e("00330", "PEC del destinatario non ammessa",
        "L'indirizzo PEC indicato non può ricevere fatture (per esempio una casella "
        "del Sistema di Interscambio).", "identity"),

@@ -25,7 +25,7 @@ describes, because it is generated from it.
 What is *not* derived: the vendor-specific warnings (a signed contract, OAuth2,
 a qualified certificate, a national syntax this package does not emit). Those
 are declared per preset, because no amount of looking at a credentials tuple
-reveals that KSeF wants FA(2).
+reveals that FACe wants Facturae.
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ __all__ = [
     "SetupStep",
     "SETUP_FLAGS",
     "setup_steps",
+    "sandbox_steps",
     "setup_caveats",
     "credential_fields",
     "setup_guide",
@@ -64,6 +65,10 @@ _CREDENTIAL_LABELS = {
     "password": "credential.password",
     "company_id": "credential.company_id",
     "base_url": "credential.base_url",
+    "smtp_host": "credential.smtp_host",
+    "imap_host": "credential.imap_host",
+    "client_cert": "credential.client_cert",
+    "client_key": "credential.client_key",
 }
 
 #: Credential keys whose value must never be echoed back to a client.
@@ -118,6 +123,10 @@ def setup_steps(preset: ProviderPreset) -> list[SetupStep]:
                                     {"address": preset.delivery_target or ""}))
         else:
             manual.append(SetupStep("step.manual_delivery", platform))
+        if preset.sandbox_status != "unknown":
+            # «Every file you upload here is real» is worth one line even on a
+            # channel with nothing else to configure.
+            manual.extend(sandbox_steps(preset))
         return manual
 
     steps = [SetupStep("step.create_account", platform)]
@@ -141,8 +150,15 @@ def setup_steps(preset: ProviderPreset) -> list[SetupStep]:
         steps.append(SetupStep("step.copy_company_id"))
     if creds & {"username", "password"}:
         steps.append(SetupStep("step.copy_username_password"))
+    if preset.guide_steps:
+        # A channel whose way in is its own (KSeF: a token from the taxpayer
+        # application): its declared steps replace the generic opening above.
+        steps = [SetupStep(key, platform) for key in preset.guide_steps]
 
-    if preset.needs_base_url:
+    if not preset.has_host:
+        # A PEC mailbox has servers, not a base URL: its fields are its own.
+        pass
+    elif preset.needs_base_url:
         steps.append(SetupStep("step.ask_base_url", platform))
     else:
         steps.append(SetupStep("step.known_base_url", {"base_url": preset.base_url or ""}))
@@ -157,13 +173,42 @@ def setup_steps(preset: ProviderPreset) -> list[SetupStep]:
     if "receive" in preset.supports:
         steps.append(SetupStep("step.receive_inbound"))
 
+    steps.extend(sandbox_steps(preset))
+    steps.append(SetupStep("step.store_credentials"))
+    return steps
+
+
+def sandbox_steps(preset: ProviderPreset) -> list[SetupStep]:
+    """How to try this platform before going live — or why you cannot.
+
+    Driven by :attr:`~einvoice.transport.providers.ProviderPreset.sandbox_status`,
+    which is read on the vendor's own documentation. It replaced a single
+    sentence — «there is no separate sandbox host here, keep the platform's own
+    test mode on» — shown for every platform without a ``sandbox_url``: for
+    Fatture in Cloud or SdI via PEC that test mode does not exist, and the
+    sentence sent the operator looking for it while the first real invoice went
+    out. «Issue one document in sandbox» likewise only follows where there is
+    one.
+    """
+    platform = {"platform": preset.name}
+    steps: list[SetupStep] = []
     if preset.sandbox_url:
         steps.append(SetupStep("step.sandbox_url", {"sandbox_url": preset.sandbox_url}))
+    elif preset.sandbox_status == "credentials":
+        steps.append(SetupStep("step.sandbox_credentials", platform))
+    elif preset.sandbox_status == "private":
+        steps.append(SetupStep("step.sandbox_private", platform))
+    elif preset.sandbox_status == "none":
+        steps.append(SetupStep("step.sandbox_none", platform))
+        return steps
     else:
-        steps.append(SetupStep("step.sandbox_missing"))
-
+        steps.append(SetupStep("step.sandbox_unknown", platform))
+        return steps
+    if preset.sandbox_access == "signup":
+        steps.append(SetupStep("step.sandbox_signup"))
+    elif preset.sandbox_access in ("request", "accreditation", "membership"):
+        steps.append(SetupStep("step.sandbox_on_request", platform))
     steps.append(SetupStep("step.test_before_live"))
-    steps.append(SetupStep("step.store_credentials"))
     return steps
 
 
@@ -183,7 +228,14 @@ def setup_caveats(preset: ProviderPreset) -> list[SetupStep]:
         # "sent" is a state only a person can move the record into.
         caveats.append(SetupStep("step.no_status_tracking"))
         return caveats
-    if not preset.endpoints_verified:
+    if not preset.sandbox_switches_host:
+        # The products show an «ambiente di prova» switch. Where it does not
+        # move the connection anywhere, saying so is the difference between a
+        # test and a real invoice.
+        caveats.append(SetupStep("step.sandbox_switch_inert", {"platform": preset.name}))
+    if preset.transport == "pec":
+        caveats.append(SetupStep("step.smtp_may_be_blocked"))
+    if not preset.endpoints_verified and preset.has_host:
         # Only meaningful where there are endpoint paths to get wrong.
         caveats.append(SetupStep("step.confirm_paths", {"platform": preset.name}))
     return caveats
@@ -211,7 +263,7 @@ def credential_fields(preset: ProviderPreset, locale: str | None = DEFAULT_LOCAL
         # answer; a Base URL box next to "upload it yourself" is not.
         return []
     keys = list(preset.credentials)
-    if "base_url" not in keys:
+    if "base_url" not in keys and preset.has_host:
         keys.append("base_url")
 
     fields: list[dict[str, Any]] = []
@@ -259,12 +311,29 @@ def setup_guide(key: str, locale: str | None = DEFAULT_LOCALE) -> dict[str, Any]
         "needs_base_url": preset.needs_base_url,
         "base_url": preset.base_url,
         "sandbox_url": preset.sandbox_url,
+        # Everything a settings page needs next to its «ambiente di prova»
+        # switch: whether one exists, how to get in, what it does not do, and
+        # where that was read. ``switches_host`` False means the switch alone
+        # changes nothing.
+        "sandbox": {
+            "status": preset.sandbox_status,
+            "status_label": translate(f"sandbox_status.{preset.sandbox_status}", resolved),
+            "url": preset.sandbox_url,
+            "auth_url": preset.sandbox_auth_url,
+            "access": preset.sandbox_access,
+            "switches_host": preset.sandbox_switches_host,
+            "source": preset.sandbox_source or None,
+            "verified_on": preset.sandbox_verified_on,
+            "notes": preset.sandbox_notes or None,
+            "notes_language": "it" if preset.sandbox_notes else None,
+        },
         "docs_url": preset.docs_url,
         "endpoints_verified": preset.endpoints_verified,
         # A manual channel has no endpoints, so neither "verified" nor "to
         # confirm" says anything true about it. ``None`` lets a UI drop the
         # badge instead of showing a warning about paths that do not exist.
-        "verification_label": None if preset.is_manual else translate(
+        # Nor about a PEC mailbox: no HTTP paths to confirm there either.
+        "verification_label": None if (preset.is_manual or not preset.has_host) else translate(
             "label.verified_yes" if preset.endpoints_verified else "label.verified_no", resolved
         ),
         "manual_delivery": preset.manual_delivery,

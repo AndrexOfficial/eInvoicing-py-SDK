@@ -9,6 +9,7 @@ via the :class:`Signer` / :class:`ArchiveStore` protocols.
 from __future__ import annotations
 
 import os
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
@@ -29,6 +30,14 @@ STATUS_ERROR = "error"
 STATUS_UNKNOWN = "unknown"
 
 
+#: ``extra`` keys whose value is a credential (``p12``, ``client_key_password``,
+#: ``sign_credential``…): masked in ``repr``.
+_SECRET_EXTRA = re.compile(
+    r"pass(word|phrase)?|secret|token|api[_-]?key|credential|p12|pfx|private|pin\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass
 class TransportConfig:
     name: str
@@ -40,6 +49,31 @@ class TransportConfig:
     sandbox: bool = True
     timeout: float = 30.0
     extra: dict = field(default_factory=dict)
+
+    def __repr__(self) -> str:
+        """Everything but the secrets.
+
+        A configuration ends up in a log line, an exception or a debugger far
+        more often than anyone plans, and the generated ``repr`` printed the API
+        key, the mailbox password and the bytes of the PKCS#12 with its key.
+        """
+        def masked(key: object, value: object) -> object:
+            if value in (None, "", b""):
+                return value
+            if isinstance(value, bytes | bytearray):
+                return "***"
+            name = str(key)
+            # ``p12_path``, ``key_file``: where a secret is, not the secret.
+            if _SECRET_EXTRA.search(name) and not name.endswith(("_path", "_file")):
+                return "***"
+            return value
+
+        extra = {k: masked(k, v) for k, v in self.extra.items()}
+        return (f"TransportConfig(name={self.name!r}, base_url={self.base_url!r}, "
+                f"api_key={masked('api_key', self.api_key)!r}, username={self.username!r}, "
+                f"password={masked('password', self.password)!r}, "
+                f"company_id={self.company_id!r}, sandbox={self.sandbox!r}, "
+                f"timeout={self.timeout!r}, extra={extra!r})")
 
 
 # Back-compat alias.
@@ -90,6 +124,22 @@ class ArchiveStore(Protocol):
         ...
 
 
+def plain_filename(name: str) -> str:
+    """``name`` if it is a bare file name, else :class:`ValidationError`.
+
+    The transports that write to disk join it to their folder: a name with a
+    separator or ``..`` in it (a ``RenderedDocument`` built by hand, a number
+    used as a name) would write somewhere else.
+    """
+    from ..errors import ValidationError
+
+    text = str(name or "")
+    if (not text or text in (".", "..") or os.path.basename(text) != text
+            or "/" in text or "\\" in text or "\x00" in text):
+        raise ValidationError(f"nome di file non ammesso: {text!r} (solo il nome, senza cartelle)")
+    return text
+
+
 class FileArchive:
     """Minimal :class:`ArchiveStore` — writes the document to a directory.
 
@@ -102,7 +152,7 @@ class FileArchive:
 
     async def store(self, rendered, invoice, *, result=None) -> str:
         os.makedirs(self.directory, exist_ok=True)
-        path = os.path.join(self.directory, rendered.filename)
+        path = os.path.join(self.directory, plain_filename(rendered.filename))
         with open(path, "wb") as fh:
             fh.write(rendered.content)
         return path

@@ -56,6 +56,11 @@ def test_unverified_presets_require_a_base_url_or_name_one(key):
             f"{key}: a manual channel must not pretend to have an API to call"
         )
         return
+    if not preset.has_host:
+        # A PEC mailbox has an SMTP and an IMAP server, not a base URL: asking
+        # for one is the same invented question as for a manual channel.
+        assert not preset.needs_base_url and preset.base_url is None, key
+        return
     if not preset.endpoints_verified:
         assert preset.needs_base_url or preset.base_url, (
             f"{key}: unverified preset must either ask for base_url or carry a "
@@ -64,9 +69,12 @@ def test_unverified_presets_require_a_base_url_or_name_one(key):
 
 
 def test_verified_presets_are_the_ones_with_dedicated_adapters():
-    """Only the transports this package implements end-to-end may claim it."""
+    """Only the transports this package implements end-to-end may claim it.
+    VERI*FACTU: addresses from the AEAT's WSDL, message validated against its
+    schemas. FACe: no address to get wrong, the package writes and signs the
+    file (validated against the Facturae schema) and a person uploads it."""
     verified = {k for k, p in PROVIDER_PRESETS.items() if p.endpoints_verified}
-    assert verified == {"aruba", "fattureincloud"}
+    assert verified == {"aruba", "fattureincloud", "ksef", "face", "verifactu"}
 
 
 # ── Fiscozen, the one that was asked for by name ───────────────────────────
@@ -132,9 +140,10 @@ def test_explicit_base_url_beats_the_preset():
 
 def test_national_platforms_that_need_a_foreign_syntax_say_so():
     """KSeF and FACe do NOT take UBL. A preset that stayed silent about that
-    would send a valid EN 16931 document straight into a rejection."""
-    for key in ("ksef", "face"):
-        assert "NON è UBL" in preset_for(key).notes
+    would send a valid EN 16931 document straight into a rejection. FACe now
+    gets the Facturae this package writes, so the preset says it by renderer."""
+    preset = preset_for("face")
+    assert preset.renderer == "facturae" and preset.incompatible_national_format is None
 
 
 def test_chorus_pro_defaults_to_cii():

@@ -21,6 +21,16 @@ run.receipts                              # le ricevute, nella forma dello schem
 run.lifecycle.audit_trail()               # lo storico, come in produzione
 ```
 
+## Mock o ambiente di prova del fornitore?
+
+Sono due prove diverse, e servono entrambe. Il mock prova **il tuo codice**:
+regole, percorso, ricevute, senza credenziali e senza rete. L'ambiente di prova
+di un fornitore prova **il collegamento**: credenziali, indirizzi, il formato
+che quel fornitore accetta davvero. Non tutti ne hanno uno — SdI via PEC no,
+Fatture in Cloud no — e ogni preset lo dichiara con la fonte
+(`preset.sandbox_status`, vedi [SDI.md](SDI.md#ambienti-di-prova)). Dove non
+c'è, il mock è l'unica prova che non manda una fattura vera.
+
 ## Cosa fa che un trasporto «sempre consegnata» non fa
 
 **Applica le regole.** Prima di decidere cosa succede rilegge il *file* — non il

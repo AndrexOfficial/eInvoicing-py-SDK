@@ -36,12 +36,207 @@ from .errors import SigningUnavailable
 __all__ = [
     "sign_cades", "sign_filename", "P12Signer",
     "SigningCertificate", "inspect_p12",
+    "is_p7m", "extract_p7m", "unwrap_signed_file",
 ]
 
 
 def sign_filename(name: str) -> str:
     """``IT01234567890_00001.xml`` → ``IT01234567890_00001.xml.p7m``."""
     return f"{name}.p7m"
+
+
+# ── leggere un .p7m che arriva ───────────────────────────────────────────
+#
+# Le fatture ricevute da SdI arrivano spesso firmate CAdES: un file
+# ``….xml.p7m`` che è una busta PKCS#7/CMS con l'XML dentro. Per leggerle serve
+# tirarlo fuori, e per farlo non serve nessuna libreria: è una struttura ASN.1
+# con un percorso fisso (ContentInfo → SignedData → encapContentInfo →
+# eContent). Qui la si attraversa con la libreria standard, così una fattura
+# passiva si legge anche dove l'extra ``signing`` non è installato.
+#
+# **Estrarre non è verificare.** Questa funzione non controlla la firma, né il
+# certificato, né la catena: dice cosa c'è dentro la busta, non chi l'ha
+# chiusa. Verificare una firma CAdES vuole una libreria crittografica e le
+# liste di fiducia eIDAS; il pacchetto non lo fa e non finge di farlo.
+#
+# Le buste vere arrivano in BER oltre che in DER (lunghezze indefinite,
+# OCTET STRING spezzate in pezzi: le producono vari programmi di firma), a
+# volte codificate in base64, a volte firmate due volte (un .p7m dentro un
+# .p7m). Tutti e quattro i casi sono gestiti; tutto il resto è un ValueError.
+
+#: 1.2.840.113549.1.7.2 (signedData) e 1.2.840.113549.1.7.1 (data), codificati.
+_OID_SIGNED_DATA = bytes.fromhex("2a864886f70d010702")
+_OID_DATA = bytes.fromhex("2a864886f70d010701")
+#: Oltre questa profondità un file non è una busta di firma, è un attacco.
+_MAX_ASN1_DEPTH = 32
+#: Firme annidate (un .p7m firmato di nuovo) che si aprono una dentro l'altra.
+_MAX_NESTED_SIGNATURES = 4
+
+
+class _Tlv:
+    __slots__ = ("constructed", "end", "next", "start", "tag")
+
+    def __init__(self, tag: int, constructed: bool, start: int, end: int, nxt: int):
+        self.tag, self.constructed, self.start, self.end, self.next = tag, constructed, start, end, nxt
+
+
+def _tlv(buf: bytes, pos: int, limit: int, depth: int = 0) -> _Tlv:
+    """One BER element at ``pos``, without reading past ``limit``."""
+    if depth > _MAX_ASN1_DEPTH:
+        raise ValueError(".p7m: struttura ASN.1 troppo profonda")
+    if pos + 2 > limit:
+        raise ValueError(".p7m: file troncato")
+    first = buf[pos]
+    pos += 1
+    if first & 0x1F == 0x1F:  # numero di tag su più byte
+        while True:
+            if pos >= limit:
+                raise ValueError(".p7m: tag troncato")
+            more = buf[pos] & 0x80
+            pos += 1
+            if not more:
+                break
+    if pos >= limit:
+        raise ValueError(".p7m: lunghezza mancante")
+    first_len = buf[pos]
+    pos += 1
+    constructed = bool(first & 0x20)
+    if first_len == 0x80:  # lunghezza indefinita: fino ai due zeri di chiusura
+        if not constructed:
+            raise ValueError(".p7m: lunghezza indefinita su un elemento primitivo")
+        cursor = pos
+        while True:
+            if cursor + 2 > limit:
+                raise ValueError(".p7m: fine dei contenuti mancante")
+            if buf[cursor] == 0 and buf[cursor + 1] == 0:
+                return _Tlv(first, True, pos, cursor, cursor + 2)
+            cursor = _tlv(buf, cursor, limit, depth + 1).next
+    if first_len & 0x80:
+        count = first_len & 0x7F
+        if not 1 <= count <= 4 or pos + count > limit:
+            raise ValueError(".p7m: lunghezza non valida")
+        length = int.from_bytes(buf[pos:pos + count], "big")
+        pos += count
+    else:
+        length = first_len
+    end = pos + length
+    if end > limit:
+        raise ValueError(".p7m: un elemento dichiara più byte di quelli che ci sono")
+    return _Tlv(first, constructed, pos, end, end)
+
+
+def _children(buf: bytes, parent: _Tlv, depth: int) -> list[_Tlv]:
+    out: list[_Tlv] = []
+    cursor = parent.start
+    while cursor < parent.end:
+        child = _tlv(buf, cursor, parent.end, depth + 1)
+        out.append(child)
+        cursor = child.next
+    return out
+
+
+def _octets(buf: bytes, node: _Tlv, depth: int) -> bytes:
+    """Il contenuto di un OCTET STRING, anche spezzato in pezzi (BER)."""
+    if node.tag == 0x04:
+        return buf[node.start:node.end]
+    if node.tag == 0x24:
+        return b"".join(_octets(buf, c, depth + 1) for c in _children(buf, node, depth))
+    raise ValueError(".p7m: il contenuto firmato non è un OCTET STRING")
+
+
+def _as_der(data: bytes) -> bytes:
+    """I byte della busta: binari, o base64 con o senza intestazioni PEM."""
+    stripped = data.strip()
+    if stripped[:1] == b"\x30":
+        return data
+    import base64
+    import binascii
+
+    text = stripped
+    if text.startswith(b"-----BEGIN"):
+        lines = [ln for ln in text.splitlines() if ln and not ln.startswith(b"-----")]
+        text = b"".join(lines)
+    try:
+        return base64.b64decode(b"".join(text.split()), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(".p7m: né una busta binaria né base64") from exc
+
+
+def _signed_content(der: bytes) -> bytes:
+    root = _tlv(der, 0, len(der))
+    if root.tag != 0x30:
+        raise ValueError(".p7m: la radice non è una SEQUENCE")
+    parts = _children(der, root, 0)
+    if len(parts) < 2 or parts[0].tag != 0x06 or der[parts[0].start:parts[0].end] != _OID_SIGNED_DATA:
+        raise ValueError(".p7m: non è una busta PKCS#7 signedData")
+    if parts[1].tag != 0xA0:
+        raise ValueError(".p7m: manca il contenuto della busta")
+    signed_data = _children(der, parts[1], 1)
+    if not signed_data or signed_data[0].tag != 0x30:
+        raise ValueError(".p7m: SignedData non valido")
+    fields = _children(der, signed_data[0], 2)
+    encap = next((f for f in fields[2:3] if f.tag == 0x30), None)
+    if encap is None:
+        raise ValueError(".p7m: manca encapContentInfo")
+    inner = _children(der, encap, 3)
+    if not inner or inner[0].tag != 0x06:
+        raise ValueError(".p7m: encapContentInfo senza tipo")
+    explicit = next((c for c in inner[1:] if c.tag == 0xA0), None)
+    if explicit is None:
+        raise ValueError(".p7m: firma staccata, il documento non è dentro la busta")
+    payload = _children(der, explicit, 4)
+    if not payload:
+        raise ValueError(".p7m: contenuto firmato vuoto")
+    return _octets(der, payload[0], 5)
+
+
+def is_p7m(data: bytes) -> bool:
+    """Whether ``data`` is a PKCS#7 signedData envelope this module can open."""
+    try:
+        _signed_content(_as_der(data))
+    except ValueError:
+        return False
+    return True
+
+
+def extract_p7m(data: bytes) -> bytes:
+    """The document inside a CAdES ``.p7m``, **without verifying the signature**.
+
+    Accepts DER or BER, binary or base64 (with or without PEM armour), and
+    opens envelopes signed more than once until it finds something that is not
+    another envelope::
+
+        xml = extract_p7m(Path("IT01234567890_abc12.xml.p7m").read_bytes())
+        invoice = parse_invoice(xml)
+
+    Standard library only. Signature, certificate and chain are NOT checked:
+    see the comment above this function for why, and do not present the
+    result as "verified".
+
+    :raises ValueError: not a signedData envelope, a detached signature (the
+        document is not inside), or a malformed structure.
+    """
+    content = _signed_content(_as_der(data))
+    for _ in range(_MAX_NESTED_SIGNATURES):
+        try:
+            content = _signed_content(_as_der(content))
+        except ValueError:
+            return content
+    raise ValueError(".p7m: troppe firme annidate")
+
+
+def unwrap_signed_file(filename: str, data: bytes) -> tuple[str, bytes]:
+    """``("X.xml.p7m", envelope)`` → ``("X.xml", xml)``; anything else unchanged.
+
+    Decides on the content, not only on the name: a ``.p7m`` that is not an
+    envelope raises, and an ``.xml`` that is one is opened.
+    """
+    name = filename or ""
+    if name.lower().endswith(".p7m"):
+        return name[:-4], extract_p7m(data)
+    if is_p7m(data):
+        return name, extract_p7m(data)
+    return name, data
 
 
 def _load_p12(p12: bytes | str | os.PathLike, passphrase: str | bytes | None):

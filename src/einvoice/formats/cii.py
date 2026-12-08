@@ -34,9 +34,10 @@ from decimal import Decimal
 from xml.etree import ElementTree as ET
 
 from ..models import Invoice, Party, VatNature
-from ..money import D, fmt2, fmt_price, q2
+from ..money import D, fmt2, fmt_price, fmt_quantity, q2
 from ..naming import safe_filename
-from .base import InvoiceRenderer, RenderedDocument, first_reference, require_invoice
+from .base import InvoiceRenderer, RenderedDocument, first_reference, require_invoice, xml_text
+from .fatturapa import legal_reference_on
 
 RSM = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
 RAM = "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
@@ -77,9 +78,9 @@ _DATE_FORMAT = "102"
 def _e(parent: ET.Element, qname: str, text=None, **attrib) -> ET.Element:
     prefix, _, local = qname.partition(":")
     el = ET.SubElement(parent, f"{{{_NS[prefix]}}}{local}",
-                       {k: str(v) for k, v in attrib.items()})
+                       {k: xml_text(v) for k, v in attrib.items()})
     if text is not None:
-        el.text = str(text)
+        el.text = xml_text(text)
     return el
 
 
@@ -219,13 +220,21 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
         if ln.article_code:
             _e(product, "ram:SellerAssignedID", ln.article_code)
         _e(product, "ram:Name", ln.description)
+        # BG-32 item attributes (FatturaPA AltriDatiGestionali), after Name in
+        # the D16B sequence. Not in the BASIC profile, which has none.
+        if guideline != FACTURX_PROFILES["basic"]:
+            attributes = [pair for data in ln.management_data for pair in data.as_attributes()]
+            for name, value in attributes:
+                characteristic = _e(product, "ram:ApplicableProductCharacteristic")
+                _e(characteristic, "ram:Description", name)
+                _e(characteristic, "ram:Value", value)
 
         agreement = _e(item, "ram:SpecifiedLineTradeAgreement")
         _e(_e(agreement, "ram:NetPriceProductTradePrice"), "ram:ChargeAmount",
            fmt_price(ln.unit_price))
 
         delivery = _e(item, "ram:SpecifiedLineTradeDelivery")
-        _e(delivery, "ram:BilledQuantity", f"{ln.quantity:.4f}",
+        _e(delivery, "ram:BilledQuantity", fmt_quantity(ln.quantity, 4),
            unitCode=(ln.unit_of_measure or "C62"))
 
         settlement = _e(item, "ram:SpecifiedLineTradeSettlement")
@@ -306,7 +315,10 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
         category = _tax_category(vs.vat_rate, vs.nature)
         reason = None
         if category not in ("S", "Z"):
-            reason = vs.exemption_reason or (
+            # The package's default cites the law of the document's date, as
+            # in FatturaPA: from 2027 the testo unico IVA, not the repealed DPR
+            # 633/72. The caller's own text is written as it is.
+            reason = legal_reference_on(vs.exemption_reason, vs.nature, invoice.date) or (
                 "Operazione fuori campo IVA" if category == "O" else None
             )
         taxable = vs.taxable

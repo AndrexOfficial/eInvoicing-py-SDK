@@ -7,6 +7,7 @@ to a file.
 """
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -23,6 +24,25 @@ class RenderedDocument:
 
     def text(self) -> str:
         return self.content.decode("utf-8")
+
+
+#: Characters XML 1.0 cannot carry at all (§2.2): C0 controls other than tab,
+#: line feed and carriage return, lone surrogates, U+FFFE and U+FFFF.
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def xml_text(value: object) -> str:
+    """``value`` as text an XML 1.0 document can hold.
+
+    ElementTree escapes ``<`` and ``&`` but writes control characters as they
+    are, and the result is not XML: no parser reads it, no receiver accepts it.
+    They arrive without anyone typing them: Word's manual line break is U+000B,
+    and a description pasted from it made the UBL and CII files unreadable
+    (FatturaPA already went through :func:`~einvoice.formats.latin.to_latin`).
+    A vertical tab or a form feed separates words and becomes a space; the
+    others carry nothing and are dropped.
+    """
+    return _NOT_XML.sub(lambda m: " " if m.group() in "\x0b\x0c" else "", str(value))
 
 
 def require_invoice(document: object, standard: str) -> None:

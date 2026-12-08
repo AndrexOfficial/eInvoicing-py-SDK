@@ -2,7 +2,9 @@
 
 **I controlli.** :func:`check_sdi_file` rifà sul file — non sul modello — i
 controlli dell'Appendice 1 delle specifiche tecniche 1.9, con i codici e le
-tolleranze ufficiali. Sul file, perché è il file che SdI riceve: un modello
+tolleranze ufficiali (le specifiche 1.10, dall'11 gennaio 2027, hanno gli
+stessi 65 codici: cambia lo schema, che ammette il regime RF21 — il mock lo
+accetta solo nei file ricevuti da quel giorno, ``received_on``). Sul file, perché è il file che SdI riceve: un modello
 corretto reso in un XML sbagliato è una fattura scartata, e l'unico modo di
 accorgersene prima è rifare i conti sulle stringhe scritte.
 
@@ -13,7 +15,11 @@ Non tutti i controlli si possono rifare da fuori, e qui si dice quali:
   l'Agenzia possiede. Il mock verifica ciò che si può sapere dal dato — la
   cifra di controllo di una partita IVA o di un codice fiscale — e lascia a
   :class:`SdiRegistry` l'elenco degli identificativi che il chiamante vuole
-  far risultare inesistenti o non attivi;
+  far risultare inesistenti o non attivi, e i gruppi IVA con i loro
+  partecipanti (00321, 00322, 00325, 00326, 00327);
+* quello sulle **dichiarazioni d'intento invalidate** (00477) chiede
+  all'archivio delle dichiarazioni: il mock scarta i protocolli che il
+  chiamante mette in ``SdiRegistry.invalidated_intents``;
 * quelli di **unicità** (00002, 00404) hanno bisogno di memoria: la tiene il
   registro, per la durata dell'ambiente.
 
@@ -39,6 +45,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from xml.etree import ElementTree as ET
 
+from .._xml import parse_untrusted
+from ..enums import FatturaPASchema
 from ..sdi_codes import describe_sdi_error
 from ..taxid import validate_codice_fiscale, validate_tax_id_full
 from .model import Finding, MockArtifact
@@ -83,6 +91,7 @@ _SIMPLIFIED_TYPES = frozenset({"TD07", "TD08", "TD09"})
 _GENERIC_NATURES = {"ordinary": frozenset({"N2", "N3", "N6"}),
                     "simplified": frozenset({"N2", "N3"})}
 _SIMPLIFIED_LIMIT = Decimal("400")
+#: 00460 in the specifiche 1.10 still names these two only: RF21 is capped.
 _SIMPLIFIED_LIMIT_EXEMPT_REGIMES = frozenset({"RF19", "RF20"})
 _CENT = Decimal("0.01")
 #: Le caselle del Sistema di Interscambio: non possono essere il destinatario.
@@ -123,13 +132,24 @@ def _text(el: ET.Element | None, path: str) -> str | None:
     return found.text.strip() or None
 
 
+#: The widest number any FatturaPA amount type allows: 11 integer digits.
+_WIDEST = Decimal("1e12")
+
+
 def _dec(value: str | None) -> Decimal | None:
+    """The number in ``value``, or ``None`` when it is not one SdI could read.
+
+    «NaN», «Infinity» and «1e999» are valid ``Decimal`` literals: the first two
+    made every comparison raise, the third every rounding, and the simulator
+    stopped with ``InvalidOperation`` instead of answering with its code.
+    """
     if value is None:
         return None
     try:
-        return Decimal(value)
+        number = Decimal(value)
     except InvalidOperation:
         return None
+    return number if number.is_finite() and abs(number) < _WIDEST else None
 
 
 def _round2(value: Decimal) -> Decimal:
@@ -196,6 +216,12 @@ class SdiRegistry:
     #: Codici destinatario il cui canale è irraggiungibile: il file supera i
     #: controlli e la consegna fallisce (mancata consegna).
     unreachable_recipient_codes: set[str] = field(default_factory=set)
+    #: Protocolli di dichiarazioni d'intento invalidate dall'Agenzia (00477),
+    #: nella forma ``protocollo-progressivo``: «/» o «-» valgono uguale.
+    invalidated_intents: set[str] = field(default_factory=set)
+    #: Gruppi IVA: partita IVA del gruppo → codici fiscali dei partecipanti
+    #: (00321, 00322 per il cedente; 00325, 00326, 00327 per il cessionario).
+    vat_groups: dict[str, set[str]] = field(default_factory=dict)
 
     def reset(self) -> None:
         self.filenames.clear()
@@ -322,6 +348,14 @@ class _Checker:
             self.add("00301", f"«{r.seller_id}»", location="CedentePrestatore/IdFiscaleIVA")
         self.seller_regime = _text(seller_data, "RegimeFiscale") or ""
         self.seller_tax_code = _text(seller_data, "CodiceFiscale")
+        # The schema of the day the file arrives: RF21 exists from schema 1.2.4
+        # (specifiche 1.10), which SdI accepts from 11 January 2027. A file is
+        # checked on arrival, so the date that counts is `received_on`.
+        schema = FatturaPASchema.for_transmission(self.received_on)
+        if self.seller_regime not in schema.tax_regimes:
+            self.add("00200", f"RegimeFiscale «{self.seller_regime}» non ammesso dallo schema "
+                     f"{schema.value} in vigore il {self.received_on:%d/%m/%Y}",
+                     location="CedentePrestatore RegimeFiscale")
 
         # Cessionario.
         buyer = _child(header, "CessionarioCommittente")
@@ -345,6 +379,7 @@ class _Checker:
                      location="CessionarioCommittente/CodiceFiscale")
         if code == "XXXXXXX" and not (r.buyer_vat and (r.buyer_country or "IT") != "IT"):
             self.add("00313", location="1.1.4 CodiceDestinatario")
+        self._vat_groups()
         if r.seller_country and r.buyer_country and "IT" not in (r.seller_country, r.buyer_country):
             self.add("00476", f"cedente {r.seller_country}, cessionario {r.buyer_country}")
 
@@ -355,6 +390,33 @@ class _Checker:
             if other is not None and _text(other, "IdPaese") == "IT" and not _italian_id_ok(
                     _text(other, "IdCodice") or ""):
                 self.add("00303", f"«{_text(other, 'IdCodice')}»", location=path.split("/")[0])
+
+    def _vat_groups(self) -> None:
+        """I gruppi IVA (specifiche 1.9.1, 1.2.1 e 1.4.1): con la partita IVA del
+        gruppo serve il codice fiscale di un partecipante; il codice fiscale del
+        gruppo, da solo, non identifica il cessionario (00327, dal 15 maggio 2026)."""
+        r = self.result
+        groups = self.registry.vat_groups
+        if not groups:
+            return
+        if r.seller_country == "IT" and r.seller_id in groups:
+            members = groups[r.seller_id]
+            if not self.seller_tax_code:
+                self.add("00322", f"«{r.seller_id}»", location="CedentePrestatore/CodiceFiscale")
+            elif self.seller_tax_code not in members:
+                self.add("00321", f"«{self.seller_tax_code}»",
+                         location="CedentePrestatore/CodiceFiscale")
+        if r.buyer_vat and (r.buyer_country or "IT") == "IT" and r.buyer_vat in groups:
+            members = groups[r.buyer_vat]
+            if not r.buyer_tax_code:
+                self.add("00326", f"«{r.buyer_vat}»",
+                         location="CessionarioCommittente/CodiceFiscale")
+            elif r.buyer_tax_code not in members:
+                self.add("00325", f"«{r.buyer_tax_code}»",
+                         location="CessionarioCommittente/CodiceFiscale")
+        elif not r.buyer_vat and r.buyer_tax_code in groups:
+            self.add("00327", f"«{r.buyer_tax_code}»",
+                     location="CessionarioCommittente/CodiceFiscale")
 
     def _same_party(self) -> bool:
         r = self.result
@@ -463,6 +525,13 @@ class _Checker:
                 self.add("00411", location=at)
             if doc_type == "TD21" and rate == 0:
                 self.add("00474", location=at)
+            for data in _findall(line, "AltriDatiGestionali"):
+                if (_text(data, "TipoDato") or "").upper() != "INTENTO":
+                    continue
+                protocol = "".join((_text(data, "RiferimentoTesto") or "").split()).replace("/", "-")
+                invalid = {p.replace("/", "-") for p in self.registry.invalidated_intents}
+                if protocol in invalid:
+                    self.add("00477", f"dichiarazione «{protocol}»", location=at)
 
             unit = price
             for sm in _findall(line, "ScontoMaggiorazione"):
@@ -624,7 +693,7 @@ def check_sdi_file(content: bytes, *, filename: str | None = None,
 
     payload = unwrap_p7m(content) if not content.lstrip().startswith(b"<") else content
     try:
-        root = ET.fromstring(payload)
+        root = parse_untrusted(payload)
     except ET.ParseError as exc:
         checker.add("00200", f"XML non leggibile ({exc})")
         return result

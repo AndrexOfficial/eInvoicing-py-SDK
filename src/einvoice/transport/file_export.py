@@ -10,7 +10,14 @@ import os
 
 from ..formats.base import RenderedDocument
 from ..models import Invoice
-from .base import STATUS_EXPORTED, STATUS_UNKNOWN, SubmissionResult, Transport, TransportStatus
+from .base import (
+    STATUS_EXPORTED,
+    STATUS_UNKNOWN,
+    SubmissionResult,
+    Transport,
+    TransportStatus,
+    plain_filename,
+)
 
 
 class FileExportTransport(Transport):
@@ -20,7 +27,7 @@ class FileExportTransport(Transport):
         out_dir = self.config.extra.get("output_dir")
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
-            with open(os.path.join(out_dir, rendered.filename), "wb") as fh:
+            with open(os.path.join(out_dir, plain_filename(rendered.filename)), "wb") as fh:
                 fh.write(rendered.content)
         return SubmissionResult(
             transport=self.name,

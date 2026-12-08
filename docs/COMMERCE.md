@@ -11,12 +11,15 @@ avevano dimenticato. Ognuno di questi è un documento con le sue regole.
 | Si fattura il resto | `balance_invoice(preventivo, [acconti], …)` | fattura con lo storno degli acconti, `TD01` |
 | Il cliente chiede la fattura dopo lo scontrino | `invoice_from_receipt(scontrino, …)` | semplificata `TD07` se basta, ordinaria sennò |
 | La fattura diceva meno del dovuto | `debit_note_for(fattura, …)` | nota di debito, `TD05` / `TD09` |
-| Si restituiscono dei soldi | `refund(fattura \| scontrino, …)` | nota di credito, oppure documento di reso |
+| Si restituiscono dei soldi | `refund(fattura \| scontrino \| caparra, …)` | nota di credito, documento di reso o annullo, o nessuno per la caparra |
 | Torna della merce venduta al banco | `scontrino.return_document(…)` | documento commerciale di reso |
 | Uno scontrino è stato battuto per errore | `scontrino.void_document(…)` | documento commerciale di annullo |
+| Acconto e saldo al banco | `advance_receipt(…)`, `balance_receipt(…)` | documenti commerciali |
 
 Preventivi, pro forma, DDT, fattura differita e nota di credito stanno in
-[DOCUMENTS.md](DOCUMENTS.md); lo scontrino in [POS.md](POS.md).
+[DOCUMENTS.md](DOCUMENTS.md); lo scontrino in [POS.md](POS.md). Caparre, buoni
+corrispettivo, buoni pasto, mance, conto diviso, abbonamenti e i corrispettivi
+giornalieri come li trasmette il registratore stanno in [SALES.md](SALES.md).
 
 ## Acconto e saldo
 
@@ -127,7 +130,23 @@ refund(scontrino, number="0012-0006", date=oggi, void=True)
 ```
 
 Un rimborso non è un movimento di cassa: è un documento, e quale dipende da
-cosa si era emesso.
+cosa si era emesso. Dalla 0.12.0 `refund` sceglie anche per le fatture d'acconto
+(TD02) e per la caparra confirmatoria (nessun documento fiscale, solo la ricevuta
+della restituzione); i rimborsi precedenti vanno in `already_refunded`, e la
+somma non supera mai la vendita né, con `paid=`, ciò che il cliente ha versato.
+`plan_refund` dà anche il mezzo con cui i soldi tornano, che su una nota di
+credito non si scrive. Dettagli in [SALES.md](SALES.md#rimborsi).
+
+Per l'acconto incassato al banco da chi non chiede la fattura:
+
+```python
+acconto = advance_receipt(preconto, number="0001-0002", date=oggi, amount="250")
+saldo = balance_receipt(preconto, [acconto], number="0001-0050", date=evento)
+```
+
+L'acconto è ripartito sulle aliquote del conto, con una riga per aliquota il cui
+lordo è esatto; il saldo porta solo ciò che resta, così che nessuna parte sia
+tassata due volte.
 
 ## Numerazione
 
@@ -155,6 +174,14 @@ giornata.cash           # ciò che deve esserci nel cassetto
 Lo scorporo è quello di ogni scontrino, sommato: non un nuovo scorporo sul
 totale del giorno, che darebbe un'imposta diversa di qualche centesimo da
 quella stampata ai clienti.
+
+Dalla 0.12.0 le **mance** (`CommercialDocument.tips`) entrano nei pagamenti del
+loro mezzo e in `giornata.tips`, mai nel totale né nell'IVA; `giornata.register`
+riepiloga gli stessi scontrini nei campi dei corrispettivi giornalieri (non
+riscosso per beni, servizi e fatture, omaggi, beni in sospeso, sconto a pagare,
+buoni pasto), e `giornata.collected` / `giornata.uncollected` separano i soldi
+del giorno da ciò che ha chiuso il conto senza un incasso. Vedi
+[SALES.md](SALES.md#gli-incassi-di-giornata-come-li-vede-il-registratore).
 
 ## Il codice fiscale
 

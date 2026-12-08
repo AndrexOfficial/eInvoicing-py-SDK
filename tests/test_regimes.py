@@ -53,7 +53,7 @@ def test_all_promised_countries_are_profiled():
 def test_every_profile_is_internally_consistent(code):
     profile = COUNTRY_PROFILES[code]
     assert profile.code == code
-    assert profile.default_standard in ("ubl", "fatturapa")
+    assert profile.default_standard in ("ubl", "fatturapa", "ksef")
     assert profile.regime.b2g in ("mandatory", "voluntary", "none")
     assert profile.regime.b2b in ("mandatory", "phased", "voluntary", "none")
     assert profile.eu_member == (code in EU_COUNTRIES)
@@ -158,16 +158,17 @@ def test_us_still_gets_the_sales_tax_scheme():
 
 
 def test_countries_needing_a_national_syntax_are_flagged_not_hidden():
-    """Poland and Spain need a format this package does not emit. Saying so is
-    the difference between a limitation and a silent failure."""
-    for code in ("PL", "ES"):
+    """Croatia needs extensions this package does not emit (Poland and Spain
+    did, until FA(3) and Facturae arrived). Saying so is the difference
+    between a limitation and a silent failure."""
+    for code in ("HR",):
         regime = profile_for(code).regime
         assert regime.national_format is not None
         assert not regime.covered_by_this_package
 
 
 def test_countries_we_do_cover_say_so():
-    for code in ("DE", "FR", "NL", "RO", "IT", "CH", "GB"):
+    for code in ("DE", "FR", "NL", "RO", "IT", "CH", "GB", "PL", "ES"):
         assert profile_for(code).regime.covered_by_this_package, code
 
 

@@ -21,7 +21,9 @@ import sys
 from datetime import date
 from decimal import Decimal
 
-OPTIONAL = ("httpx", "cryptography")
+#: Every optional dependency of every extra: the job that runs this script has
+#: none of them, and the day one creeps into the core this is where it shows.
+OPTIONAL = ("httpx", "cryptography", "lxml", "segno", "reportlab")
 
 
 def assert_optional_deps_absent() -> None:
@@ -111,6 +113,50 @@ def main() -> int:
     # The reference data loads without any optional dependency either.
     if rate_for("IT", ProductCategory.BOOKS) != Decimal("4"):
         raise SystemExit("rate table did not load")
+
+    # The national formats of 0.12.0 are core too: FA(3) and Facturae are
+    # written and read with the standard library alone.
+    from einvoice import Address as Addr
+
+    polish = Invoice(
+        number="FV/1/2026", date=date(2026, 12, 8), currency="PLN",
+        seller=Party(name="Restauracja sp. z o.o.", vat_number="5260001246", country_code="PL",
+                     address=Addr("ul. Marszałkowska 1", "00-001", "Warszawa", country="PL")),
+        buyer=Party(name="Klient S.A.", vat_number="7680002466", country_code="PL",
+                    address=Addr("ul. Długa 5", "30-001", "Kraków", country="PL")),
+        lines=[LineItem("Obiad", 2, Decimal("45.00"), 8)])
+    spanish = Invoice(
+        number="157", date=date(2026, 11, 30),
+        seller=Party(name="Restaurante El Sol S.L.", vat_number="B12345674", country_code="ES",
+                     address=Addr("Calle Mayor 1", "28013", "Madrid", "Madrid", "ES")),
+        buyer=Party(name="Ayuntamiento de Ejemplo", vat_number="P2800000J", country_code="ES",
+                    address=Addr("Plaza Mayor 1", "28005", "Madrid", "Madrid", "ES")),
+        lines=[LineItem("Menú del día", 10, Decimal("12.50"), 10)])
+    for standard, document in (("ksef", polish), ("facturae", spanish)):
+        content = get_renderer(standard).render(document).content
+        if parse_invoice(content).total_document() != document.total_document():
+            raise SystemExit(f"{standard}: round-trip total differs")
+
+    # A received file that declares entities is refused before it is expanded.
+    from einvoice.errors import ValidationError
+
+    hostile = b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY e "x">]><r>&e;</r>'
+    try:
+        parse_invoice(hostile)
+    except ValidationError:
+        pass
+    else:
+        raise SystemExit("a document with entities was read")
+
+    # The money of the ledger and of the payment plan needs nothing either.
+    from einvoice.payments import installment_plan
+    from einvoice.vat_ledger import VatPeriod, build_ledger, settle
+
+    if settle(build_ledger(issued=[invoice]), VatPeriod.month(2026, 6)).vp4 != invoice.tax_total():
+        raise SystemExit("vat ledger: the output VAT of the month is not the invoice's")
+    plan = installment_plan(invoice, [date(2026, 7, 5), date(2026, 8, 5), date(2026, 9, 5)])
+    if sum((p.amount for p in plan), Decimal("0")) != invoice.total_document():
+        raise SystemExit("payment plan: the instalments do not add up")
 
     print(
         f"core OK on einvoice {__version__} without {' or '.join(OPTIONAL)}: "

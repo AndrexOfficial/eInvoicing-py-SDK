@@ -30,14 +30,25 @@ from .enums import (
 from .errors import ValidationError
 from .money import D, q2, q6
 from .rates import ProductCategory, rate_for
+from .variations import VariationReason
 
 __all__ = [
     "Address", "Party", "LineItem", "VatSummary", "AllowanceCharge", "Advisory",
     "WithholdingTax", "SocialSecurityFund", "DocumentReference", "Attachment",
     "BankAccount", "Payment", "Invoice", "DocumentType", "TransmissionFormat",
     "VatNature", "VatExigibility", "PaymentMeans", "WithholdingType",
-    "Carrier", "TransportDetails",
+    "Carrier", "TransportDetails", "ManagementData", "BUYER_ISSUED_TYPES",
 ]
+
+#: ``TipoDocumento`` the BUYER issues and numbers: the integrations and
+#: self-invoices of the passive cycle (TD16–TD20, TD22, TD23) and the two
+#: communications (TD28, TD29). SdI checks their uniqueness on the
+#: CessionarioCommittente, «il soggetto che può avere effettivo dominio della
+#: numerazione» (specifiche tecniche 1.9.1, Appendice 1, controllo 00404).
+#: TD21 and TD27 are not here: seller and buyer are the same taxpayer.
+BUYER_ISSUED_TYPES = frozenset({
+    "TD16", "TD17", "TD18", "TD19", "TD20", "TD22", "TD23", "TD28", "TD29",
+})
 
 #: Peppol EAS (Electronic Address Scheme) per paese, usato per derivare
 #: l'``EndpointID`` UBL dalla P.IVA quando non è impostato un endpoint
@@ -85,6 +96,10 @@ PEPPOL_EAS_BY_COUNTRY = {
     # the identifier already carries its own "CHE" prefix.
     "CH": "0183",
 }
+
+#: ``date`` under another name, for annotations inside a class that has a
+#: field called ``date``.
+_Date = date
 
 _VAT_PREFIXED_SCHEMES = frozenset(
     {"0211", "9906", "9910", "9914", "9920", "9925", "9926", "9928", "9929",
@@ -268,6 +283,58 @@ class AllowanceCharge:
 
 
 @dataclass
+class ManagementData:
+    """A typed note on a line: FatturaPA ``AltriDatiGestionali`` (2.2.1.16).
+
+    The block is how the Italian format carries what has no element of its
+    own, and the specifications name the codes that mean something to SdI and
+    to the Agenzia: ``INTENTO`` (the protocol of a dichiarazione d'intento,
+    checked by SdI with code 00477), ``N.DOC.COMM`` (the commercial document a
+    till already issued for the same sale), ``NB1``–``NB3`` (stamp duty not
+    due by a specific rule), ``TARGA``, ``INVCONT``, ``F24`` and others. Any
+    code of up to ten characters is allowed: the model does not restrict it.
+
+    ``kind`` is ``TipoDato``; the three references are optional and may all
+    be present (``INTENTO`` uses the text and the date). Through UBL and CII
+    the block becomes EN 16931 *item attributes* (BG-32), one per reference —
+    see ``docs/PARSING.md`` for what that mapping can and cannot carry back.
+    """
+
+    #: ``TipoDato``: at most 10 Basic Latin characters.
+    kind: str
+    #: ``RiferimentoTesto``: at most 60 Latin-1 characters.
+    text: str | None = None
+    #: ``RiferimentoNumero``: up to 11 integer digits and 8 decimals.
+    number: Decimal | None = None
+    #: ``RiferimentoData``.
+    date: date | None = None
+
+    def __post_init__(self) -> None:
+        if self.number is not None:
+            self.number = D(self.number)
+
+    def as_attributes(self) -> list[tuple[str, str]]:
+        """The block as EN 16931 item attributes (BG-32): ``(name, value)``.
+
+        One attribute per reference, named after ``TipoDato``: the text as it
+        is, the number with two to eight decimals, the date in ISO form — the
+        shapes the parser tells apart on the way back. A ``TipoDato`` with no
+        reference (``NB1``) repeats its name as the value: EN 16931 wants both
+        (BR-54), and the parser reads a value equal to the name as no value.
+        """
+        values: list[str] = []
+        if self.text is not None:
+            values.append(self.text)
+        if self.number is not None:
+            exact = self.number.quantize(Decimal("0.00000001")).normalize()
+            decimals = max(2, min(-int(exact.as_tuple().exponent), 8))
+            values.append(f"{exact:.{decimals}f}")
+        if self.date is not None:
+            values.append(self.date.isoformat())
+        return [(self.kind, value) for value in values] or [(self.kind, self.kind)]
+
+
+@dataclass
 class LineItem:
     description: str
     quantity: Decimal
@@ -287,6 +354,8 @@ class LineItem:
     #: kind of supply. It is not rendered into any format — no e-invoicing
     #: standard carries it — and nothing validates against it.
     category: ProductCategory | None = None
+    #: FatturaPA ``AltriDatiGestionali`` of this line (see :class:`ManagementData`).
+    management_data: list[ManagementData] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.quantity = D(self.quantity)
@@ -650,6 +719,32 @@ class Invoice(_TotalsMixin):
     #: Fattura accompagnatoria: the goods travel with this invoice instead of a
     #: DDT (FatturaPA ``DatiTrasporto``).
     transport: TransportDetails | None = None
+    #: Why a credit or debit note changes an earlier invoice (art. 26 DPR
+    #: 633/72, from 2027 art. 92 of the testo unico IVA). Optional; no format
+    #: carries it — it feeds :meth:`check` (see :mod:`einvoice.variations`).
+    variation: VariationReason | None = None
+    #: When the event behind the variation happened: for a note for unpaid
+    #: consideration, the date the buyer entered the insolvency procedure, or
+    #: the date the enforcement proved fruitless.
+    variation_event_date: _Date | None = None
+
+    # ── who issues it ─────────────────────────────────────────────────
+
+    @property
+    def issued_by_buyer(self) -> bool:
+        """Whether the BUYER issues and numbers this document (an integration
+        or self-invoice of the passive cycle: :data:`BUYER_ISSUED_TYPES`)."""
+        return self.document_type.value in BUYER_ISSUED_TYPES
+
+    def issuer(self) -> Party:
+        """The party that issues the document: the seller, or the buyer for
+        the types in :data:`BUYER_ISSUED_TYPES`.
+
+        It decides whose country's rules apply and who transmits the file. A
+        TD17 has a German seller and is still an Italian document: the
+        Italian buyer writes it, numbers it and sends it to SdI.
+        """
+        return self.buyer if self.issued_by_buyer else self.seller
 
     # ── routing / totals ──────────────────────────────────────────────
 
@@ -686,7 +781,9 @@ class Invoice(_TotalsMixin):
         """
         from .countries import profile_for
 
-        profile = profile_for(self.seller.country_code)
+        # The ISSUER's rules: for an integration (TD17 from a German supplier)
+        # that is the Italian buyer who writes and transmits it.
+        profile = profile_for(self.issuer().country_code)
         self.seller.validate(role="Cedente/Prestatore")
         self.buyer.validate(role="Cessionario/Committente",
                             require_tax_id=profile.buyer_tax_id_required,
@@ -725,14 +822,18 @@ class Invoice(_TotalsMixin):
         out: list[Advisory] = []
         seller_country = self.seller.country_code
         buyer_country = self.buyer.country_code
-        profile = profile_for(seller_country)
+        profile = profile_for(self.issuer().country_code)
 
         out.extend(Advisory("country", m) for m in profile.advisories(self))
+        out.extend(profile.coded_advisories(self))
 
         # Cross-border EU B2B: the supply is normally reverse-charged, so a
-        # domestic VAT rate on it is a common and expensive mistake.
+        # domestic VAT rate on it is a common and expensive mistake. Not on a
+        # document the BUYER issues: a TD18 from a French supplier carries the
+        # Italian VAT on purpose — adding it is the whole point of the document.
         cross_border_eu = (
-            seller_country in EU_COUNTRIES
+            not self.issued_by_buyer
+            and seller_country in EU_COUNTRIES
             and buyer_country in EU_COUNTRIES
             and seller_country != buyer_country
         )
@@ -754,7 +855,7 @@ class Invoice(_TotalsMixin):
             ))
 
         # A supply out of the EU that still carries VAT.
-        if (seller_country in EU_COUNTRIES and buyer_country
+        if (not self.issued_by_buyer and seller_country in EU_COUNTRIES and buyer_country
                 and buyer_country not in EU_COUNTRIES
                 and any(ln.vat_rate > 0 for ln in self.lines)):
             out.append(Advisory(
@@ -781,7 +882,8 @@ class Invoice(_TotalsMixin):
 
         out.extend(self._correction_advisories())
         out.extend(self._deferred_advisories())
-        out.extend(self._category_advisories(seller_country))
+        # The rate is the issuer's country's: a TD18 applies the Italian one.
+        out.extend(self._category_advisories(self.issuer().country_code))
         return out
 
     def _deferred_advisories(self) -> list[Advisory]:

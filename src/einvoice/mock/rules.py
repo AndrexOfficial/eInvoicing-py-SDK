@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from xml.etree import ElementTree as ET
 
+from .._xml import parse_untrusted
 from ..countries import (
     CIUS_RO_CUSTOMIZATION,
     NLCIUS_CUSTOMIZATION,
@@ -369,7 +370,7 @@ def _read_cii(root: ET.Element) -> EnDocument:
 def read_en16931(content: bytes) -> EnDocument | None:
     """Il documento come lo legge un validatore, o ``None`` se non è UBL né CII."""
     try:
-        root = ET.fromstring(content)
+        root = parse_untrusted(content)
     except ET.ParseError:
         return None
     name = _local(root.tag)
@@ -686,6 +687,12 @@ def check_network_rules(content: bytes, standard: str, workflow: Workflow, *,
             hint="Il pacchetto non produce questo formato: serve un intermediario "
                  "che lo generi. Il mock ha accettato il documento per permettere "
                  "di provare il flusso."))
+
+    if workflow.national_format and standard in workflow.formats:
+        # Il formato nazionale che il pacchetto scrive (KSeF FA(3)): è già
+        # stato validato dal suo renderer, e le regole EN 16931 qui sotto non
+        # lo riguardano.
+        return findings
 
     doc = read_en16931(content)
     if doc is None:

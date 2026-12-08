@@ -116,6 +116,10 @@ def test_base_url_is_required_exactly_when_the_preset_cannot_default_it(key):
     preset = PROVIDER_PRESETS[key]
     if preset.is_manual:
         return          # no form at all — see test_a_manual_channel_collects_nothing
+    if not preset.has_host:
+        # A PEC mailbox: SMTP and IMAP servers, no base URL to require or not.
+        assert "base_url" not in {f["key"] for f in credential_fields(preset, "en")}
+        return
     base_url = next(f for f in credential_fields(preset, "en") if f["key"] == "base_url")
 
     assert base_url["required"] is preset.needs_base_url
@@ -129,12 +133,17 @@ def test_secrets_are_marked_as_secrets(key):
 
 
 def test_a_channel_that_refuses_our_format_does_not_also_claim_to_want_it():
-    """KSeF takes FA(2) only. Printing "this platform expects UBL" beside
-    "this platform accepts only FA(2)" makes the guide argue with itself."""
-    guide = setup_guide("ksef", "en")
+    """A channel that takes only a syntax this package does not write: printing
+    "this platform expects UBL" beside "this platform accepts only X" makes the
+    guide argue with itself. (KSeF was the example until FA(3) was written; the
+    rule is tested on a preset built for it, so it outlives any one channel.)"""
+    import dataclasses
 
-    assert not any(s["key"] == "step.render_format" for s in guide["steps"])
-    assert any(s["key"] == "step.national_format_warning" for s in guide["caveats"])
+    preset = dataclasses.replace(PROVIDER_PRESETS["chorus_pro"],
+                                 incompatible_national_format="Formato X")
+
+    assert not any(s.key == "step.render_format" for s in setup_steps(preset))
+    assert any(s.key == "step.national_format_warning" for s in setup_caveats(preset))
 
 
 def test_a_verified_preset_carries_no_confirm_paths_caveat():
@@ -191,7 +200,9 @@ def test_another_countrys_national_format_is_not_offered():
 def test_renderer_listing_collapses_aliases():
     keys = [r["key"] for r in all_renderer_references("en")]
 
-    assert keys == ["fatturapa", "ubl", "cii"]
+    assert keys[:3] == ["fatturapa", "ubl", "cii"]
+    assert "ksef" in keys
+    assert not {"peppol", "facturx", "zugferd"} & set(keys)
 
 
 def test_unknown_renderer_raises_the_format_error():

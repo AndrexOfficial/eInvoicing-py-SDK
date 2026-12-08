@@ -152,11 +152,17 @@ credit_note_for(invoice, number="NC-3/2026", date=..., amount=Decimal("150.00"))
   Stornare tutto a un'aliquota sola è l'errore che la funzione esiste per
   evitare: su un conto di cibo al 10% e vino al 22% sposterebbe IVA da
   un'aliquota all'altra. A certe aliquote alcuni importi lordi non hanno una
-  scomposizione netto+IVA esatta al centesimo: la nota dice quello che può, e il
-  totale da conservare è `note.total_document()`, non l'importo chiesto.
+  scomposizione netto+IVA esatta al centesimo: dalla 0.12.0 il centesimo va
+  nell'arrotondamento e la nota dice l'importo chiesto.
 - Su una fattura con ritenuta o cassa lo storno parziale **per importo** è
   rifiutato: l'importo da solo non dice come ripartirle. Si indicano le righe.
 - Il bollo non si copia: era dovuto sulla fattura e la nota non lo rimborsa.
+- **Dalla 0.12.0** la nota per importo dice esattamente l'importo chiesto (il
+  centesimo va nell'arrotondamento), la nota intera copia anche l'arrotondamento
+  della fattura, il tipo predefinito è TD08 su una semplificata, e con
+  `already_credited=[note]` la somma delle note non supera mai la fattura in
+  soldi, per aliquota e per riga; `credit_balance` dice quanto resta. Vedi
+  [SALES.md](SALES.md#le-note-di-credito-non-superano-mai-la-fattura).
 - La nota cita la fattura (`DatiFattureCollegate`) e non può esserle anteriore
   (SdI scarta con **00418**). Non si storna una nota di credito: per annullarla
   si emette una nuova fattura.

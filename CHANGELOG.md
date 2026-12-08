@@ -4,6 +4,680 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] — 2026-12-08
+
+La versione più grande finora. Il pacchetto non produce più soltanto la fattura:
+segue la vendita e il rimborso (buoni, caparre, mance, buoni pasto, conto
+diviso, abbonamenti, note di credito al centesimo), tiene i conti fiscali
+(registri IVA, liquidazione, scadenzario, interessi di mora), si collega a SdI
+via PEC e SdICoop, dice quali fornitori hanno un ambiente di prova, copre
+Polonia (KSeF FA(3)) e Spagna (Facturae, VERI*FACTU) ed è pronto per le
+specifiche FatturaPA 1.10 e per i testi unici IVA e bollo del 2027. Un audit di
+sicurezza ha chiuso 23 difetti, tre gravi. Le prove passano da 4295 a 6125.
+
+Ogni sezione qui sotto ha il suo «Per chi aggiorna»; l'elenco che segue raccoglie
+solo ciò che **cambia un comportamento esistente**, in ordine di quanto è
+probabile che tocchi un prodotto.
+
+### Per chi aggiorna: le cose da controllare
+
+1. **Cliente estero senza identificativo IVA.** `validate()` lo rifiuta (SdI
+   00313): prima il pacchetto scriveva `XXXXXXX` per qualunque cliente estero e
+   SdI scartava il file. Serve un identificativo in `buyer.vat_number` (SdI non
+   lo verifica, fino a 28 caratteri). FatturaPA fra due parti entrambe estere è
+   rifiutata (00476).
+2. **Lettori più severi.** `parse_invoice` e gli altri lettori rifiutano XML con
+   dichiarazioni di entità o DTD esterne, e sollevano sempre `ValidationError`
+   (prima, su un file rotto, a volte `ValueError` o `InvalidOperation`).
+3. **Trasporti.** Un `base_url` in `http://` verso un host che non è
+   `localhost` solleva `ProviderConfigError`. `ProviderError.status` può valere
+   `unknown` (risposta persa dopo l'invio): si verifica prima di ritrasmettere,
+   non si ritenta alla cieca. Un hub costruito col nome di un preset usa l'host
+   del preset e, con `sandbox=True`, quello di prova. Aruba restituisce
+   `delivered` per «Consegnata» (era `accepted`). Il trasporto strutturato di
+   Fatture in Cloud rifiuta i documenti con sconti, bollo, ritenuta, cassa o
+   arrotondamento: per quelli c'è `fattureincloud_xml`.
+4. **Note di credito.** `credit_note_for` sceglie TD08 su una fattura
+   semplificata (prima TD04, che lì non si validava) e, con `amount=`, dichiara
+   l'importo chiesto al centesimo. Con `already_credited=` la somma delle note
+   non supera mai la fattura: i prodotti possono togliere il loro `settle_to`.
+   `refund(fattura, void=True)` solleva.
+5. **Cassa previdenziale** costruita coi valori predefiniti (aliquota 0 senza
+   natura): `validate()` la ferma (SdI 00413).
+6. **Incassi di cassa.** `PosPaymentMethod` ha otto valori nuovi;
+   `daily_takings(…).payments` comprende le mance.
+7. **Renderer per paese.** `renderer_for_country("PL")` dà FA(3) (prima UBL);
+   `renderer_for_country("ES", b2g=True)` dà Facturae.
+8. **Date normative.** Dal 1° gennaio 2027 i riferimenti normativi scritti nei
+   documenti citano i testi unici (conta la data del documento); dall'11 gennaio
+   2027 la FatturaPA esce nello schema 1.2.4 (conta la data di trasmissione:
+   chi prepara oggi e invia dopo passa `transmission_date`). Fino ad allora i
+   byte sono quelli della 0.11.1.
+9. **Byte prodotti.** Per gli stessi documenti sono identici alla 0.11.1 (400
+   documenti a caso confrontati) salvo: quantità con più di due decimali in UBL
+   e più di quattro in CII (prima troncate), testi con caratteri di controllo,
+   i casi dei punti 1 e 8.
+
+Nuovi extra facoltativi: `xades` (firma della Facturae) e `verifactu`. Il core
+resta senza dipendenze.
+
+### Fiscalità italiana dentro il documento
+
+Ciò che la normativa chiede dentro la fattura e che il pacchetto non sapeva
+scrivere, o lasciava passare fino a uno scarto. Fonti rilette l'8 dicembre 2026
+e citate nei moduli: specifiche tecniche FatturaPA 1.9.1 e 1.10, Guida alla
+compilazione v1.10, guida dell'Agenzia sul bollo (giugno 2026), testo unico IVA
+(D.Lgs. 10/2026) su Normattiva.
+
+#### Added
+
+- **`ManagementData` e `LineItem.management_data`** — gli `AltriDatiGestionali`
+  (2.2.1.16): scritti per ultimi nella riga come vuole lo schema, riletti interi
+  da FatturaPA, portati in UBL e CII come attributi EN 16931 (BG-32) e serializzati
+  nel JSON. La fattura semplificata, che non ha il blocco, li rifiuta.
+- **`einvoice.intent`** — la dichiarazione d'intento: `IntentDeclaration`,
+  `attach_intent` (TipoDato `INTENTO`, protocollo e data della ricevuta sulle
+  righe N3.5), `intent_references`, `intent_usage` (plafond usato al netto delle
+  note di credito, residuo, superamento, fatture prima della ricevuta o di un
+  altro anno). Rilievi `intent_*` in `check()`.
+- **`einvoice.stamp_duty`** — l'imposta di bollo con i criteri dell'elenco B
+  dell'Agenzia: `assess_stamp_duty` (dovuto, non dovuto, o da decidere per le
+  fatture miste e verso l'estero, col perché), `apply_stamp_duty` (con il
+  riaddebito al cliente come riga, natura scelta dal chiamante),
+  `StampDutyExemption` (NB1–NB3). Rilievi `stamp_duty_*`.
+- **`einvoice.variations`** — `VariationReason` e i campi `Invoice.variation` /
+  `variation_event_date`: il motivo dell'art. 26 (art. 92 TU IVA dal 2027) su
+  una nota di credito o di debito, con i rilievi `variation_after_one_year`,
+  `variation_before_event`, `variation_direction`, `variation_not_a_correction`.
+  Etichette dei motivi in 31 lingue.
+- **`einvoice.integrations`** — `integration_for` costruisce TD16, TD17, TD18 e
+  TD19 dalla fattura ricevuta (letta con `parse_invoice`): aliquota italiana dal
+  chiamante o dalla categoria, data secondo il tipo e il paese del cedente,
+  fattura collegata e identificativo SdI, conversione di valuta su richiesta.
+  `regularization_self_invoice` (TD20), `self_consumption_invoice` (TD27),
+  `integration_deadline`. Vedi `docs/PASSIVE_CYCLE.md`.
+- **`Invoice.issuer()`, `Invoice.issued_by_buyer`, `BUYER_ISSUED_TYPES`** — chi
+  emette il documento. Per TD16–TD20, TD22, TD23, TD28, TD29 è il cessionario:
+  `validate()` e `check()` usano il suo profilo paese, il renderer FatturaPA
+  scrive `SoggettoEmittente` = `CC`, prende lui come trasmittente predefinito e
+  dà al file il suo nome.
+- **SdI 00327** nel catalogo `sdi_codes` (specifiche 1.9.1, dal 15 maggio 2026).
+  Nel SdI simulato: **00477** (`SdiRegistry.invalidated_intents`) e i gruppi IVA
+  **00321, 00322, 00325, 00326, 00327** (`SdiRegistry.vat_groups`).
+
+#### Fixed
+
+- **File che SdI scarta e che `validate()` lasciava passare**, ora fermati con
+  il loro codice: 00313 (`XXXXXXX` per un cliente estero senza identificativo
+  IVA: il pacchetto sceglieva `XXXXXXX` per qualunque cliente estero), 00330
+  (casella di SdI come PEC del destinatario), 00413/00414/00415 (cassa
+  previdenziale: **i valori predefiniti di `SocialSecurityFund`, aliquota 0
+  senza natura, erano uno scarto**), 00420 (N6 con scissione dei pagamenti),
+  00424 (aliquota 0.22), 00473 (TD29 con cedente estero), 00476 (FatturaPA fra
+  due parti estere, nel renderer).
+- **TD17, TD18, TD19 e TD28 con cedente estero si validavano con le regole del
+  paese del fornitore**, e un TD18 da un fornitore francese prendeva il rilievo
+  «cessione intracomunitaria con IVA esposta». Ora le regole sono quelle di chi
+  emette.
+- **Il TD16 non poteva ripetere la natura N6 accanto all'aliquota**, come chiede
+  la guida e come SdI ammette solo su quel tipo (00401, 00430).
+- Una riga SC/AC con `AltriDatiGestionali` non viene più letta come sconto di
+  documento (il blocco sarebbe sparito).
+
+#### Per chi aggiorna
+
+- `validate()` rifiuta ora documenti che prima uscivano e che SdI avrebbe
+  scartato: una cassa previdenziale costruita coi valori predefiniti
+  (`SocialSecurityFund("TC22", 4, 4)`) va completata con `vat_rate` o `nature`.
+- Per i tipi emessi dal cessionario cambiano il trasmittente predefinito e il
+  nome del file (ora del cessionario), e compare `SoggettoEmittente`.
+- `check()` può dare rilievi nuovi su fatture italiane: bollo, dichiarazione
+  d'intento, note di variazione, integrazioni. Non bloccano mai.
+- Dall'11 gennaio 2027 SdI accetta le specifiche 1.10 (schema 1.2.4, regime
+  RF21): sono nel pacchetto, vedi «Specifiche 1.10 (schema 1.2.4) e testi unici
+  dal 2027» più sotto.
+
+### Registri IVA, liquidazione e scadenzario
+
+Il pacchetto produceva i documenti ma non sapeva dire quanta IVA si deve
+versare, né se una fattura è pagata. Due moduli nuovi, senza dipendenze, coi
+conti che un'attività fa coi documenti emessi e ricevuti. Fonti rilette l'8
+dicembre 2026 e citate in `docs/LEDGER.md` e `docs/PAYMENTS.md`.
+
+#### Added
+
+- **`einvoice.vat_ledger`**: i registri IVA e la liquidazione periodica.
+  `build_ledger` costruisce dalle fatture emesse (`Sale`), da quelle ricevute
+  lette con `parse_invoice` (`Purchase`, con data di ricezione e detraibilità per
+  documento o per riga) e dai corrispettivi del giorno (`takings_days`, al netto
+  di resi, annulli e scontrini poi fatturati) i tre registri e i **movimenti**
+  IVA, ognuno con la data in cui conta: esigibilità immediata, IVA per cassa
+  (all'incasso in proporzione, il resto dopo un anno), esigibilità differita,
+  scissione dei pagamenti (nel registro, mai nella liquidazione), integrazioni
+  TD16-TD19 nei due registri, detrazione nel mese dell'operazione per i documenti
+  ricevuti entro il 15 del mese dopo. `settle` e `settle_year` danno la
+  liquidazione mensile o trimestrale nei righi **VP2-VP14** della comunicazione
+  LIPE (`lipe()`), con la soglia di **100 euro** e i suoi limiti del 16 novembre
+  e del 16 dicembre, l'1% dei trimestrali, il quarto trimestre col saldo annuale,
+  i crediti riportati. `december_advance`, `historical_advance_base` e
+  `analytical_advance` per l'acconto di dicembre (88%, 100% sull'1-20 dicembre,
+  non dovuto sotto 103,29 euro). I corrispettivi si scorporano sul totale del
+  periodo come vuole l'art. 27 DPR 633/72 (`scorporo`).
+- **`einvoice.payments`**: scadenzario, incassi e interessi di mora.
+  `amount_due` (ciò che il cliente versa al fornitore: meno ritenuta e IVA in
+  scissione), `installment_plan` (rate TP01 che sommano al centesimo),
+  `due_dates`, `invoice_balance` (aperta, parziale, scaduta, pagata, pagata in
+  eccesso, stornata, con le note di credito e di debito che la rettificano),
+  `reconcile` (imputazione degli incassi con gli artt. 1193 e 1194 c.c.),
+  `late_interest` (D.Lgs. 231/2002: tasso BCE del semestre più otto punti, o
+  saggio legale; tabelle dei tassi letti in Gazzetta Ufficiale dal 2024, con la
+  fonte di ognuno) e `late_interest_note`, la nota di debito degli interessi
+  fuori campo IVA (N1, art. 15 DPR 633/72 e dal 2027 art. 29 del testo unico).
+- Etichette in 31 lingue per i registri, i righi della LIPE e lo stato di una
+  fattura, e la riga della nota degli interessi.
+
+#### Per chi aggiorna
+
+- Nessun comportamento esistente cambia: sono moduli nuovi.
+- La soglia del versamento minimo è **100 euro** dal 2024 (D.Lgs. 1/2024), non i
+  25,82 che si trovano ancora in giro.
+- Dal 1° gennaio 2027 il testo unico IVA (D.Lgs. 10/2026) sostituisce il DPR
+  633/72 e la L. 405/1990: le regole usate non cambiano, i riferimenti sì, e la
+  nota degli interessi cita l'articolo in vigore alla sua data.
+- Le tabelle dei tassi di mora finiscono al 2026: il saggio legale 2027 e il
+  tasso BCE del primo semestre 2027 vanno aggiunti quando escono in Gazzetta;
+  fino ad allora il calcolo chiede il tasso invece di indovinarlo.
+
+### Vendite e rimborsi
+
+I processi di vendita e di rimborso di un ristorante e di una palestra, con le
+fonti rilette l'8 dicembre 2026 e citate nei moduli e in `docs/SALES.md`: DPR
+633/72 (artt. 6, 6-bis, 6-ter, 6-quater, 13, 15, 26) e testo unico IVA (D.Lgs.
+10/2026, in vigore dal 1° gennaio 2027) su Normattiva; L. 197/2022 art. 1 c.58;
+Risoluzione AdE 197/E del 2007; «Tipi Dati per i Corrispettivi» 7.1,
+«Specifiche tecniche RT» 11.2, «Layout documento commerciale» 5.
+
+#### Added
+
+- **`credit_balance(fattura, note)`** → `CreditBalance` (`RateBalance`,
+  `LineBalance`): quanto resta stornabile in soldi, per aliquota (imponibile e
+  imposta) e per riga, contando note di credito e di debito. `to_dict()` per le UI.
+- **`credit_note_for(…, already_credited=[note])`**: la nuova nota non porta mai
+  la somma delle note oltre la fattura, in soldi, per aliquota o per riga; senza
+  importo né righe storna il resto. `balance_invoice(…, advance_credits=[…])`
+  deduce solo ciò che resta degli acconti rimborsati.
+- **`plan_refund`** → `Refund` (documento, ricevuta, importo, mezzo) e `refund`
+  esteso: fatture d'acconto, caparre (nessun documento fiscale), rimborsi
+  ripetuti (`already_refunded`), tetto del pagato (`paid=`), mezzo di rimborso.
+- **`advance_receipt` / `balance_receipt`**: acconto e saldo al banco, per aliquota.
+- **`einvoice.deposits`**: `Deposit`, `DepositKind` (caparra confirmatoria,
+  acconto, caparra anche acconto: nessun tipo predefinito), `collect_deposit`,
+  `deposit_payment`, `refund_deposit` (anche al doppio), `forfeit_deposit` (per
+  l'acconto trattenuto la scelta è esplicita), `deposit_lines` (ricevuta non
+  fiscale in 31 lingue).
+- **`einvoice.vouchers`**: buoni corrispettivo monouso e multiuso (`Voucher`,
+  `voucher_kind`, `sell_voucher`, `voucher_invoice`, `redeem_voucher`,
+  `voucher_balance`, `Voucher.check`) e la fattura dei buoni pasto alla società
+  emettitrice (`meal_voucher_invoice`), che cita gli scontrini.
+- **`einvoice.bills`**: `split_bill` (alla romana, per importi, per piatti anche
+  frazionari, misto), `SplitPart`, `BillShare.to_receipt`, `BillSplit.payments`,
+  `tax_drift` e `remainder_share` dichiarati.
+- **`einvoice.subscriptions`**: `DayCount`, `add_months`, `billing_period`,
+  `period_fraction`, `prorate`, `prorated_credit_note`,
+  `unused_entries_credit_note`, `change_plan`, `suspend`.
+- **Incassi al banco**: `PosPaymentMethod` distingue non riscosso servizi e
+  fatture, omaggio, sconto a pagare, buono multiuso e monouso, acconto già
+  versato (`RT_FIELD_BY_POS`, `.collected`); `ReceiptPayment` porta `count`,
+  `vat_rate`, `reference`; `CommercialDocument.tips` (mance, fuori dal totale,
+  stampate sotto i pagamenti); `daily_takings(…, meal_voucher_option=…)` con
+  `Takings.tips`, `.register` (`RegisterTotals`, `RegisterRate`: i campi dei
+  corrispettivi giornalieri), `.collected`, `.uncollected`; rilievi
+  `receipt_meal_voucher_count`, `receipt_meal_voucher_exceeds_total`,
+  `receipt_payment_rate_missing`, `receipt_tip_on_reversal`,
+  `receipt_tip_not_positive`.
+- **Serializzazione**: `voucher_to_dict` / `voucher_from_dict`,
+  `deposit_to_dict` / `deposit_from_dict`; le mance e i dettagli delle tranche
+  nello scontrino.
+- 19 chiavi nuove nel catalogo, in 31 lingue.
+
+#### Fixed
+
+- **`credit_note_for(amount=…)` non diceva l'importo chiesto**: su una fattura a
+  due aliquote uno storno su quattro usciva di un centesimo diverso, e l'ultimo
+  poteva superare il residuo. Ora il centesimo va nell'arrotondamento, come per
+  acconti e note di debito.
+- **La nota intera non copiava l'arrotondamento** della fattura: sulla fattura
+  fatta da uno scontrino restituiva un centesimo in più di quanto incassato.
+- **Le note per righe parziali potevano superare la riga** di un centesimo (3 ×
+  0,335 = 1,01 in fattura, 0,34 × 3 = 1,02 nelle note) e, sommate, stornare un
+  centesimo d'IVA mai addebitato: ora l'ultima prende esattamente ciò che resta.
+
+#### Per chi aggiorna
+
+- `credit_note_for` sceglie da sé TD08 su una fattura semplificata (prima TD04,
+  che lì non si validava); passare `document_type` resta possibile.
+- TableOS (`einvoice/documents.py`: `settle_to`, `MAX_ROUNDING_DRIFT`,
+  `_credited`) e GymOS (`subscriptions_billing/credit_notes.py`: `settle_to`,
+  `credited_total`, il «full dopo un parziale») possono passare le note emesse in
+  `already_credited` e mostrare `credit_balance(…).total` come residuo.
+- `refund(fattura, void=True)` ora solleva (una fattura non si annulla);
+  `refund(scontrino, void=True, method=…)` usa il mezzo indicato.
+- `PosPaymentMethod` ha otto valori nuovi: chi li mappa su una propria tabella
+  (selettori, report) deve aggiungerli; `pos_payment_reference()` li elenca.
+- `daily_takings(…).payments` comprende le mance, quando ci sono;
+  `Takings.to_dict()` ha le chiavi `tips`, `tips_total` e `register`.
+- Una nota **per righe** non porta più un'aliquota oltre ciò che la fattura vi
+  addebita: su una fattura con sconto di documento le righe a prezzo pieno
+  superavano l'imponibile scontato. Per lo storno totale c'è la nota intera, che
+  specchia anche lo sconto; per il parziale, l'importo.
+
+### Polonia: KSeF FA(3)
+
+La Polonia smette di essere «non coperta». Fonti del Ministero delle Finanze
+lette l'8 dicembre 2026 (schema FA(3) su crd.gov.pl, brochure e file d'esempio
+su ksef.podatki.gov.pl, OpenAPI KSeF 2.0 dei tre ambienti, guida per
+integratori CIRFMF/ksef-docs); tutto in `docs/KSEF.md`.
+
+#### Added
+
+- **`einvoice.formats.ksef`** — renderer `ksef` (`KsefRenderer`,
+  `build_ksef_xml`) per lo schema FA(3) 1-0E: fattura (`VAT`), nota di credito e
+  di debito (`KOR`, con la differenza col segno che FA(3) vuole), acconto
+  (`ZAL`, con l'ordine), semplificata (`UPR`); codici d'aliquota `P_12` ricavati
+  solo dove il modello non lascia dubbi, il resto in `KsefDetails.rate_codes`;
+  sconto di riga per unità (`P_10`, come l'esempio 4 del Ministero); IVA in
+  złoty per le fatture in valuta; `P_18A` dal flag `split_payment`. Rifiuta con
+  il motivo ciò che FA(3) non sa dire (ROZ, margine, taxi, OSS, blocchi
+  italiani). `KsefDetails` porta ciò che il modello non ha: numeri KSeF delle
+  fatture corrette, motivo e tipo della correzione, metodo di cassa,
+  autofattura, cambio, ordine dell'acconto.
+- **`einvoice.formats.ksef_read`** — `parse_ksef_xml` e `read_ksef_details`;
+  `parse_invoice` e `compare_declared_totals` riconoscono FA(3). Una nota
+  `KOR` negativa torna nota di credito positiva. Riletto e riemesso, un
+  documento torna identico byte per byte.
+- **`einvoice.transport.ksef`** — trasporto `ksef` per l'API KSeF 2.0:
+  autenticazione con token KSeF (RSA-OAEP SHA-256), sessione interattiva con
+  chiave AES-256 per sessione, invio cifrato AES-256-CBC, stato con il numero
+  KSeF, UPO; ambienti `test`, `demo`, `prod`; modo offline. Il preset `ksef`
+  lo usa ed è `endpoints_verified=True`.
+- **Codici QR**: `ksef_verification_url` (KOD I) e
+  `ksef_certificate_verification_url` (KOD II, RSASSA-PSS o ECDSA P-256);
+  `ksef_number_is_valid` controlla la somma CRC-8 del numero KSeF.
+- **Profilo PL**: `renderer_for_country("PL")` sceglie FA(3), il regime è
+  coperto, note aggiornate (date 2026, esclusioni, modi offline); rilievo
+  `pl_split_payment` sopra 15.000 PLN.
+- **Guida del preset KSeF in 31 lingue**: come generare il token
+  nell'Aplikacja Podatnika KSeF e come provare nell'ambiente TEST
+  (`ProviderPreset.guide_steps`, chiavi `step.ksef_token`,
+  `step.ksef_test_environment`, `renderer.ksef.*`).
+- `tests/schemas/ksef`: schema FA(3) e tipi importati, schema UPO v4-3 e file
+  d'esempio del Ministero, con fonte e data.
+
+#### Changed
+
+- L'ambiente di mock accetta FA(3) come formato del percorso `ksef` (non più
+  un UBL «accettato con avviso»).
+- Il preset `ksef` non dichiara più `incompatible_national_format`; la sua
+  guida non apre più con «apri un account» e «copia la chiave API».
+
+#### Per chi aggiorna
+
+- Un venditore polacco che prima riceveva UBL da `renderer_for_country("PL")`
+  ora riceve FA(3): chi mandava quell'UBL a Peppol deve chiedere
+  `standard="ubl"`.
+
+### Spagna: Facturae, FACe e VERI*FACTU
+
+La Spagna smette di essere «non coperta». Fonti lette l'8 dicembre 2026: schema
+Facturae 3.2.2 e politica di firma v3.1 (facturae.gob.es), documentazione e
+OpenAPI di FACe (CTT/PAe), BOE (Ley 25/2013, RD 238/2026, Orden HAC/1028/2026,
+RDL 43/2026, RD 1007/2023 consolidato, Ley 37/1992, RD 1619/2012), portale
+sviluppatori dell'AEAT (servizi web v1.0.3, impronta v0.1.2, QR v0.5.0,
+validazioni v1.2.2, WSDL e schemi tikeV1.0). Tutto in `docs/SPAIN.md`.
+
+#### Added
+
+- **`einvoice.formats.facturae`** — renderer `facturae` (`FacturaeRenderer`,
+  `build_facturae_xml`, `facturae_totals`) per Facturae 3.2.2, una fattura per
+  file: DIR3 per FACe (`FacturaeDetails.for_face`), rettificative con motivo,
+  metodo e periodo (`FacturaeCorrection`, importi negativi per differenze),
+  recargo de equivalencia (art. 161 LIVA), IRPF trattenuto, IVA/IPSI/IGIC,
+  esenti e non soggette con `SpecialTaxableEvent`, allegati, albaranes, periodi.
+  Rifiuta con il motivo ciò che Facturae non sa dire (bollo, cassa,
+  arrotondamento, split payment, valuta non euro) e ciò che FACe scarta
+  (bonifico senza IBAN, DIR3 incompleti, testi troppo lunghi).
+- **`einvoice.formats.facturae_read`** — `read_facturae`, `parse_facturae_xml`,
+  `parse_facturae_batch`, `compare_facturae_totals` per le versioni 3.2, 3.2.1 e
+  3.2.2; `parse_invoice`, `parse_invoices` e `compare_declared_totals`
+  riconoscono Facturae. Riletto e riemesso, un documento torna identico byte per
+  byte; le perdite sono in `docs/PARSING.md`, ognuna con la sua prova.
+- **`einvoice.xades`** — `sign_facturae` (XAdES-EPES enveloped con la politica
+  Facturae v3.1, RSA-SHA256, C14N 1.0) e `verify_xades` (riferimenti, valore di
+  firma, `SigningCertificate`, politica). Il verificatore accetta la fattura di
+  prova firmata da FACe; la firma prodotta passa gli schemi Facturae ed ETSI
+  XAdES 1.3.2 ed è stata verificata anche con `signxml`. Non valida la catena
+  di fiducia del certificato.
+- **`einvoice.verifactu`** — registri di alta e di annullamento
+  (`invoice_record`, `cancellation_record`, `record_for_invoice`), impronta
+  SHA-256 concatenata (gli esempi dell'AEAT riprodotti carattere per carattere),
+  `Chain`, messaggio `RegFactuSistemaFacturacion` validato contro gli XSD
+  ufficiali, risposta (`parse_response`, `VerifactuFault`), famiglie dei codici
+  d'errore, controllo di flusso (`FlowControl`), URL e disegno del QR (livello
+  M), `VerifactuRenderer`.
+- **`einvoice.transport.verifactu`** — trasporto `verifactu`: SOAP 1.1 su TLS
+  col certificato del PKCS#12, ambienti di prova e produzione (anche per i
+  certificati di sigillo) dal WSDL ufficiale.
+- **Preset**: `face` (Facturae firmata, consegna sul portale; trasporto
+  `file`) e il nuovo `verifactu`, con guide proprie in 31 lingue e l'ambiente di
+  prova (`step.face_*`, `step.verifactu_*`, `renderer.facturae.*`,
+  `renderer.verifactu.*`).
+- **Extra** `[xades]` (`cryptography`, `lxml`: C14N 1.0 non è nella libreria
+  standard) e `[verifactu]` (`httpx`, `cryptography`, `segno`); `segno` fra le
+  dipendenze di sviluppo.
+- `EInvoicingRegime.b2g_standard`: il renderer della PA quando è una sintassi
+  nazionale; `renderer_for_country("ES", b2g=True)` sceglie Facturae.
+- `tests/schemas/facturae` e `tests/schemas/verifactu`: schemi ufficiali,
+  fattura di prova FACe, impronte della politica, elenco dei codici d'errore
+  AEAT, con fonte e data.
+
+#### Changed
+
+- Profilo ES coperto (`national_format` vuoto), note con le date in vigore:
+  B2B dal 6/10/2027 e dal 6/10/2028, VERI*FACTU entro il 6/10/2028.
+- Il preset `face` rende `facturae` invece di `ubl`, gira sul trasporto `file`
+  e non dichiara più `incompatible_national_format`.
+- L'ambiente di mock porta Facturae sul percorso `face` (non più un UBL
+  «accettato con avviso»).
+
+#### Per chi aggiorna
+
+- `renderer_for_country("ES")` resta UBL; con `b2g=True` ora è Facturae. Chi
+  mandava a FACe un UBL deve passare a Facturae firmata.
+- Una Facturae verso FACe vuole i tre codici DIR3, l'IBAN per un bonifico e la
+  provincia negli indirizzi spagnoli: il renderer li chiede invece di produrre
+  un file che FACe scarta.
+- `uv.lock` è stato rigenerato con i nuovi extra (vedi «Sicurezza e
+  correttezza»).
+
+### Collegamento con SdI e ambienti di prova
+
+SdI senza intermediari (PEC automatica, SdICoop per i canali accreditati), un
+campo per ogni preset che dice se il fornitore ha un ambiente di prova e da
+quale fonte lo si sa, e i trasporti esistenti riletti dove la rete costa soldi.
+Fonti lette l'08/12/2026: specifiche tecniche SdI 1.8.4, istruzioni SDICoop 3.3,
+WSDL e XSD ufficiali, documentazione pubblica di ogni fornitore. Dettagli in
+`docs/SDI.md`.
+
+#### Added
+
+- **`PecTransport`** (`"pec"`, preset `sdi_pec`) — la FatturaPA a SdI dalla
+  casella PEC del cliente con `smtplib`, e le ricevute lette con `imaplib`
+  (`read_mailbox`: ricevute con i codici d'errore, fatture ricevute con il
+  `.p7m` aperto e i metadati, indirizzo assegnato da SdI, lettura in sola
+  lettura e incrementale per UID). Controlla prima di connettersi nome file
+  (§2.2) e limite di 30 MB per messaggio (§3.1.1); più file in un messaggio
+  (`send_files`). Solo TLS o STARTTLS con certificato verificato. Distingue
+  «non partito» (`error`) da «forse partito» (`unknown`) e non ritenta mai da
+  solo; un collegamento muto dice che l'hosting può bloccare la posta in uscita.
+- **`SdiCoopTransport`** (`"sdicoop"`) — client di SdIRiceviFile (MTOM, TLS
+  1.2 a mutua autenticazione, un file fino a 5 MB, errori EI01–EI04) e di
+  SdIRiceviNotifica (`send_customer_outcome`, ES00/ES01/ES02 con lo scarto
+  letto); `parse_sdicoop_request` / `sdicoop_response` / `sdicoop_fault` per
+  gli endpoint TrasmissioneFatture e RicezioneFatture che SdI chiama (risposta
+  `ER01`, `202` per le operazioni a senso unico). Provato contro i WSDL/XSD
+  ufficiali vendorizzati in `tests/schemas/sdicoop`; `endpoints_verified`
+  falso e nessun indirizzo predefinito: arrivano con l'accreditamento.
+- **Ambienti di prova nei preset**: `sandbox_status` (`public`,
+  `credentials`, `private`, `none`, `unknown`), `sandbox_auth_url`,
+  `sandbox_access`, `sandbox_source`, `sandbox_verified_on`, `sandbox_notes`,
+  le proprietà `has_sandbox`, `sandbox_switches_host`, `has_host`, e le
+  costanti `SANDBOX_STATUSES` / `SANDBOX_ACCESS`. Valorizzati dalle fonti per
+  Aruba, Fatture in Cloud, Openapi, Invoicetronic, Fattura Elettronica API,
+  Fattura24, Billit e i canali SdI; gli altri restano `unknown`, cioè «niente di
+  pubblicato», non «non c'è».
+- **Guide di configurazione**: `sandbox_steps()` e il blocco `"sandbox"` di
+  `setup_guide` (stato, indirizzo, accesso, fonte, data, note); l'avvertenza
+  `step.sandbox_switch_inert` dove l'interruttore «ambiente di prova» non sposta
+  il collegamento; i passi della PEC automatica e i campi `smtp_host` /
+  `imap_host`. 19 chiavi nuove in 31 lingue.
+- **Preset nuovi**: `sdi_pec`, `sdicoop` (con la guida all'accreditamento e i
+  campi del certificato client), `invoicetronic`, `fattura_elettronica_api`.
+- **`extract_p7m`, `is_p7m`, `unwrap_signed_file`** in `einvoice.signer` — il
+  documento dentro un `.p7m` (DER, BER con lunghezze indefinite, base64, firme
+  annidate) con la sola libreria standard. Non verifica la firma, e lo dice.
+- **`ArubaTransport.simulate_sdi_notification`** — il simulatore SdI che Aruba
+  offre solo nell'ambiente Demo.
+- **`FattureInCloudTransport.send_existing`** — ritenta solo l'invio a SdI di
+  un documento già creato.
+- Hub configurabile: `body_format` (`xml`), `status_field`, e `environment`
+  sui trasporti (`sandbox` / `production` / `unknown`).
+
+#### Fixed
+
+- **Aruba non seguiva la sua documentazione**, pur dichiarato
+  `endpoints_verified`: accesso in JSON invece di
+  `application/x-www-form-urlencoded` con `grant_type=password`; campi
+  dell'upload non documentati (`nomeFile`, `tipoFirma`) e file già firmati
+  mandati a `upload` invece di `uploadSigned`; stato chiesto a un percorso che
+  la documentazione non ha (`getInvoice?idDocument=`) invece di
+  `getByFilename?filename=`; stati letti dalle prime quattro lettere, così
+  «Non consegnata», «Recapito impossibile», «Decorrenza termini», «Presa in
+  carico» ed «Errore elaborazione» tornavano `unknown`; token mai rinnovato
+  (dura 30 minuti); la notifica di rifiuto (`RIFI`) veniva persa.
+- **Fatture in Cloud diceva «inviato a SdI» anche quando l'invio era fallito**
+  (l'errore veniva inghiottito). Ora lo stato è `error`, con l'id del documento
+  già creato e l'indicazione di ritentare solo l'invio.
+- **`openapi_it` puntava a un host che non esiste più**
+  (`ws.fatturazione.openapi.it`) e con la forma sbagliata: il contratto
+  pubblicato vuole il file XML così com'è su `sdi.openapi.it`, e dice lo stato in
+  `marking`.
+- **L'hub costruito col nome di un preset ignorava il preset**: senza un
+  `base_url` scritto a mano falliva («base_url richiesto») anche dove l'host è
+  noto, e l'interruttore `sandbox` non aveva effetto su nessun hub.
+- **Ritentativi e segreti** (`_http.request_json`): le scritture non si
+  ripetono mai, una risposta persa dopo l'invio è `status="unknown"`, i segreti
+  della richiesta sono mascherati negli errori, i reindirizzamenti non si
+  seguono; l'id nel percorso di stato dell'hub è codificato.
+- **L'hub non riconosceva gli esiti del flusso PA**: `DT`, `EC01`/`EC02`,
+  «rifiutata», `AT` tornavano `unknown` (e nessuna notifica); ora `DT` è una
+  decorrenza dei termini, `NE`/`EC01`/`EC02` un esito del committente col suo
+  verso, `AT` una mancata consegna. «accepted» resta com'era (per molti hub vuol
+  dire «preso da SdI», non «accettato dalla PA»).
+- **La guida diceva «tieni acceso il modo test della piattaforma»** per ogni
+  fornitore senza `sandbox_url`, anche dove un modo test non esiste (Fatture in
+  Cloud, SdI via PEC), e «emetti un documento in sandbox» dove la sandbox non
+  c'è. La chiave `step.sandbox_missing` è stata poi tolta dal catalogo (vedi
+  «Sicurezza e correttezza»).
+
+#### Per chi aggiorna
+
+- Aruba: `fetch_status` restituisce `delivered` per «Consegnata» (era
+  `accepted`); TableOS e GymOS mappano già entrambi su «consegnata».
+- `ProviderError.status` può valere `unknown`: non trattarlo come un fallimento
+  da ritentare, ma come «verifica prima di ritrasmettere».
+- Un preset con `sandbox_switches_host` falso va mostrato con l'avvertenza
+  accanto all'interruttore «ambiente di prova»: con quell'interruttore acceso
+  le fatture partono davvero.
+- Per la PEC automatica i prodotti devono salvare `assigned_address` e
+  `last_uid` restituiti da `read_mailbox`, e passare `smtp_host` / `imap_host`
+  in `extra` quando costruiscono il trasporto con `get_transport`.
+
+### Sicurezza e correttezza (audit dell'8 dicembre 2026)
+
+Un audit di tutto il pacchetto, codice nuovo compreso: XML ricevuto da fuori,
+segreti, rete, crittografia, prove a proprietà su documenti generati a caso, e
+confronto byte per byte con la 0.11.1. Ogni difetto ha la sua prova in
+`tests/test_security.py` o `tests/test_properties.py`, vista rossa
+reintroducendolo in una copia del repository.
+
+#### Fixed
+
+- **XML con entità**: i lettori (`parse_invoice`, `parse_invoices`,
+  `parse_sdi_receipt`, Facturae, FA(3), le chiamate SdICoop, le risposte AEAT,
+  `verify_xades`, il SdI simulato) accettavano DTD con entità interne. expat
+  ferma il «billion laughs» ma non un'entità ripetuta entro il suo fattore 100:
+  un file di 3 MB diventava 330 MB di memoria. Ora un documento che dichiara
+  entità o rimanda a una DTD esterna è rifiutato prima di essere espanso
+  (`einvoice._xml`); un `<!DOCTYPE>` vuoto si legge ancora. SdICoop cercava la
+  DTD nei byte e non la vedeva in un messaggio UTF-16.
+- **Lettori con l'errore promesso**: un `TipoDocumento` sconosciuto, una data
+  impossibile, un importo di quaranta cifre o un allegato con base64 rotto
+  uscivano come `ValueError` o `decimal.InvalidOperation` (un 500 nel backend che
+  riceve la fattura di un fornitore). Ora sempre `ValidationError`.
+  `parse_ksef_xml` sollevava `ParseError` su un XML malformato. Il SdI simulato
+  non si ferma più su «NaN» o «1e999»: risponde col suo codice.
+- **UBL scriveva la quantità con due decimali, CII con quattro**: 2,353 kg
+  diventavano 2,35 accanto a un importo di riga calcolato su 2,353, un documento
+  incoerente (EN 16931 BR-CO-10, Peppol R120) che riletto dava un altro totale.
+  Ora la quantità esce con tutti i suoi decimali (almeno due in UBL, quattro in
+  CII, come prima).
+- **Saldo impossibile su un preventivo pagato tutto in acconti**: ogni acconto
+  si ripartisce sulle aliquote per conto suo, e due acconti che coprivano tutto
+  (30% e 70%) potevano prendere un centesimo in più del preventivo a
+  un'aliquota. `balance_invoice` rifiutava allora il saldo una volta su cinque
+  con due o più aliquote. Ora la deduzione a quell'aliquota si ferma a zero e il
+  centesimo va nell'arrotondamento; uno sforamento oltre il centesimo per
+  acconto resta un errore.
+- **UBL e CII citavano il DPR 633/72 dal 2027**: il riferimento normativo di
+  default di un documento datato dal 1° gennaio 2027 è ora quello del testo
+  unico IVA, come in FatturaPA. Fino al 31 dicembre 2026 i byte non cambiano.
+- **Caratteri che XML non sa portare**: un U+000B (l'«a capo» di Word) o un
+  U+0000 in una descrizione rendevano illeggibili i file UBL, CII, Facturae e
+  FA(3). Ora tabulazione verticale e salto pagina diventano uno spazio, gli altri
+  caratteri di controllo e i surrogati isolati si tolgono (`xml_text`).
+- **Segreti nel `repr`**: `repr(TransportConfig)` stampava API key, password e i
+  byte del PKCS#12 in ogni log ed eccezione. Ora li maschera (`***`), in `extra`
+  compresi (`p12`, `client_key_password`, `sign_credential`…); i percorsi dei
+  file restano visibili.
+- **Credenziali in chiaro**: un `base_url` `http://` mandava API key e password
+  senza TLS. Ora `request_json` lo rifiuta con `ProviderConfigError`
+  (`localhost` escluso); SdICoop vuole `https://` anche per `notifica_url`. Le
+  intestazioni con un nome di credenziale proprio del fornitore
+  (`Ocp-Apim-Subscription-Key`, `X-Auth`…) sono mascherate negli errori.
+- **Chiave privata VERI*FACTU su disco**: per passarla a OpenSSL finiva per un
+  istante in un PEM in chiaro nella cartella temporanea. Ora è cifrata con una
+  password casuale usata una volta.
+- **KSeF**: una rete caduta dopo l'invio della fattura diceva `error`
+  («ritenta»); ora `unknown` («verifica prima di ritrasmettere»), come gli altri
+  trasporti.
+- **PEC**: un allegato chiamato come una ricevuta SdI contava anche se il
+  messaggio non veniva da SdI. Ora ricevute e fatture si leggono solo dai
+  messaggi di un indirizzo di `pec.fatturapa.it`; gli altri finiscono in
+  `problems`.
+- **Fatture in Cloud (API strutturata)**: importi in `float` (1234567890.12345678
+  partiva 1234567890.1234567) e sconti, bollo, ritenuta, cassa e arrotondamento
+  persi in silenzio, cioè una fattura FIC con un altro totale. Ora gli importi
+  viaggiano come numeri JSON esatti (`_http.json_bytes`) e un documento con quei
+  blocchi è rifiutato con l'indicazione di usare `fattureincloud_xml`.
+- **Scrittura su disco**: il pacchetto di conservazione accettava nomi con
+  cartelle (`../../x.xml` finiva fuori dalla cartella di chi lo estrae) e un
+  documento chiamato `manifest.json` duplicava l'indice; `FileExportTransport` e
+  `FileArchive` scrivevano dove diceva il nome del file. Ora solo nomi semplici.
+
+#### Changed
+
+- `step.sandbox_missing` è tolta dal catalogo i18n: nessuna guida la usava più e
+  il suo testo era sbagliato dove un modo test non esiste (nessun prodotto la
+  usa).
+- Dipendenze di sviluppo: `hypothesis>=6.170` per le prove a proprietà.
+  `uv.lock` rigenerato (`cryptography` 51.0.1, `segno`, `hypothesis`); `uv lock
+  --check` passa.
+- CI: un job per ciascun extra installato da solo (`[xades]`, `[verifactu]`,
+  `[providers,signing]`) che fa girare le sue prove; `scripts/smoke_core.py`
+  verifica che manchino anche `lxml`, `segno` e `reportlab` e prova FA(3),
+  Facturae, registri IVA, piano di pagamento e il rifiuto delle entità senza
+  extra.
+- RF21 e il bollo: valutato come RF19 (escluse restano solo RF05–RF11), con la
+  fonte nel modulo `stamp_duty` e una prova.
+- Documentazione: mappa dei moduli in `docs/ARCHITECTURE.md`, conteggi di preset
+  e formati nel `README.md`, regimi RF01–RF21; il NIF spagnolo resta controllato
+  solo nella forma, ed è dichiarato in `docs/SPAIN.md`.
+
+#### Per chi aggiorna
+
+- Un `base_url` `http://` verso un host che non è `localhost` ora solleva
+  `ProviderConfigError` invece di mandare le credenziali in chiaro.
+- `FattureInCloudTransport` (strutturato) rifiuta i documenti con sconti, bollo,
+  ritenuta, cassa o arrotondamento: per quelli c'è `fattureincloud_xml`, che
+  TableOS e GymOS usano già per la FatturaPA prodotta dal pacchetto.
+- `PecTransport.read_mailbox` ignora ricevute e fatture che non vengono da SdI
+  (le trova in `problems`).
+- I lettori sollevano `ValidationError` anche dove prima usciva un
+  `ValueError`: chi intercettava `ValueError` attorno a `parse_invoice` deve
+  intercettare `ValidationError` (che i prodotti già gestiscono).
+- I byte prodotti dalla 0.11.1 per gli stessi documenti non cambiano (400
+  documenti a caso confrontati con la 0.11.1, UBL, CII, Factur-X, JSON e
+  scontrini identici) salvo: FatturaPA fra due parti estere, ora rifiutata
+  (00476, già sopra); quantità con più di due decimali in UBL e più di quattro
+  in CII; testi con caratteri di controllo; riferimento normativo di default in
+  UBL e CII sui documenti dal 2027.
+
+### Specifiche 1.10 (schema 1.2.4) e testi unici dal 2027
+
+Due cambi a dieci giorni di distanza, con due date diverse: dal **1° gennaio
+2027** il DPR 633/72 è sostituito dal testo unico IVA (D.Lgs. 10/2026) e il DPR
+642/72 dal testo unico D.Lgs. 123/2025, e conta la data del **documento**;
+dall'**11 gennaio 2027** SdI accetta le specifiche 1.10, schema 1.2.4, e conta
+la data di **trasmissione**, perché SdI controlla il formato quando riceve il
+file. Fonti scaricate e lette l'8 dicembre 2026: pagina e allegati delle
+specifiche 1.10 (agenziaentrate.gov.it; gli XSD sono identici a quelli di
+fatturapa.gov.it), Normattiva per i due testi unici e per l'art. 86 del Codice del
+Terzo settore. Dettagli e tabella in `docs/FATTURAPA.md`.
+
+#### Added
+- `FatturaPASchema` (`"1.2.3"`, `"1.2.4"`) con `for_transmission(data)`,
+  `usable_from`, `tax_regimes`, `specifications`, `simplified_version`, e
+  `fatturapa_schema_for(data=None)`. `build_fattura_xml`,
+  `build_simplified_fattura_xml` e `FatturaPARenderer` accettano `schema=` e
+  `transmission_date=`: senza, lo schema è quello che SdI accetta il giorno in
+  cui il file viene prodotto.
+- Regime **RF21** (forfetario di ODV e APS, art. 86 D.Lgs. 117/2017) in
+  `REGIMI_FISCALI`; `REGIMI_FISCALI_1_2_3` è l'elenco dello schema precedente.
+  Il renderer lo rifiuta in un file per lo schema 1.2.3 (SdI lo scarterebbe con
+  00200) dicendo da quando si può usare; il tetto di 400 euro della semplificata
+  vale anche per RF21 (il 00460 delle 1.10 esonera ancora solo RF19 e RF20).
+- `VatNature.testo_unico_reason` ed `exemption_reason_on(data)`, e
+  `TESTO_UNICO_IVA_FROM`: il riferimento normativo di default segue la data del
+  documento. Ogni articolo viene dall'intestazione dell'articolo del testo unico
+  che dichiara la norma ripresa; dove lo schema 1.2.4 cita il testo unico, gli
+  articoli coincidono.
+- Rilievo `legal_reference_repealed` in `check()`: un `exemption_reason` scritto
+  dal chiamante che cita il DPR 633/72 o 642/72 su un documento dal 2027 (mai
+  bloccante).
+- Schemi ufficiali `Schema_VFPR12_v1.2.4.xsd` e `Schema_VFSM10_v1.0.3.xsd` in
+  `tests/schemas/fatturapa`, accanto ai precedenti; `tests/test_fatturapa_spec110.py`
+  valida la stessa matrice (ogni tipo documento, ogni natura con il testo di
+  ciascuna data, ogni regime, le fatture più ricche, le semplificate) contro
+  entrambe le versioni, e legge regimi, nature e tipi dagli XSD invece di
+  ricopiarli.
+
+#### Changed
+- Il `RiferimentoNormativo` di default di un documento datato dal 1° gennaio
+  2027 cita il testo unico IVA («Esente art. 37 D.Lgs. 10/2026» invece di
+  «Esente art. 10 DPR 633/72»), anche quando il testo di default arriva copiato
+  sulla riga (nota di credito per importo, fattura di saldo). I testi scritti dal
+  chiamante restano com'erano.
+- Il mock: `check_sdi_file` scarta con 00200 un `RegimeFiscale` che lo schema del
+  giorno di ricezione non ha; `MockEnvironment.simulate` e `inbound` scrivono il
+  file per il giorno dell'orologio simulato.
+
+#### Fixed
+- Il parser FatturaPA non rileggeva il `RiferimentoNormativo` dei riepiloghi:
+  riemettere una fattura ricevuta sostituiva il testo del fornitore («Esente art.
+  10 n. 18») con quello di default. Ora torna sulla prima riga del suo
+  (aliquota, natura); il testo di default della data del documento resta
+  implicito.
+
+#### Per chi aggiorna
+- Nessun cambio di firma: i parametri nuovi sono facoltativi, e fino al 10
+  gennaio 2027 i file sono identici a quelli della 0.11.1 salvo il riferimento
+  normativo dei documenti datati dal 2027.
+- Un prodotto che offre la scelta del regime fiscale può mostrare RF21: il file
+  passa solo se trasmesso dall'11 gennaio 2027. Chi prepara un file prima e lo
+  invia dopo passa `transmission_date`.
+- Chi ha salvato testi di esenzione propri che citano il DPR 633/72 li vedrà
+  segnalati da `check()` sui documenti del 2027.
+
 ## [0.11.1] — 2026-12-04
 
 ### Fixed

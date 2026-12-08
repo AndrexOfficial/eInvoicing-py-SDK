@@ -52,6 +52,7 @@ from .models import (
     DocumentReference,
     Invoice,
     LineItem,
+    ManagementData,
     Party,
     Payment,
     SocialSecurityFund,
@@ -61,6 +62,7 @@ from .models import (
 from .pos import PosPaymentMethod, ReceiptReference
 from .rates import ProductCategory
 from .receipt import CommercialDocument, ReceiptKind, ReceiptPayment
+from .variations import VariationReason
 
 __all__ = [
     "invoice_to_dict", "invoice_from_dict", "invoice_to_json", "invoice_from_json",
@@ -182,7 +184,20 @@ def _line(data: dict, index: int) -> LineItem:
     line.period_end = _opt_date(data.get("period_end"), f"{context}.period_end")
     line.exemption_reason = data.get("exemption_reason")
     line.category = _enum(ProductCategory, data.get("category"), f"{context}.category")
+    line.management_data = [_management_data(d, f"{context}.management_data[{i}]")
+                            for i, d in enumerate(data.get("management_data", []))]
     return line
+
+
+def _management_data(data: Any, context: str) -> ManagementData:
+    if not isinstance(data, dict):
+        raise ValidationError(f"{context}: atteso un oggetto")
+    return ManagementData(
+        kind=str(_require(data, "kind", context)),
+        text=data.get("text"),
+        number=_opt_dec(data.get("number"), f"{context}.number"),
+        date=_opt_date(data.get("date"), f"{context}.date"),
+    )
 
 
 def _payment(data: dict, index: int) -> Payment:
@@ -336,6 +351,8 @@ def invoice_from_dict(data: dict) -> Invoice:
         rounding=_opt_dec(data.get("rounding"), "rounding"),
         payment_terms_note=data.get("payment_terms_note"),
         transport=_transport(data.get("transport")),
+        variation=_enum(VariationReason, data.get("variation"), "variation"),
+        variation_event_date=_opt_date(data.get("variation_event_date"), "variation_event_date"),
     )
     return invoice
 
@@ -398,6 +415,11 @@ def _line_to_dict(line: LineItem) -> dict:
         "period_end": line.period_end.isoformat() if line.period_end else None,
         "exemption_reason": line.exemption_reason,
         "category": line.category.value if line.category else None,
+        "management_data": [
+            _prune({"kind": d.kind, "text": d.text, "number": _money(d.number),
+                    "date": d.date.isoformat() if d.date else None})
+            for d in line.management_data
+        ],
     })
 
 
@@ -500,6 +522,9 @@ def invoice_to_dict(invoice: Invoice) -> dict:
         "rounding": _money(invoice.rounding),
         "payment_terms_note": invoice.payment_terms_note,
         "transport": _transport_to_dict(invoice.transport),
+        "variation": invoice.variation.value if invoice.variation else None,
+        "variation_event_date": (invoice.variation_event_date.isoformat()
+                                 if invoice.variation_event_date else None),
     })
 
 
@@ -659,6 +684,25 @@ def document_from_json(raw: str | bytes) -> Document:
 # ── il documento commerciale ───────────────────────────────────────────────
 
 
+def _tranche_to_dict(payment: ReceiptPayment) -> dict:
+    return _prune({"method": payment.method.value, "amount": _money(payment.amount),
+                   "count": payment.count, "vat_rate": _money(payment.vat_rate),
+                   "reference": payment.reference})
+
+
+def _tranche(data: Any, context: str) -> ReceiptPayment:
+    if not isinstance(data, dict):
+        raise ValidationError(f"{context}: atteso un oggetto")
+    count = data.get("count")
+    return ReceiptPayment(
+        _enum(PosPaymentMethod, _require(data, "method", context), "method"),
+        _dec(_require(data, "amount", context), "amount"),
+        count=int(count) if count not in (None, "") else None,
+        vat_rate=_opt_dec(data.get("vat_rate"), f"{context}.vat_rate"),
+        reference=data.get("reference"),
+    )
+
+
 def receipt_to_dict(receipt: CommercialDocument) -> dict:
     """Uno scontrino — di vendita, di reso o di annullo — come dizionario JSON.
 
@@ -672,8 +716,8 @@ def receipt_to_dict(receipt: CommercialDocument) -> dict:
         "number": receipt.number,
         "date": receipt.date.isoformat(),
         "lines": [_line_to_dict(line) for line in receipt.lines],
-        "payments": [{"method": p.method.value, "amount": _money(p.amount)}
-                     for p in receipt.payments],
+        "payments": [_tranche_to_dict(p) for p in receipt.payments],
+        "tips": [_tranche_to_dict(t) for t in receipt.tips],
         "merchant": receipt.merchant or None,
         "merchant_details": list(receipt.merchant_details) or None,
         "rt_serial": receipt.rt_serial,
@@ -705,11 +749,8 @@ def receipt_from_dict(data: dict) -> CommercialDocument:
         number=str(_require(data, "number", "scontrino")),
         date=_date(_require(data, "date", "scontrino"), "date"),
         lines=[_line(line, index) for index, line in enumerate(data.get("lines") or [])],
-        payments=[
-            ReceiptPayment(_enum(PosPaymentMethod, _require(p, "method", "pagamento"), "method"),
-                           _dec(_require(p, "amount", "pagamento"), "amount"))
-            for p in data.get("payments") or []
-        ],
+        payments=[_tranche(p, "pagamento") for p in data.get("payments") or []],
+        tips=[_tranche(t, "mancia") for t in data.get("tips") or []],
         merchant=data.get("merchant") or "",
         merchant_details=list(data.get("merchant_details") or []),
         rt_serial=data.get("rt_serial"),
@@ -727,3 +768,143 @@ def receipt_from_dict(data: dict) -> CommercialDocument:
         ) if reference is not None else None,
         customer_tax_id=data.get("customer_tax_id"),
     )
+
+
+# ── buoni corrispettivo e caparre (0.12.0) ─────────────────────────────────
+#
+# Ciò che un prodotto tiene in archivio oltre ai documenti: il buono venduto
+# (per riscattarlo mesi dopo), la caparra incassata, la sua restituzione o
+# trattenuta. Stesse regole di sopra: importi come stringhe, date ISO, enum
+# come codice, niente chiavi vuote.
+
+
+def voucher_to_dict(voucher: Any) -> dict:
+    """Un :class:`~einvoice.vouchers.Voucher` come dizionario JSON."""
+    return _prune({
+        "code": voucher.code, "kind": voucher.kind.value,
+        "face_value": _money(voucher.face_value), "issued_on": voucher.issued_on.isoformat(),
+        "expires_on": voucher.expires_on.isoformat() if voucher.expires_on else None,
+        "vat_rate": _money(voucher.vat_rate),
+        "nature": voucher.nature.value if voucher.nature else None,
+        "description": voucher.description, "price": _money(voucher.price),
+        "currency": voucher.currency,
+    })
+
+
+def voucher_from_dict(data: dict) -> Any:
+    """L'inverso di :func:`voucher_to_dict`."""
+    from .vouchers import Voucher, VoucherKind
+
+    if not isinstance(data, dict):
+        raise ValidationError("buono: atteso un oggetto")
+    return Voucher(
+        code=str(_require(data, "code", "buono")),
+        kind=_enum(VoucherKind, _require(data, "kind", "buono"), "kind"),
+        face_value=_dec(_require(data, "face_value", "buono"), "face_value"),
+        issued_on=_date(_require(data, "issued_on", "buono"), "issued_on"),
+        expires_on=_opt_date(data.get("expires_on"), "expires_on"),
+        vat_rate=_opt_dec(data.get("vat_rate"), "vat_rate"),
+        nature=_enum(VatNature, data.get("nature"), "nature"),
+        description=data.get("description"), price=_opt_dec(data.get("price"), "price"),
+        currency=data.get("currency") or "EUR",
+    )
+
+
+def deposit_to_dict(record: Any) -> dict:
+    """Una caparra o un acconto, la sua restituzione o la sua trattenuta.
+
+    Il campo ``record`` dice quale: ``deposit``, ``refund``, ``forfeit``. Il
+    documento fiscale di una trattenuta (la nota di credito o il reso
+    dell'acconto) viaggia dentro, con la sua forma.
+    """
+    from .deposits import Deposit, DepositForfeit, DepositRefund
+
+    if isinstance(record, Deposit):
+        return _prune({
+            "record": "deposit", "number": record.number, "date": record.date.isoformat(),
+            "amount": _money(record.amount), "kind": record.kind.value,
+            "method": record.method.value if record.method else None, "payer": record.payer,
+            "refers_to": record.refers_to, "description": record.description,
+            "currency": record.currency, "merchant": record.merchant or None,
+            "merchant_details": list(record.merchant_details) or None,
+            "country": record.country, "locale": record.locale,
+        })
+    if isinstance(record, DepositRefund):
+        return _prune({
+            "record": "refund", "number": record.number, "date": record.date.isoformat(),
+            "deposit_number": record.deposit_number,
+            "deposit_date": record.deposit_date.isoformat(),
+            "returned": _money(record.returned), "damages": _money(record.damages),
+            "method": record.method.value if record.method else None, "reason": record.reason,
+            "currency": record.currency,
+        })
+    if isinstance(record, DepositForfeit):
+        document = record.document
+        return _prune({
+            "record": "forfeit", "number": record.number, "date": record.date.isoformat(),
+            "deposit_number": record.deposit_number,
+            "deposit_date": record.deposit_date.isoformat(),
+            "amount": _money(record.amount), "kind": record.kind.value,
+            "out_of_scope": record.out_of_scope, "reason": record.reason,
+            "currency": record.currency,
+            "document": (document_to_dict(document) if isinstance(document, Invoice)
+                         else {"receipt": receipt_to_dict(document)} if document is not None
+                         else None),
+        })
+    raise TypeError(f"{type(record).__name__}: non è una caparra né un acconto")
+
+
+def deposit_from_dict(data: dict) -> Any:
+    """L'inverso di :func:`deposit_to_dict`."""
+    from .deposits import Deposit, DepositForfeit, DepositKind, DepositRefund
+
+    if not isinstance(data, dict):
+        raise ValidationError("caparra: atteso un oggetto")
+    record = data.get("record") or "deposit"
+    method = _enum(PosPaymentMethod, data.get("method"), "method")
+    if record == "deposit":
+        return Deposit(
+            number=str(_require(data, "number", "caparra")),
+            date=_date(_require(data, "date", "caparra"), "date"),
+            amount=_dec(_require(data, "amount", "caparra"), "amount"),
+            kind=_enum(DepositKind, _require(data, "kind", "caparra"), "kind"),
+            method=method, payer=data.get("payer"), refers_to=data.get("refers_to"),
+            description=data.get("description"), currency=data.get("currency") or "EUR",
+            merchant=data.get("merchant") or "",
+            merchant_details=list(data.get("merchant_details") or []),
+            country=data.get("country") or "IT", locale=data.get("locale"),
+        )
+    if record == "refund":
+        return DepositRefund(
+            number=str(_require(data, "number", "restituzione")),
+            date=_date(_require(data, "date", "restituzione"), "date"),
+            deposit_number=str(_require(data, "deposit_number", "restituzione")),
+            deposit_date=_date(_require(data, "deposit_date", "restituzione"), "deposit_date"),
+            returned=_dec(_require(data, "returned", "restituzione"), "returned"),
+            damages=_dec(data.get("damages", "0.00"), "damages"),
+            method=method, reason=data.get("reason"), currency=data.get("currency") or "EUR",
+        )
+    if record == "forfeit":
+        raw = data.get("document")
+        document: Invoice | CommercialDocument | None = None
+        if isinstance(raw, dict) and "receipt" in raw:
+            document = receipt_from_dict(raw["receipt"])
+        elif isinstance(raw, dict):
+            found = document_from_dict(raw)
+            if not isinstance(found, Invoice):
+                raise ValidationError("trattenuta: il documento deve essere una nota di credito")
+            document = found
+        return DepositForfeit(
+            number=str(_require(data, "number", "trattenuta")),
+            date=_date(_require(data, "date", "trattenuta"), "date"),
+            deposit_number=str(_require(data, "deposit_number", "trattenuta")),
+            deposit_date=_date(_require(data, "deposit_date", "trattenuta"), "deposit_date"),
+            amount=_dec(_require(data, "amount", "trattenuta"), "amount"),
+            kind=_enum(DepositKind, _require(data, "kind", "trattenuta"), "kind"),
+            out_of_scope=bool(data.get("out_of_scope", False)), document=document,
+            reason=data.get("reason"), currency=data.get("currency") or "EUR",
+        )
+    raise ValidationError(f"caparra: record {record!r} non valido (deposit, refund, forfeit)")
+
+
+__all__ += ["voucher_to_dict", "voucher_from_dict", "deposit_to_dict", "deposit_from_dict"]

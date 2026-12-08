@@ -52,8 +52,17 @@ Ordine dei passi (quelli che non si applicano spariscono):
 | 6 | `step.ask_base_url` / `step.known_base_url` | a seconda di `needs_base_url` |
 | 7 | `step.render_format` | salta se il canale rifiuta ciò che generiamo |
 | 8 | `step.receive_inbound` | se il preset supporta `receive` |
-| 9 | `step.sandbox_url` / `step.sandbox_missing` | a seconda di `sandbox_url` |
-| 10 | `step.test_before_live` · `step.store_credentials` | sempre |
+| 9 | `step.sandbox_url` / `step.sandbox_credentials` / `step.sandbox_private` / `step.sandbox_none` / `step.sandbox_unknown` | a seconda di `sandbox_url` e `sandbox_status` (vedi [SDI.md](SDI.md#ambienti-di-prova)) |
+| 10 | `step.sandbox_signup` / `step.sandbox_on_request` | a seconda di `sandbox_access`, solo dove un ambiente di prova c'è |
+| 11 | `step.test_before_live` | solo dove un ambiente di prova c'è: altrove la frase mandava a cercarlo |
+| 12 | `step.store_credentials` | sempre |
+
+Fra le avvertenze, `step.sandbox_switch_inert` compare dove l'interruttore
+«ambiente di prova» non sposta il collegamento (`sandbox_switches_host` falso), e
+`step.smtp_may_be_blocked` sulla PEC automatica. La vecchia
+`step.sandbox_missing` («tieni acceso il modo test della piattaforma») è stata
+tolta dal catalogo nella 0.12.0: era detta anche dove un modo test non esiste, e
+nessuna guida né prodotto la usava più.
 
 ## I campi credenziali
 
@@ -63,7 +72,9 @@ un valore fornito è un override vero anche dove l'host è noto — ed è esatta
 la situazione di un account spostato su un host dedicato.
 
 Perciò `base_url` c'è sempre, in fondo, ed è l'unico campo la cui
-**obbligatorietà** varia:
+**obbligatorietà** varia. L'eccezione è un canale che non parla con un host
+HTTP (`preset.has_host` falso: la PEC automatica `sdi_pec`), che chiede i server
+SMTP e IMAP del gestore al posto del `base_url`:
 
 | | `required` | `optional_label` | `placeholder` |
 |---|---|---|---|
@@ -88,8 +99,9 @@ fermarsi.
 Ne esistono due:
 
 - **`step.national_format_warning`** — il canale accetta *solo* una sintassi
-  nazionale che questo pacchetto non genera. Oggi: KSeF (`FA(2)`) e FACe
-  (`Facturae 3.2.x`). Dichiarata come campo `incompatible_national_format`, non
+  nazionale che questo pacchetto non genera. Oggi: FACe
+  (`Facturae 3.2.x`); KSeF lo era fino alla 0.11, prima che il pacchetto
+  scrivesse FA(3). Dichiarata come campo `incompatible_national_format`, non
   sepolta in `notes`, perché è l'unico fatto che decide se il preset è
   utilizzabile — e un avviso che solo un lettore italiano riesce a trovare è un
   avviso che verrà mancato.

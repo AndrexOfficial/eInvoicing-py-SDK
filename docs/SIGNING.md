@@ -45,6 +45,31 @@ conservatore.
 Il certificato deve essere di **firma elettronica qualificata** (eIDAS)
 intestato a chi firma. Un certificato TLS non ha alcun valore per SdI.
 
+## Leggere un `.p7m` ricevuto
+
+Le fatture passive arrivano spesso firmate: un `….xml.p7m` è una busta PKCS#7
+con l'XML dentro. Per leggerle basta aprirla, e per aprirla non serve
+`cryptography`:
+
+```python
+from einvoice import extract_p7m, parse_invoice, unwrap_signed_file
+
+xml = extract_p7m(contenuto)                       # DER, BER, base64, firme annidate
+nome, xml = unwrap_signed_file("IT0123_ab1.xml.p7m", contenuto)   # → "IT0123_ab1.xml"
+fattura = parse_invoice(xml)
+```
+
+Le buste vere non sono tutte uguali: alcuni programmi di firma scrivono in BER
+(lunghezze indefinite, contenuto spezzato in più pezzi), alcune fatture arrivano
+codificate in base64, altre firmate due volte. Tutti questi casi sono letti; una
+firma staccata (il documento non è nella busta) o una struttura rotta sono un
+`ValueError`. I trasporti PEC e SdICoop la usano già per le fatture che ricevono.
+
+**Estrarre non è verificare.** `extract_p7m` dice cosa c'è nella busta, non chi
+l'ha chiusa né se la firma è valida: verificare una firma CAdES vuole una
+libreria crittografica e le liste di fiducia eIDAS, e il pacchetto non lo fa.
+Non presentare il risultato come «firma verificata».
+
 ## Controllare il certificato prima di usarlo
 
 ```python

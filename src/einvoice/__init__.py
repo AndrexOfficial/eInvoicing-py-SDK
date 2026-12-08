@@ -114,9 +114,12 @@ from .documents import (
 from .engine import EInvoiceEngine, EngineResult
 from .enums import (
     REGIMI_FISCALI,
+    REGIMI_FISCALI_1_2_3,
+    TESTO_UNICO_IVA_FROM,
     DocumentKind,
     DocumentStatus,
     DocumentType,
+    FatturaPASchema,
     Freight,
     InvoiceState,
     NotificationType,
@@ -153,6 +156,17 @@ from .formats import (
     get_renderer,
     register_renderer,
 )
+from .formats.fatturapa import fatturapa_schema_for
+
+# Polonia: KSeF FA(3) — scrivere, rileggere, verificare.
+from .formats.ksef import (
+    KsefDetails,
+    KsefRenderer,
+    build_ksef_xml,
+    ksef_number_is_valid,
+    ksef_verification_url,
+)
+from .formats.ksef_read import parse_ksef_xml, read_ksef_details
 from .i18n import (
     DEFAULT_LOCALE,
     LOCALES,
@@ -196,6 +210,7 @@ from .onboarding import (
     SetupStep,
     all_setup_guides,
     credential_fields,
+    sandbox_steps,
     setup_caveats,
     setup_guide,
     setup_steps,
@@ -300,9 +315,12 @@ from .serde import (
 from .signer import (
     P12Signer,
     SigningCertificate,
+    extract_p7m,
     inspect_p12,
+    is_p7m,
     sign_cades,
     sign_filename,
+    unwrap_signed_file,
 )
 from .taxid import (
     CHECKSUM_COUNTRIES,
@@ -313,9 +331,15 @@ from .taxid import (
 from .transport import (
     PROVIDER_KINDS,
     PROVIDER_PRESETS,
+    SANDBOX_ACCESS,
+    SANDBOX_STATUSES,
     ArchiveStore,
     FileArchive,
     GenericHubTransport,
+    PecInvoice,
+    PecMailboxRead,
+    PecReceipt,
+    PecTransport,
     ProviderConfig,
     ProviderPreset,
     Signer,
@@ -332,8 +356,16 @@ from .transport import (
     register_transport,
     transport_for_provider,
 )
+from .transport.sdicoop import (
+    SdiCoopFault,
+    SdiCoopMessage,
+    SdiCoopTransport,
+    parse_sdicoop_request,
+    sdicoop_fault,
+    sdicoop_response,
+)
 
-__version__ = "0.11.1"
+__version__ = "0.12.0"
 
 __all__ = [
     "business_types",
@@ -368,6 +400,7 @@ __all__ = [
     "CIUS_RO_CUSTOMIZATION",
     # signing + conservation
     "P12Signer", "sign_cades", "sign_filename", "inspect_p12", "SigningCertificate",
+    "extract_p7m", "is_p7m", "unwrap_signed_file",
     # reference views (JSON-safe, for a host's fiscal-setup UI)
     "country_reference", "all_country_references", "product_categories",
     "reference_metadata",
@@ -390,7 +423,7 @@ __all__ = [
     "PdfFontUnavailable", "needs_unicode_font", "locales_without_font", "system_unicode_font", "font_for_text",
     "LOTTERY_CODE_PATTERN", "REQUIREMENT_KINDS", "REPORTING_KINDS",
     "CONNECTIONS", "DEVICE_CAPABILITIES", "LOCALES_BY_COUNTRY", "catalog_for",
-    "translation_keys", "SETUP_FLAGS", "setup_steps", "setup_caveats",
+    "translation_keys", "SETUP_FLAGS", "setup_steps", "setup_caveats", "sandbox_steps",
     "FiscalDeviceRegime", "FISCAL_DEVICE_REGIMES", "FISCAL_DEVICES_VERIFIED_AS_OF",
     "device_regime", "countries_requiring_a_device",
     # catalogo del ferro: chi produce cosa, che protocollo parla
@@ -411,6 +444,8 @@ __all__ = [
     "DocumentType", "TransmissionFormat", "VatNature", "VatExigibility",
     "PaymentMeans", "WithholdingType", "InvoiceState", "NotificationType",
     "REGIMI_FISCALI",
+    # FatturaPA 1.2.3 / 1.2.4 e testi unici dal 2027
+    "FatturaPASchema", "REGIMI_FISCALI_1_2_3", "TESTO_UNICO_IVA_FROM", "fatturapa_schema_for",
     # lifecycle
     "Lifecycle", "LifecycleEvent", "Notification",
     # formats
@@ -418,10 +453,17 @@ __all__ = [
     "get_renderer", "register_renderer",
     "available_renderers", "RenderedDocument", "InvoiceRenderer",
     "FatturaPARenderer", "UblRenderer", "CiiRenderer", "FACTURX_PROFILES",
+    "KsefRenderer", "KsefDetails", "build_ksef_xml", "parse_ksef_xml", "read_ksef_details",
+    "ksef_verification_url", "ksef_number_is_valid",
     # transport
     "get_transport", "register_transport", "available_transports",
     "TransportConfig", "ProviderConfig", "SubmissionResult", "TransportStatus",
     "Transport", "Signer", "ArchiveStore", "FileArchive", "GenericHubTransport",
+    # SdI diretto: PEC (casella del cliente) e SdICoop (canali accreditati)
+    "PecTransport", "PecMailboxRead", "PecReceipt", "PecInvoice",
+    "SdiCoopTransport", "SdiCoopMessage", "SdiCoopFault",
+    "parse_sdicoop_request", "sdicoop_response", "sdicoop_fault",
+    "SANDBOX_STATUSES", "SANDBOX_ACCESS",
     "ProviderPreset", "PROVIDER_PRESETS", "PROVIDER_KINDS",
     "available_providers", "preset_for",
     "providers_for_country", "providers_of_kind", "transport_for_provider",
@@ -439,4 +481,236 @@ __all__ = [
     "EInvoiceError", "ValidationError", "ProviderConfigError", "ProviderError",
     "TransportError", "RenderError", "IllegalTransition", "SigningUnavailable",
     "__version__",
+]
+
+# ── la fiscalità italiana dentro il documento (0.12.0) ────────────────────
+# AltriDatiGestionali, dichiarazione d'intento, imposta di bollo, note di
+# variazione (art. 26) e integrazioni/autofatture del ciclo passivo. In un
+# blocco a sé, in coda, perché più lavori paralleli toccano questo file.
+from .integrations import (
+    INTEGRATION_TYPES,
+    INTEGRATIONS_VERIFIED_AS_OF,
+    integration_deadline,
+    integration_for,
+    regularization_self_invoice,
+    self_consumption_invoice,
+)
+from .intent import (
+    INTENT_DATA_TYPE,
+    INTENT_VERIFIED_AS_OF,
+    IntentDeclaration,
+    IntentUsage,
+    attach_intent,
+    intent_references,
+    intent_usage,
+)
+from .models import BUYER_ISSUED_TYPES, ManagementData
+from .stamp_duty import (
+    STAMP_DUTY_AMOUNT,
+    STAMP_DUTY_EXCLUDED_REGIMES,
+    STAMP_DUTY_EXCLUDED_TYPES,
+    STAMP_DUTY_NATURES,
+    STAMP_DUTY_THRESHOLD,
+    STAMP_DUTY_VERIFIED_AS_OF,
+    StampDutyAssessment,
+    StampDutyExemption,
+    apply_stamp_duty,
+    assess_stamp_duty,
+)
+from .variations import VARIATIONS_VERIFIED_AS_OF, VariationReason
+
+__all__ += [
+    "ManagementData", "BUYER_ISSUED_TYPES",
+    "IntentDeclaration", "IntentUsage", "INTENT_DATA_TYPE", "INTENT_VERIFIED_AS_OF",
+    "attach_intent", "intent_references", "intent_usage",
+    "StampDutyAssessment", "StampDutyExemption", "assess_stamp_duty", "apply_stamp_duty",
+    "STAMP_DUTY_AMOUNT", "STAMP_DUTY_THRESHOLD", "STAMP_DUTY_NATURES",
+    "STAMP_DUTY_EXCLUDED_TYPES", "STAMP_DUTY_EXCLUDED_REGIMES", "STAMP_DUTY_VERIFIED_AS_OF",
+    "VariationReason", "VARIATIONS_VERIFIED_AS_OF",
+    "integration_for", "regularization_self_invoice", "self_consumption_invoice",
+    "integration_deadline", "INTEGRATION_TYPES", "INTEGRATIONS_VERIFIED_AS_OF",
+]
+
+# ── registri IVA, liquidazione, scadenzario e interessi di mora (0.12.0) ──
+# I conti che un'attività fa coi documenti emessi e ricevuti. Blocco a sé, in
+# coda, per lo stesso motivo di quello sopra.
+from .payments import (  # noqa: E402
+    ECB_REFERENCE_RATES,
+    LATE_PAYMENT_SPREAD,
+    LEGAL_INTEREST_RATES,
+    PAYMENTS_VERIFIED_AS_OF,
+    RATE_SOURCES,
+    RECOVERY_COSTS_FLAT,
+    Allocation,
+    Collection,
+    InstallmentStatus,
+    InterestBasis,
+    InterestPeriod,
+    InvoiceBalance,
+    LateInterest,
+    OpenItem,
+    PaymentStatus,
+    Reconciliation,
+    amount_due,
+    declared_documents,
+    due_dates,
+    installment_plan,
+    interest_rates_reference,
+    invoice_balance,
+    late_interest,
+    late_interest_note,
+    late_payment_rate,
+    open_items,
+    reconcile,
+)
+from .vat_ledger import (  # noqa: E402
+    ADVANCE_MINIMUM,
+    ADVANCE_PERCENT,
+    LEDGER_VERIFIED_AS_OF,
+    LIPE_ROWS,
+    MINIMUM_PAYMENT,
+    QUARTERLY_INTEREST,
+    AdvanceMethod,
+    Chargeability,
+    Frequency,
+    LedgerRow,
+    Purchase,
+    Register,
+    RegisterEntry,
+    RegisterLine,
+    Sale,
+    TakingsDay,
+    VatAdvance,
+    VatLedger,
+    VatMovement,
+    VatPeriod,
+    VatSettlement,
+    analytical_advance,
+    build_ledger,
+    december_advance,
+    historical_advance_base,
+    lipe_label,
+    scorporo,
+    settle,
+    settle_year,
+    takings_days,
+)
+
+__all__ += [
+    # registri IVA e liquidazione periodica
+    "VatLedger", "build_ledger", "Sale", "Purchase", "TakingsDay", "takings_days",
+    "Register", "RegisterEntry", "RegisterLine", "VatMovement", "LedgerRow", "Chargeability",
+    "VatPeriod", "Frequency", "VatSettlement", "settle", "settle_year", "scorporo",
+    "lipe_label", "LIPE_ROWS", "MINIMUM_PAYMENT", "QUARTERLY_INTEREST",
+    "VatAdvance", "AdvanceMethod", "december_advance", "historical_advance_base",
+    "analytical_advance", "ADVANCE_PERCENT", "ADVANCE_MINIMUM", "LEDGER_VERIFIED_AS_OF",
+    # scadenzario, incassi e interessi di mora
+    "amount_due", "due_dates", "installment_plan", "Collection", "PaymentStatus",
+    "InstallmentStatus", "InvoiceBalance", "invoice_balance", "OpenItem", "Allocation",
+    "Reconciliation", "open_items", "declared_documents", "reconcile",
+    "InterestBasis", "InterestPeriod", "LateInterest", "late_interest", "late_payment_rate",
+    "late_interest_note", "interest_rates_reference", "ECB_REFERENCE_RATES",
+    "LATE_PAYMENT_SPREAD", "LEGAL_INTEREST_RATES", "RATE_SOURCES", "RECOVERY_COSTS_FLAT",
+    "PAYMENTS_VERIFIED_AS_OF",
+]
+
+# ── vendite e rimborsi (0.12.0) ───────────────────────────────────────────
+# Residuo stornabile, rimborsi, caparre, buoni corrispettivo e buoni pasto,
+# conto diviso, abbonamenti, corrispettivi giornalieri. Blocco a sé, in coda,
+# come quello sopra: più lavori paralleli toccano questo file.
+from .bills import BillShare, BillSplit, SplitPart, split_bill  # noqa: E402
+from .commerce import (  # noqa: E402
+    MEAL_VOUCHER_OPTION_RATE,
+    Refund,
+    RegisterRate,
+    RegisterTotals,
+    advance_receipt,
+    balance_receipt,
+    plan_refund,
+)
+from .deposits import (  # noqa: E402
+    Deposit,
+    DepositForfeit,
+    DepositKind,
+    DepositRefund,
+    collect_deposit,
+    deposit_lines,
+    deposit_payment,
+    forfeit_deposit,
+    refund_deposit,
+)
+from .documents import CreditBalance, LineBalance, RateBalance, credit_balance  # noqa: E402
+from .pos import RT_FIELD_BY_POS  # noqa: E402
+from .serde import deposit_from_dict, deposit_to_dict, voucher_from_dict, voucher_to_dict  # noqa: E402
+from .subscriptions import (  # noqa: E402
+    DayCount,
+    PlanChange,
+    Suspension,
+    add_months,
+    billing_period,
+    change_plan,
+    period_fraction,
+    prorate,
+    prorated_credit_note,
+    suspend,
+    unused_entries_credit_note,
+)
+from .vouchers import (  # noqa: E402
+    Voucher,
+    VoucherKind,
+    meal_voucher_invoice,
+    redeem_voucher,
+    sell_voucher,
+    voucher_balance,
+    voucher_invoice,
+    voucher_kind,
+    voucher_line,
+)
+
+__all__ += [
+    "CreditBalance", "RateBalance", "LineBalance", "credit_balance",
+    "Refund", "plan_refund", "advance_receipt", "balance_receipt",
+    "RegisterRate", "RegisterTotals", "MEAL_VOUCHER_OPTION_RATE", "RT_FIELD_BY_POS",
+    "Deposit", "DepositKind", "DepositRefund", "DepositForfeit", "collect_deposit",
+    "deposit_payment", "refund_deposit", "forfeit_deposit", "deposit_lines",
+    "deposit_to_dict", "deposit_from_dict",
+    "Voucher", "VoucherKind", "voucher_kind", "voucher_line", "sell_voucher",
+    "voucher_invoice", "redeem_voucher", "voucher_balance", "meal_voucher_invoice",
+    "voucher_to_dict", "voucher_from_dict",
+    "SplitPart", "BillShare", "BillSplit", "split_bill",
+    "DayCount", "add_months", "billing_period", "period_fraction", "prorate",
+    "prorated_credit_note", "unused_entries_credit_note", "PlanChange", "change_plan",
+    "Suspension", "suspend",
+]
+
+# ── Spagna: Facturae, firma XAdES, VERI*FACTU (0.12.0) ─────────────────────
+# Blocco a sé, in coda: più lavori paralleli toccano questo file.
+from .formats.facturae import (  # noqa: E402
+    AdministrativeCentre,
+    FacturaeCorrection,
+    FacturaeDetails,
+    FacturaeRenderer,
+    build_facturae_xml,
+    facturae_totals,
+)
+from .formats.facturae_read import (  # noqa: E402
+    FacturaeDocument,
+    compare_facturae_totals,
+    parse_facturae_batch,
+    parse_facturae_xml,
+    read_facturae,
+)
+from .transport.verifactu import VerifactuTransport  # noqa: E402
+from .verifactu import (  # noqa: E402
+    VerifactuRenderer,
+    record_for_invoice,
+)
+from .xades import XadesVerification, sign_facturae, verify_xades  # noqa: E402
+
+__all__ += [
+    "FacturaeDetails", "FacturaeCorrection", "AdministrativeCentre", "FacturaeRenderer",
+    "build_facturae_xml", "facturae_totals", "FacturaeDocument", "read_facturae",
+    "parse_facturae_xml", "parse_facturae_batch", "compare_facturae_totals",
+    "sign_facturae", "verify_xades", "XadesVerification",
+    "VerifactuRenderer", "VerifactuTransport", "record_for_invoice",
 ]

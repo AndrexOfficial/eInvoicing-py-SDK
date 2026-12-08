@@ -32,9 +32,10 @@ from decimal import Decimal
 from xml.etree import ElementTree as ET
 
 from ..models import Invoice, Party, VatNature
-from ..money import D, fmt2, fmt_price, q2
+from ..money import D, fmt2, fmt_price, fmt_quantity, q2
 from ..naming import safe_filename
-from .base import InvoiceRenderer, RenderedDocument, first_reference, require_invoice
+from .base import InvoiceRenderer, RenderedDocument, first_reference, require_invoice, xml_text
+from .fatturapa import legal_reference_on
 
 INV_NS = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
 CN_NS = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"
@@ -53,9 +54,9 @@ _NS = {"cbc": CBC, "cac": CAC}
 def _e(parent: ET.Element, qname: str, text=None, **attrib) -> ET.Element:
     prefix, _, local = qname.partition(":")
     tag = f"{{{_NS[prefix]}}}{local}" if local else f"{{{INV_NS}}}{prefix}"
-    el = ET.SubElement(parent, tag, {k: str(v) for k, v in attrib.items()})
+    el = ET.SubElement(parent, tag, {k: xml_text(v) for k, v in attrib.items()})
     if text is not None:
-        el.text = str(text)
+        el.text = xml_text(text)
     return el
 
 
@@ -254,7 +255,10 @@ def build_ubl_xml(invoice: Invoice, *, customization: str = _CUSTOMIZATION,
         category = _tax_category(vs.vat_rate, vs.nature)
         reason = None
         if category not in ("S", "Z"):
-            reason = vs.exemption_reason or (
+            # The package's default cites the law of the document's date, as
+            # in FatturaPA: from 2027 the testo unico IVA, not the repealed DPR
+            # 633/72. The caller's own text is written as it is.
+            reason = legal_reference_on(vs.exemption_reason, vs.nature, invoice.date) or (
                 "Operazione fuori campo IVA" if category == "O" else None
             )
         subtotals.append({"taxable": vs.taxable, "tax": vs.tax, "rate": vs.vat_rate,
@@ -307,7 +311,7 @@ def build_ubl_xml(invoice: Invoice, *, customization: str = _CUSTOMIZATION,
     for i, ln in enumerate(invoice.lines, start=1):
         line = _e(root, line_tag)
         _e(line, "cbc:ID", i)
-        _e(line, qty_tag, f"{ln.quantity:.2f}", unitCode=(ln.unit_of_measure or "C62"))
+        _e(line, qty_tag, fmt_quantity(ln.quantity), unitCode=(ln.unit_of_measure or "C62"))
         _e(line, "cbc:LineExtensionAmount", fmt2(ln.total), currencyID=cur)
         for d in ln.discounts:
             lac = _e(line, "cac:AllowanceCharge")
@@ -329,8 +333,16 @@ def build_ubl_xml(invoice: Invoice, *, customization: str = _CUSTOMIZATION,
             _e(_e(item, "cac:SellersItemIdentification"), "cbc:ID", ln.article_code)
         _tax_cat_el(item, "cac:ClassifiedTaxCategory",
                     _tax_category(ln.vat_rate, ln.nature), ln.vat_rate,
-                    reason=ln.exemption_reason if ln.vat_rate == 0 else None,
+                    reason=legal_reference_on(ln.exemption_reason, ln.nature, invoice.date)
+                    if ln.vat_rate == 0 else None,
                     tax_scheme=tax_scheme)
+        # BG-32 item attributes, after the tax category in the Item sequence:
+        # FatturaPA's AltriDatiGestionali, one attribute per reference.
+        attributes = [pair for data in ln.management_data for pair in data.as_attributes()]
+        for name, value in attributes:
+            prop = _e(item, "cac:AdditionalItemProperty")
+            _e(prop, "cbc:Name", name)
+            _e(prop, "cbc:Value", value)
         price = _e(line, "cac:Price")
         _e(price, "cbc:PriceAmount", fmt_price(ln.unit_price), currencyID=cur)
 

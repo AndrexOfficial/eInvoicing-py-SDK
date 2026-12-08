@@ -24,11 +24,37 @@ from datetime import UTC, datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from .formats.base import xml_text
+
 __all__ = [
     "build_conservation_package",
     "ConservationProvider",
     "WebhookConservationProvider",
 ]
+
+
+#: Written by the package itself: a document with one of these names would
+#: produce a ZIP with two entries of the same name.
+_RESERVED = frozenset({"manifest.json", "pdd_index.xml"})
+
+
+def _entry_name(filename: object) -> str:
+    """The name of a document inside the ZIP, refused when it is a path.
+
+    Whoever opens the package extracts it, and an entry called
+    ``../../conservazione.xml`` or ``/etc/cron.d/x`` is written where its name
+    says on every extractor that trusts names: a conservation package is the
+    last place to ship that (the «zip slip»).
+    """
+    name = str(filename or "")
+    parts = name.replace("\\", "/").split("/")
+    if (not name or len(parts) > 1 or name in (".", "..") or ":" in name
+            or any(ord(c) < 0x20 for c in name)):
+        raise ValueError(f"nome di file non ammesso nel pacchetto: {name!r} (solo il nome, "
+                         "senza cartelle)")
+    if name.lower() in _RESERVED:
+        raise ValueError(f"nome di file riservato al pacchetto: {name!r}")
+    return name
 
 
 def _record_bytes(record: dict) -> bytes:
@@ -45,11 +71,11 @@ def _pdd_index_xml(entries: list[dict], created: str) -> bytes:
     """Minimal IPdA-like index (UNI SInCRO 11386-inspired, NOT conformant)."""
     docs = "\n".join(
         "  <Documento>\n"
-        f"    <NomeFile>{escape(e['filename'])}</NomeFile>\n"
+        f"    <NomeFile>{escape(xml_text(e['filename']))}</NomeFile>\n"
         f"    <Impronta algoritmo=\"SHA-256\">{e['sha256']}</Impronta>\n"
-        f"    <NumeroFattura>{escape(e.get('invoice_number') or '')}</NumeroFattura>\n"
-        f"    <DataFattura>{escape(e.get('invoice_date') or '')}</DataFattura>\n"
-        f"    <IdFiscaleControparte>{escape(e.get('counterpart_vat') or '')}</IdFiscaleControparte>\n"
+        f"    <NumeroFattura>{escape(xml_text(e.get('invoice_number') or ''))}</NumeroFattura>\n"
+        f"    <DataFattura>{escape(xml_text(e.get('invoice_date') or ''))}</DataFattura>\n"
+        f"    <IdFiscaleControparte>{escape(xml_text(e.get('counterpart_vat') or ''))}</IdFiscaleControparte>\n"
         "  </Documento>"
         for e in entries
     )
@@ -90,15 +116,18 @@ def build_conservation_package(
     name = package_name or f"conservazione_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}.zip"
     if not name.endswith(".zip"):
         name += ".zip"
+    # The package goes in ``out_dir``: a name with folders in it would put it
+    # somewhere else.
+    _entry_name(name)
     zip_path = out / name
 
     entries: list[dict] = []
     seen: set[str] = set()
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for rec in records:
-            filename = rec.get("filename")
-            if not filename:
+            if not rec.get("filename"):
                 raise ValueError("record senza 'filename'")
+            filename = _entry_name(rec["filename"])
             if filename in seen:
                 raise ValueError(f"filename duplicato nel pacchetto: {filename!r}")
             seen.add(filename)
@@ -161,6 +190,11 @@ class WebhookConservationProvider(ConservationProvider):
                 "l'upload conservazione richiede 'httpx': pip install einvoice[providers]"
             ) from exc
 
+        from .transport._http import _secret_values, require_tls
+
+        if _secret_values(self.headers, None):
+            # The package is ten years of invoices, and the header its key.
+            require_tls(self.url)
         path = Path(package_path)
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             with path.open("rb") as fh:

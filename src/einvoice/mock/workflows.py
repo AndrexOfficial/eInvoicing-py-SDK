@@ -325,7 +325,8 @@ def _peppol() -> Workflow:
 def _ksef() -> Workflow:
     return Workflow(
         key="ksef", network="ksef", title="KSeF — Krajowy System e-Faktur (Polonia)",
-        model="clearance", formats=("ksef-fa",), national_format="KSeF FA(3) XML",
+        # "ksef" è il renderer FA(3) del pacchetto (einvoice.formats.ksef).
+        model="clearance", formats=("ksef",), national_format="KSeF FA(3) XML",
         steps=_steps(
             Step("SENT", STATUS_SUBMITTED, "Faktura przesłana",
                  "La fattura è stata inviata nella sessione: il sistema ha assegnato "

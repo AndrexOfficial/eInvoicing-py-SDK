@@ -6,7 +6,7 @@ Un dominio fiscale pulito (modello unico + stati + notifiche + audit), separato
 dai formati nazionali e dai canali di trasporto. **EN 16931 in entrambe le
 sintassi** — UBL (Peppol BIS 3.0) e UN/CEFACT CII (Factur-X / ZUGFeRD / Chorus
 Pro) — più **FatturaPA/SdI**, in **scrittura e in lettura**, con **profili paese
-per UE-27 + Regno Unito + Svizzera + Stati Uniti** e preset per **72
+per UE-27 + Regno Unito + Svizzera + Stati Uniti** e preset per **77
 piattaforme**.
 
 ## Tre livelli (mix & match)
@@ -20,7 +20,7 @@ Invoice + Lifecycle    →     fatturapa                →      file · aruba
 + 30 country profiles        ubl   (Peppol BIS,               fattureincloud[_xml]
 + tax-id checksums            XRechnung/NLCIUS/CIUS-RO)       zucchetti · peppol
 + e-invoicing regimes        cii   (Factur-X, ZUGFeRD,        hub (configurabile)
-+ validate() / check()        Chorus Pro)                     72 preset piattaforma
++ validate() / check()        Chorus Pro)                     77 preset piattaforma
 ```
 
 | Livello | Dipendenze | Cosa fa |
@@ -28,16 +28,17 @@ Invoice + Lifecycle    →     fatturapa                →      file · aruba
 | **Core** | nessuna | Modello fattura unico (EN 16931-aligned) + **30 profili paese** (UE-27/UK/CH/US: regole, aliquote note, regimi e-invoicing) + **validazione tax-id con check digit** + **macchina a stati** + notifiche normalizzate (esiti SdI/PEPPOL) + audit trail. |
 | **Formats** | nessuna | **FatturaPA** (IT/SdI), **UBL** (Peppol BIS 3.0 + CIUS XRechnung/NLCIUS/CIUS-RO, sales tax US), **CII** (EN 16931 UN/CEFACT: Factur-X, ZUGFeRD, Chorus Pro). Ogni formato si **genera e si legge**. |
 | **Parsing** | nessuna | `parse_invoice()` riconosce il formato dalla radice e restituisce un `Invoice` neutro; i totali vengono **ricalcolati dalle righe**, non creduti. |
-| **Transport** | `httpx` (opz.) | Canali: file export, Aruba, FattureInCloud (strutturato **e** upload XML), Zucchetti, **PEPPOL Access Point**, hub REST configurabile, + **65 preset di piattaforma** (Fiscozen, DATEV, Storecove, Chorus Pro, …). |
-| **Signing** | `cryptography` (opz.) | Firma **CAdES `.p7m`** (PKCS#7/CMS attached, SHA-256) da certificato PKCS#12 + pacchetto di **conservazione** (ZIP + manifest hash + indice IPdA-like). |
+| **Transport** | `httpx` (opz.) | Canali: file export, Aruba, FattureInCloud (strutturato **e** upload XML), Zucchetti, **PEPPOL Access Point**, hub REST configurabile, **PEC verso SdI**, **SdICoop**, **KSeF**, **VERI*FACTU**, + **77 preset di piattaforma** (Fiscozen, DATEV, Storecove, Chorus Pro, …). |
+| **Signing** | `cryptography` (opz.); `lxml` per XAdES | Firma **CAdES `.p7m`** (PKCS#7/CMS attached, SHA-256) da certificato PKCS#12, firma **XAdES-EPES** della Facturae con la politica di FACe (extra `[xades]`) + pacchetto di **conservazione** (ZIP + manifest hash + indice IPdA-like). |
 
 ### Cosa è supportato
 
-**Italia (FatturaPA 1.2.3 / SdI)** — liste codici complete: `TipoDocumento`
+**Italia (FatturaPA 1.2.3 e 1.2.4 / SdI)** — liste codici complete: `TipoDocumento`
 TD01–TD09 + TD16–TD29 (inclusa la **TD24 differita** per la ristorazione e la
 **fattura semplificata** FSM10 per le vendite al banco fino a 400 euro),
 `Natura` N1–N7 con i sotto-codici puntati post-2021, `ModalitaPagamento`
-MP01–MP23, `RegimeFiscale` validato (RF01–RF20). Blocchi: ritenuta, bollo,
+MP01–MP23, `RegimeFiscale` validato (RF01–RF20, RF21 nei file per lo schema 1.2.4
+trasmessi dall'11/01/2027). Blocchi: ritenuta, bollo,
 **cassa previdenziale**, sconto/maggiorazione di documento **e di linea**,
 codice articolo, periodo di competenza, esigibilità I/D/S, arrotondamento,
 Art73, riferimento normativo nei riepiloghi, riferimenti (ordine/contratto/
@@ -84,11 +85,24 @@ nessun obbligo e-invoice (MTD copre i registri IVA); Peppol via EAS 9932.
 5153 `STT`), EIN come identificativo (prefisso di campus verificato), nessuna
 Natura IVA ammessa; pronta per l'interscambio DBNAlliance.
 
-**Dove NON basta questo pacchetto** — e lo dice invece di implicarlo: Polonia
-(KSeF vuole il formato nazionale FA(2)) e Spagna (FACe vuole Facturae 3.2.x)
-richiedono sintassi che qui non generiamo. `profile_for("PL").regime.national_format`
-lo dichiara, e `covered_by_this_package` è `False`. Ungheria e Grecia hanno
-adempimenti di *reporting* (NAV RTIR, myDATA) separati dalla fattura.
+**Polonia (KSeF)**: dalla 0.12.0 il pacchetto scrive lo schema nazionale
+**FA(3)**, lo rilegge e lo invia all'API KSeF 2.0 (token, cifratura AES/RSA,
+numero KSeF, UPO, codici QR KOD I e KOD II): `renderer_for_country("PL")` e
+`get_transport("ksef", ...)`. Vedi [docs/KSEF.md](docs/KSEF.md).
+
+**Spagna (Facturae, FACe, VERI*FACTU)**: dalla 0.12.0 il pacchetto scrive e
+rilegge **Facturae 3.2.2** (DIR3 per FACe, rettificative, recargo de
+equivalencia, IRPF), la firma **XAdES-EPES** con la politica Facturae
+(`einvoice.xades`, extra `[xades]`) e costruisce i **registri VERI*FACTU** con
+la catena SHA-256, il QR e l'invio all'AEAT (`einvoice.verifactu`, extra
+`[verifactu]`): `renderer_for_country("ES", b2g=True)`. Fuori: SII, TicketBAI,
+Navarra, il profilo UBL dell'AEAT per il B2B. Vedi [docs/SPAIN.md](docs/SPAIN.md).
+
+**Dove NON basta questo pacchetto** — e lo dice invece di implicarlo: la
+Croazia vuole EN 16931 con estensioni nazionali che qui non generiamo
+(`profile_for("HR").regime.national_format` lo dichiara, e
+`covered_by_this_package` è `False`). Ungheria e Grecia hanno adempimenti di
+*reporting* (NAV RTIR, myDATA) separati dalla fattura.
 
 ## Installazione
 
@@ -96,6 +110,8 @@ adempimenti di *reporting* (NAV RTIR, myDATA) separati dalla fattura.
 pip install einvoice                # core + formats (export XML) — ZERO dipendenze
 pip install "einvoice[providers]"   # + transport di rete (httpx)
 pip install "einvoice[signing]"     # + firma CAdES .p7m (cryptography)
+pip install "einvoice[xades]"       # + firma XAdES della Facturae (cryptography, lxml)
+pip install "einvoice[verifactu]"   # + invio VERI*FACTU e QR (httpx, cryptography, segno)
 pip install "einvoice[all]"         # tutto
 ```
 
@@ -390,15 +406,15 @@ preset_for("fiscozen").endpoints_verified  # False → conferma i path sul contr
 [p.key for p in providers_of_kind("accounting_platform")]
 ```
 
-**65 preset**, in cinque categorie (`einvoice providers --kinds`):
+**77 preset**, in cinque categorie (`einvoice providers --kinds`):
 
 | Categoria | N | Esempi |
 |---|---:|---|
 | `access_point` | 18 | Storecove, Pagero, Tickstar, Billit, Logiq, Maventa, Qvalia, Conextrade |
 | `compliance_suite` | 16 | Sovos, Avalara, Vertex, Fonoa, SNI, EDICOM, Esker, Seeburger, Voxel |
-| `accounting_platform` | 13 | **DATEV**, Visma, Sage, Cegid, Pennylane, Bexio, Exact, Passepartout |
-| `sdi_intermediary` | 11 | **Fiscozen**, Aruba, Fatture in Cloud, Zucchetti, InfoCert, Credemtel |
-| `national_portal` | 7 | Chorus Pro (FR), KSeF (PL), e-Factura (RO), FACe (ES), Digipoort (NL), Nemhandel (DK), eBill (CH) |
+| `accounting_platform` | 16 | **DATEV**, Visma, Sage, Cegid, Pennylane, Bexio, Exact, Passepartout |
+| `sdi_intermediary` | 15 | **Fiscozen**, Aruba, Zucchetti, InfoCert, Credemtel, Invoicetronic |
+| `national_portal` | 12 | SdI via PEC e SdICoop (IT), Chorus Pro (FR), KSeF (PL), e-Factura (RO), FACe e VERI*FACTU (ES), Digipoort (NL), Nemhandel (DK), eBill (CH) |
 
 Un preset dichiara anche i **mercati** che copre (più d'uno: B2Brouter serve
 ES *e* IT, e si trova cercando l'uno o l'altro) e cosa **sa fare**
@@ -406,7 +422,7 @@ ES *e* IT, e si trova cercando l'uno o l'altro) e cosa **sa fare**
 
 Ogni preset dichiara `endpoints_verified`. **`True`** solo dove il flusso è
 implementato su contratto pubblico e coperto dai test (oggi: Aruba, Fatture in
-Cloud). Altrimenti la *forma* è giusta — questo trasporto, queste credenziali —
+Cloud, KSeF, FACe, VERI*FACTU). Altrimenti la *forma* è giusta — questo trasporto, queste credenziali —
 ma i path vanno confermati sulla documentazione del tuo account, ed è per questo
 che quasi tutti chiedono `base_url`. Un preset che sembrasse integrato senza
 essere mai stato chiamato sarebbe peggio di nessun preset.
@@ -617,6 +633,8 @@ leggono, è supportato a metà. Dettagli in [docs/SETUP.md](docs/SETUP.md).
 - [docs/INTEGRATION.md](docs/INTEGRATION.md) — integrazione in una piattaforma
 - [docs/CLI.md](docs/CLI.md) — riga di comando e formato JSON (riferimento campi)
 - [docs/COUNTRIES.md](docs/COUNTRIES.md) — matrice paese per paese: formati, obblighi, tax-id
+- [docs/KSEF.md](docs/KSEF.md) — Polonia: fattura FA(3), lettura, invio a KSeF 2.0, codici QR, stato delle regole
+- [docs/SPAIN.md](docs/SPAIN.md) — Spagna: Facturae e FACe, firma XAdES, VERI*FACTU (registri, impronta, QR, invio), date in vigore
 - [docs/TAXES.md](docs/TAXES.md) — aliquote IVA **per categoria di prodotto** e regole fiscali (conservazione, soglie, termini)
 - [docs/PROVIDERS.md](docs/PROVIDERS.md) — le 72 piattaforme e come collegarne una nuova
 - [docs/POS.md](docs/POS.md) — punto cassa: scontrino, PDF con logo, RT, reparti IVA, terminali, regimi di cassa per paese
@@ -659,10 +677,13 @@ ruff check .
   `GenericHubTransport`, configurabile (`upload_path`, `content_field`,
   `auth_scheme`, …), perché sono tutti la stessa forma REST con nomi diversi e
   la configurazione batte un modulo scritto contro un contratto non testabile.
-- **Polonia e Spagna non sono coperte** dal rendering: KSeF vuole FA(2) e FACe
-  vuole Facturae 3.2.x, sintassi nazionali che questo pacchetto non genera. I
-  profili lo dichiarano (`regime.national_format`), non lo lasciano scoprire in
-  produzione.
+- **La Spagna è coperta dalla 0.12.0** (Facturae, firma XAdES, VERI*FACTU),
+  con i limiti scritti in [docs/SPAIN.md](docs/SPAIN.md): la firma si verifica
+  ma non si valida la catena di fiducia del certificato, VERI*FACTU solo in
+  modalità «VERI*FACTU», le API di FACe per gli integratori non ci sono. La
+  Polonia anche, dalla 0.12.0: FA(3) e KSeF 2.0, con i limiti scritti in
+  [docs/KSEF.md](docs/KSEF.md) (niente fattura di saldo `ROZ`, niente
+  autenticazione XAdES, niente ricezione delle fatture passive).
 - I **dati normativi** (obblighi, scadenze, reti) sono datati da
   `MANDATES_VERIFIED_AS_OF` e sono **guida operativa, non consulenza legale**:
   le regole si muovono, verificare presso l'autorità fiscale nazionale. Le parti

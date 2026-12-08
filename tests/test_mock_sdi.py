@@ -295,10 +295,14 @@ def test_file_level_controls():
     assert _codes(xml, filename=FILENAME, max_size=100) == ["00003"]
     assert _codes(b"<FatturaElettronica><non chiuso>") == ["00200"]
     assert _codes(b"<Altro/>") == ["00200"]
+    # The package no longer writes an SdI box as recipient (validate() refuses it
+    # with 00330), so the file the mock has to catch is written by hand.
     pec = _invoice(buyer=Party(name="Cliente Spa", vat_number="09876543217",
-                               pec="sdi01@pec.fatturapa.it",
+                               pec="clienti@pec.cliente.it",
                                address=Address("Via Verdi 9", "00100", "Roma", "RM")))
-    assert _codes(build_fattura_xml(pec)) == ["00330"]
+    sdi_box = _mutate(build_fattura_xml(pec), _set(
+        f"{HEADER}/DatiTrasmissione/PECDestinatario", "sdi01@pec.fatturapa.it"))
+    assert _codes(sdi_box) == ["00330"]
 
 
 def test_duplicates_need_memory_and_the_registry_is_it():

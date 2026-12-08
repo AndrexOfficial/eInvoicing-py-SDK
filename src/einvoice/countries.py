@@ -39,6 +39,7 @@ stale the same way.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -50,7 +51,7 @@ from .taxid import normalize_tax_id, validate_tax_id_full, validation_level
 
 if TYPE_CHECKING:  # pragma: no cover
     from .formats.base import InvoiceRenderer
-    from .models import Invoice
+    from .models import Advisory, Invoice
 
 __all__ = [
     "CountryProfile", "EInvoicingRegime", "FiscalRules", "EU_OSS_THRESHOLD",
@@ -259,6 +260,10 @@ class EInvoicingRegime:
     national_format: str | None = None
     #: Free-text operational note (deadlines, thresholds, gotchas).
     notes: str = ""
+    #: Renderer key a public-sector buyer takes when it is a national syntax
+    #: rather than a CIUS of UBL — ``"facturae"`` for Spain, where FACe reads
+    #: Facturae. :func:`renderer_for_country` picks it with ``b2g=True``.
+    b2g_standard: str | None = None
 
     @property
     def covered_by_this_package(self) -> bool:
@@ -343,16 +348,32 @@ class CountryProfile:
     # ── invoice rules ──────────────────────────────────────────────────
 
     def validate_invoice(self, invoice: Invoice) -> None:
-        """Country-specific checks for a seller of this country. Base: a valid
-        seller tax id when one is given, and *some* fiscal identifier."""
+        """Country-specific checks for a document issued in this country. Base:
+        a valid seller tax id when one is given, and *some* fiscal identifier.
+
+        The seller's number is checked against THIS country's rules only when
+        the seller is from here. A document the buyer issues (a TD17 for a
+        German supplier's services) runs on the Italian profile with a German
+        seller, and SdI does not validate a foreign identifier at all — up to
+        28 characters, «su cui il SdI non effettua controlli di validità»
+        (FAQ Agenzia delle Entrate, operazioni transfrontaliere).
+        """
         seller_id = invoice.seller.vat_number or invoice.seller.tax_code
-        if invoice.seller.vat_number and not self.validate_tax_id(invoice.seller.vat_number):
+        own_seller = (invoice.seller.country_code or "").upper() == self.code
+        if (invoice.seller.vat_number and own_seller
+                and not self.validate_tax_id(invoice.seller.vat_number)):
             raise ValidationError(
                 f"Cedente/Prestatore: {self.tax_id_label} '{invoice.seller.vat_number}' "
                 f"non valida per {self.code}"
             )
         if seller_id is None:
             raise ValidationError("Cedente/Prestatore: identificativo fiscale mancante")
+
+    def coded_advisories(self, invoice: Invoice) -> list[Advisory]:
+        """Findings with a code of their own, for rules a caller may want to
+        silence one by one (the plain :meth:`advisories` all come out as
+        ``"country"``). None by default."""
+        return []
 
     def advisories(self, invoice: Invoice) -> list[str]:
         """Non-fatal findings for :meth:`~einvoice.models.Invoice.check`."""
@@ -424,16 +445,122 @@ class _ItalyProfile(CountryProfile):
                 len(a.postcode) == 5 and a.postcode.isdigit()
             ):
                 raise ValidationError(f"{role}: CAP '{a.postcode}' non valido (5 cifre)")
+        doc_type = invoice.document_type.value
         for ln in invoice.lines:
             if ln.vat_rate == 0 and ln.nature is None:
                 raise ValidationError(
                     f"Riga '{ln.description}': aliquota 0 richiede una Natura IVA"
                 )
-            if ln.vat_rate > 0 and ln.nature is not None:
+            # 00401: TD16 is the one exception — the buyer integrating a
+            # reverse-charge invoice repeats the supplier's N6 code beside
+            # the rate it applies (Guida alla compilazione v1.10, TD16).
+            if ln.vat_rate > 0 and ln.nature is not None and doc_type != "TD16":
                 raise ValidationError(
-                    f"Riga '{ln.description}': Natura e aliquota > 0 sono mutuamente esclusive"
+                    f"Riga '{ln.description}': Natura e aliquota > 0 sono mutuamente esclusive "
+                    "(SdI scarta con codice 00401; solo il TD16 le ammette insieme)"
                 )
+            self._check_percentage(ln.vat_rate, f"Riga '{ln.description}'")
+        self._validate_funds(invoice)
         self._validate_sdi_content(invoice)
+
+    @staticmethod
+    def _check_percentage(rate: Decimal, where: str) -> None:
+        """00424: «il 10% si esprime come 10.00 e non come 0.10»."""
+        if Decimal("0") < rate < Decimal("1"):
+            raise ValidationError(
+                f"{where}: aliquota {rate} non espressa in percentuale (il 10% si scrive "
+                "10, non 0.10: SdI scarta con codice 00424)")
+
+    def _validate_funds(self, invoice: Invoice) -> None:
+        """The pension-fund block has the line's rules of its own (00413, 00414,
+        00415, 00424), and the model's defaults — rate 0, no nature — are
+        exactly the combination SdI refuses."""
+        for fund in invoice.funds:
+            where = f"Cassa previdenziale {fund.kind}"
+            if fund.vat_rate == 0 and fund.nature is None:
+                raise ValidationError(
+                    f"{where}: aliquota IVA 0 senza Natura (SdI scarta con codice 00413). "
+                    "Indicare vat_rate o la natura del contributo")
+            if fund.vat_rate > 0 and fund.nature is not None:
+                raise ValidationError(
+                    f"{where}: Natura con aliquota IVA {fund.vat_rate} (SdI scarta con codice "
+                    "00414)")
+            self._check_percentage(fund.vat_rate, where)
+            if fund.withheld and not invoice.withholdings:
+                raise ValidationError(
+                    f"{where}: contributo soggetto a ritenuta senza il blocco della ritenuta "
+                    "d'acconto (SdI scarta con codice 00415)")
+
+    @staticmethod
+    def _natures(invoice: Invoice) -> list:
+        """Every ``Natura`` the document will carry: lines, funds, and the
+        allowance lines that take their bucket's."""
+        found = [ln.nature for ln in invoice.lines if ln.nature is not None]
+        found += [f.nature for f in invoice.funds if f.nature is not None]
+        found += [n for n in (invoice.allowance_bucket(ac)[1]
+                              for ac in invoice.allowances_charges) if n is not None]
+        return found
+
+    def coded_advisories(self, invoice: Invoice) -> list[Advisory]:
+        """The Italian findings that carry a code of their own: dichiarazione
+        d'intento, imposta di bollo, note di variazione (art. 26) and the
+        integrations. See :mod:`einvoice.intent`, :mod:`einvoice.stamp_duty`,
+        :mod:`einvoice.variations`, :mod:`einvoice.integrations`."""
+        from .integrations import integration_advisories
+        from .intent import intent_advisories
+        from .stamp_duty import stamp_duty_advisories
+        from .variations import variation_advisories
+
+        out: list[Advisory] = []
+        for collect in (intent_advisories, stamp_duty_advisories, variation_advisories,
+                        integration_advisories):
+            out.extend(collect(invoice))
+        out.extend(self._legal_reference_advisories(invoice))
+        return out
+
+    #: The two decrees the testi unici replace from 1 January 2027, as they are
+    #: written in a reference («DPR 633/72», «D.P.R. 26 ottobre 1972, n. 633»,
+    #: «DPR 642/1972»), and the testi unici that replace them.
+    _REPEALED_DECREE = re.compile(r"\b(?:633|642)\s*/\s*(?:19)?72\b|\bn\.\s*(?:633|642)\b")
+    _TESTO_UNICO = re.compile(r"\b10\s*/\s*2026\b|\b123\s*/\s*2025\b|testo unico", re.I)
+
+    def _legal_reference_advisories(self, invoice: Invoice) -> list[Advisory]:
+        """``legal_reference_repealed``: a reference the caller wrote that cites
+        the DPR 633/72 or 642/72 on a document dated from 1 January 2027.
+
+        Both are repealed from that day (D.Lgs. 10/2026, art. 170; D.Lgs.
+        123/2025, art. 204) and the testi unici apply (art. 171; art. 205). The
+        package's own default texts follow the date by themselves; a text a
+        host stored — «Esente art. 10 n. 18 DPR 633/72» — is written as it is,
+        and this is the reminder. Never blocking: SdI does not read the text,
+        and «ex art. 10 DPR 633/72» beside the new article is a legitimate way
+        to write it (the Agenzia's own schema 1.2.4 does so).
+        """
+        from .enums import TESTO_UNICO_IVA_FROM
+        from .formats.fatturapa import _same_text
+        from .models import Advisory
+
+        if invoice.date < TESTO_UNICO_IVA_FROM:
+            return []
+        out: list[Advisory] = []
+        seen: set[str] = set()
+        for ln in invoice.lines:
+            text = (ln.exemption_reason or "").strip()
+            # The package's own default is rewritten by the renderer itself.
+            if (not text or text in seen or ln.nature is None
+                    or _same_text(text, ln.nature.default_exemption_reason)):
+                continue
+            seen.add(text)
+            if self._REPEALED_DECREE.search(text) and not self._TESTO_UNICO.search(text):
+                out.append(Advisory(
+                    "legal_reference_repealed",
+                    f"Riga '{ln.description}': il riferimento normativo «{text}» cita il DPR "
+                    f"633/72 o 642/72, i cui articoli sono abrogati dal "
+                    f"{TESTO_UNICO_IVA_FROM:%d/%m/%Y} e ripresi dai testi unici (IVA: D.Lgs. "
+                    "10/2026; bollo: D.Lgs. 123/2025). Ogni articolo del testo unico indica "
+                    "nel titolo la norma che riprende; lasciando vuoto exemption_reason il "
+                    f"pacchetto scrive {ln.nature.testo_unico_reason!r}."))
+        return out
 
     #: TipoDocumento for which SdI refuses a seller equal to the buyer (00471,
     #: specifiche tecniche 1.9: TD29 and the simplified invoice TD07 included).
@@ -452,11 +579,15 @@ class _ItalyProfile(CountryProfile):
         "TD16", "TD17", "TD18", "TD19", "TD20", "TD22", "TD23", "TD28", "TD29",
     })
 
-    #: The cap of the simplified invoice (art. 21-bis DPR 633/72; DM 10 May
-    #: 2019 raised it from 100 to 400 euro), VAT included.
+    #: The cap of the simplified invoice (art. 21-bis DPR 633/72, from 2027
+    #: art. 73 D.Lgs. 10/2026; DM 10 May 2019 raised it from 100 to 400 euro),
+    #: VAT included.
     SIMPLIFIED_LIMIT = Decimal("400")
     #: Regimes the cap does not apply to (SdI check 00460): forfettario and
-    #: the cross-border franchise regime.
+    #: the cross-border franchise regime. The specifiche 1.10 keep exactly
+    #: these two in 00460 («RF19 … o in regime transfrontaliero di Franchigia
+    #: IVA (RF20 …)»): RF21, the forfetario of the third sector, is capped
+    #: like every other regime (Allegato A v1.10, Appendice 1, read 08/12/2026).
     _SIMPLIFIED_UNCAPPED = frozenset({"RF19", "RF20"})
 
     def _validate_simplified(self, invoice: Invoice) -> None:
@@ -475,9 +606,12 @@ class _ItalyProfile(CountryProfile):
             raise ValidationError(
                 f"{doc_type}: la fattura semplificata non si emette verso la pubblica "
                 "amministrazione (il formato FSM10 è solo fra privati)")
+        managed = [ln for ln in invoice.lines if ln.management_data]
         for label, present in (("ritenuta d'acconto", invoice.withholdings),
                                ("cassa previdenziale", invoice.funds),
-                               ("dati di trasporto", invoice.transport)):
+                               ("dati di trasporto", invoice.transport),
+                               ("AltriDatiGestionali (dichiarazione d'intento, bollo non "
+                                "dovuto, documento commerciale…)", managed)):
             if present:
                 raise ValidationError(
                     f"{doc_type}: la fattura semplificata non prevede {label} — "
@@ -548,12 +682,42 @@ class _ItalyProfile(CountryProfile):
             raise ValidationError(
                 f"{doc_type}: cedente e cessionario devono essere lo stesso soggetto "
                 "(SdI scarta con codice 00472)")
-        # 00473: this profile only ever sees an Italian seller.
-        if doc_type in self._FOREIGN_SELLER_ONLY:
+        # 00473: TD17/18/19/28 integrate a FOREIGN supplier's invoice, TD29
+        # reports an Italian one. Since the buyer-issued types run on the
+        # buyer's profile this sees foreign sellers too.
+        seller_country = (invoice.seller.country_code or "").upper()
+        if doc_type in self._FOREIGN_SELLER_ONLY and seller_country == "IT":
             raise ValidationError(
                 f"{doc_type}: il cedente non può essere italiano — è il documento con "
                 "cui il cessionario italiano integra la fattura di un fornitore estero "
                 "(SdI scarta con codice 00473)")
+        if doc_type == "TD29" and seller_country != "IT":
+            raise ValidationError(
+                "TD29: la comunicazione per omessa o irregolare fatturazione riguarda un "
+                "cedente italiano (SdI scarta con codice 00473)")
+        # 00420: reverse charge and split payment exclude each other.
+        if invoice.resolved_exigibility() == "S":
+            reverse = [n.value for n in self._natures(invoice) if n.value.startswith("N6")]
+            if reverse:
+                raise ValidationError(
+                    f"Inversione contabile ({', '.join(sorted(set(reverse)))}) con scissione dei "
+                    "pagamenti: i due regimi non stanno insieme (SdI scarta con codice 00420)")
+        code, pec = invoice.resolved_recipient()
+        # 00313: «XXXXXXX» only for a buyer identified by a non-Italian VAT id.
+        # A foreign consumer needs an identifier in vat_number all the same
+        # (SdI does not check it: any code of up to 28 characters).
+        if code == "XXXXXXX" and not (
+                invoice.buyer.vat_number and (invoice.buyer.country_code or "IT") != "IT"):
+            raise ValidationError(
+                "CodiceDestinatario XXXXXXX: il cessionario deve avere un identificativo "
+                "fiscale estero in vat_number (IdPaese diverso da IT). Per un consumatore "
+                "estero indicare comunque un suo identificativo: SdI non lo verifica "
+                "(SdI scarta con codice 00313)")
+        # 00330: the PEC boxes of SdI itself cannot be a recipient.
+        if pec and pec.strip().lower().rsplit("@", 1)[-1] == "pec.fatturapa.it":
+            raise ValidationError(
+                f"PECDestinatario '{pec}': è una casella del Sistema di Interscambio "
+                "(sdixx@pec.fatturapa.it), non un destinatario (SdI scarta con codice 00330)")
         # 00474: an autofattura per splafonamento exists to add VAT.
         if doc_type == "TD21" and any(ln.vat_rate == 0 for ln in invoice.lines):
             raise ValidationError(
@@ -583,6 +747,34 @@ class _NoVatNatureProfile(CountryProfile):
                     f"Riga '{ln.description}': le Nature IVA italiane non si applicano "
                     f"a un venditore {self.code} (usare aliquota 0 per le righe esenti)"
                 )
+
+
+class _PolandProfile(CountryProfile):
+    """Poland — documents go to KSeF as FA(3) (:mod:`einvoice.formats.ksef`).
+
+    One finding of its own. The split-payment mechanism («mechanizm podzielonej
+    płatności», annotation ``P_18A``) is mandatory on an invoice above 15 000
+    PLN that covers goods or services of annex 15 of the VAT act (XSD FA(3),
+    annotation of ``P_18A``). Whether a line is in annex 15 is not something
+    an invoice records, so this is a question, never an error: an invoice above
+    the threshold without ``split_payment`` gets a rilievo.
+    """
+
+    #: «przekracza kwotę 15 000 zł» — strictly above.
+    SPLIT_PAYMENT_THRESHOLD = Decimal("15000")
+
+    def coded_advisories(self, invoice: Invoice) -> list[Advisory]:
+        from .models import Advisory
+
+        out = list(super().coded_advisories(invoice))
+        if (invoice.currency or "").upper() == "PLN" and not invoice.split_payment \
+                and invoice.total_document() > self.SPLIT_PAYMENT_THRESHOLD:
+            out.append(Advisory(
+                "pl_split_payment",
+                f"Fattura di {invoice.total_document()} PLN: oltre 15.000 PLN, se riguarda "
+                "beni o servizi dell'allegato 15 della legge IVA polacca serve il "
+                "meccanismo di pagamento diviso (Invoice.split_payment=True, campo P_18A)."))
+        return out
 
 
 # What the VAT identifier is actually called in each country, in the local
@@ -698,16 +890,23 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
     "NL": _eu("NL", regime=EInvoicingRegime(
         b2g="mandatory", customization=NLCIUS_CUSTOMIZATION,
         notes="B2G: NLCIUS via Peppol/Digipoort. B2B volontario.")),
-    "PL": _eu("PL", "PLN", regime=EInvoicingRegime(
+    # Polonia: il documento è FA(3) e va a KSeF (renderer "ksef", trasporto
+    # "ksef"). Date e regole verificate su ksef.podatki.gov.pl l'08/12/2026.
+    "PL": _PolandProfile(**{**vars(_eu("PL", "PLN", regime=EInvoicingRegime(
         network="ksef", b2g="mandatory", b2b="mandatory",
-        national_format="KSeF FA(3) XML",
         notes="KSeF 2.0 obbligatorio dal 2026-02-01 per chi nel 2024 ha superato "
-              "200 mln PLN di vendite, dal 2026-04-01 per tutti gli altri; fino "
-              "al 2026-12-31 chi fattura fuori da KSeF non oltre 10.000 PLN al "
-              "mese può ancora farlo. La struttura è FA(3), che NON è UBL: questo "
-              "pacchetto genera EN 16931 valido, ma per KSeF serve un "
-              "convertitore verso FA(3). (Verificato su ksef.podatki.gov.pl il "
-              "2026-12-04.)")),
+              "200 mln PLN di vendite (IVA compresa), dal 2026-04-01 per tutti gli "
+              "altri; fino al 2026-12-31 chi nel mese fattura non oltre 10.000 PLN "
+              "lordi può ancora farlo fuori da KSeF, e le fatture emesse con il "
+              "registratore di cassa restano fuori fino alla stessa data. Ricezione "
+              "via KSeF dal 2026-02-01. Fuori dall'obbligo: le fatture ai "
+              "consumatori (B2C, facoltative in KSeF) e i soggetti esteri senza "
+              "stabile organizzazione in Polonia. Il 2026 è un periodo transitorio "
+              "senza sanzioni. Modi offline24, offline (indisponibilità annunciata) "
+              "e di emergenza: la fattura FA(3) si invia dopo, con i codici QR "
+              "KOD I e KOD II. Questo pacchetto scrive FA(3) e lo invia (renderer e "
+              "trasporto 'ksef'). (Verificato su ksef.podatki.gov.pl il "
+              "2026-12-08.)"))), "default_standard": "ksef"}),
     "PT": _eu("PT", regime=EInvoicingRegime(
         b2g="mandatory",
         notes="B2G obbligatorio. Servono anche ATCUD + QR code e SAF-T (PT): "
@@ -720,11 +919,19 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
     "SK": _eu("SK"),
     "SI": _eu("SI"),
     "ES": _eu("ES", regime=EInvoicingRegime(
-        network="facturae", b2g="mandatory", b2b="phased",
-        national_format="Facturae 3.2.x XML",
-        notes="B2G via FACe in formato Facturae (XML nazionale, non UBL). "
-              "B2B in arrivo con la legge Crea y Crece; obblighi Verifactu/"
-              "TicketBAI separati.")),
+        network="facturae", b2g="mandatory", b2b="phased", b2g_standard="facturae",
+        notes="B2G: Facturae 3.2.x firmata XAdES verso FACe (Ley 25/2013, art. 4 e "
+              "5); renderer_for_country('ES', b2g=True) la scrive, einvoice.xades "
+              "la firma. B2B: Real Decreto 238/2026, obbligatoria 12 mesi dopo "
+              "l'entrata in vigore dell'Orden HAC/1028/2026 (6/10/2026) per chi ha "
+              "superato 8 milioni di volume d'affari, 24 mesi per gli altri: dal "
+              "6/10/2027 e dal 6/10/2028; sintassi UBL, CII, EDIFACT o Facturae, "
+              "copia UBL alla solución pública dell'AEAT col profilo AEAT, che "
+              "questo pacchetto non scrive. VERI*FACTU (RD 1007/2023, modificato "
+              "dal RDL 43/2026): sistemi adeguati entro il 6/10/2028, vedi "
+              "einvoice.verifactu. Fuori perimetro: SII, TicketBAI (Paesi Baschi) "
+              "e Navarra. (Verificato su BOE, AEAT e facturae.gob.es il "
+              "2026-12-08; docs/SPAIN.md.)")),
     "SE": _eu("SE", "SEK"),
 
     # ── United Kingdom ────────────────────────────────────────────────
@@ -815,15 +1022,19 @@ def renderer_for_country(
     Where the CIUS is mandatory between businesses as well (CIUS-RO for
     Romania) it is selected always. ``xrechnung=True`` is kept as an explicit
     override. ``standard`` forces a renderer outright (e.g. ``"cii"`` for
-    Factur-X / Chorus Pro).
+    Factur-X / Chorus Pro). Where the public sector reads a national syntax
+    instead of a CIUS — Facturae through FACe in Spain — ``b2g=True`` selects
+    it (:attr:`EInvoicingRegime.b2g_standard`).
     """
     from .formats.base import get_renderer
 
     profile = profile_for(country_code)
-    chosen = standard or profile.default_standard
+    chosen = (standard or (profile.regime.b2g_standard if b2g else None)
+              or profile.default_standard)
 
-    if chosen == "fatturapa":
-        return get_renderer("fatturapa", **kwargs)
+    if chosen in ("fatturapa", "facturae"):
+        # National syntaxes: no CustomizationID, no tax-scheme override.
+        return get_renderer(chosen, **kwargs)
 
     if xrechnung:
         kwargs.setdefault("customization", XRECHNUNG_CUSTOMIZATION)

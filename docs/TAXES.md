@@ -148,6 +148,155 @@ Come per le aliquote, un valore che il pacchetto non sa dichiarare è `None` e
 non un numero plausibile: `profile_for("US").fiscal_rules.retention_years` è
 `None` perché negli Stati Uniti la regola è statale.
 
+## Italia: bollo, dichiarazione d'intento, note di variazione (0.12.0)
+
+Tre regole italiane che stanno **dentro** il documento e che SdI non controlla
+(salvo l'invalidazione di una dichiarazione d'intento): sbagliarle produce un
+file accettato e un problema che si scopre dopo, a un controllo o in un elenco
+dell'Agenzia. Per questo diventano rilievi di `check()` con un codice proprio,
+mai errori di `validate()`.
+
+### L'imposta di bollo (`einvoice.stamp_duty`)
+
+Due euro sulle fatture senza IVA oltre 77,47 euro. Il modulo applica alla
+lettera i criteri con cui l'Agenzia compone ogni trimestre l'**elenco B**, le
+fatture che secondo lei dovevano portare il bollo e non lo portano (guida
+«L'imposta di bollo sulle fatture elettroniche», giugno 2026, riletta l'8
+dicembre 2026):
+
+| Condizione | Valore |
+|---|---|
+| Somma dei `PrezzoTotale` (o degli `Importo` nella semplificata) | oltre 77,47 € |
+| Almeno una riga con natura | N2.1, N2.2, N3.5, N3.6, N4 |
+| Nessuna riga con `TipoDato` | NB1, NB2, NB3 |
+| Tipo documento escluso | TD16, TD17, TD18, TD19, TD28 |
+| Regime del cedente escluso | RF05–RF11 |
+| Codice destinatario escluso | XXXXXXX |
+
+```python
+from einvoice import assess_stamp_duty, apply_stamp_duty, VatNature
+
+verdict = assess_stamp_duty(invoice)
+verdict.due          # True / False / None
+verdict.reason       # "due", "below_threshold", "mixed_below_threshold", …
+invoice = apply_stamp_duty(invoice)                       # DatiBollo, se dovuto
+invoice = apply_stamp_duty(invoice, recharge_nature=VatNature.EXCLUDED)
+```
+
+`due is None` vuol dire che la fonte non basta a decidere e decide il chiamante:
+la fattura verso un estero (`XXXXXXX`, che l'Agenzia non integra) e la fattura
+**mista**, dove tutte le righe insieme superano la soglia e le sole righe senza
+IVA no (l'Agenzia la mette in elenco B, e chi ritiene il bollo non dovuto la
+toglie). Le nature fuori dall'elenco (N1, N3.1–N3.4, N5, N6, N7) non fanno
+scattare nulla. La nota di credito si valuta come la fattura: i criteri non la
+escludono.
+
+Il **riaddebito** del bollo al cliente è una riga di 2 euro ad aliquota 0 con la
+natura che sceglie il chiamante: nessuna fonte primaria riletta qui la fissa, e
+il pacchetto non la indovina.
+
+Rilievi: `stamp_duty_missing` (dovuto e assente: l'Agenzia lo aggiunge
+d'ufficio), `stamp_duty_listed_by_agency` (caso misto), `stamp_duty_not_due`
+(dichiarato senza motivo: finisce nell'elenco A, che non si modifica, e si
+pagano 2 euro), `stamp_duty_amount` (importo diverso da 2 euro, che l'Agenzia
+conta comunque). I codici NB si scrivono come `ManagementData(StampDutyExemption.THIRD_SECTOR.value)`
+— e solo nella fattura ordinaria, perché la semplificata non ha il blocco.
+
+### La dichiarazione d'intento (`einvoice.intent`)
+
+L'esportatore abituale compra senza IVA (N3.5) dichiarandolo all'Agenzia, e il
+fornitore deve citare in fattura il protocollo della ricevuta (art. 1 c.1 lett.
+c DL 746/1983; dal 2027 art. 46 c.1 lett. b del testo unico IVA). Dal 2022 la
+forma è fissata dalle specifiche tecniche (1.9.1, campo 2.2.1.16):
+`AltriDatiGestionali` della riga, `TipoDato` `INTENTO`, protocollo e
+progressivo separati da «-» o «/» in `RiferimentoTesto`, data della ricevuta in
+`RiferimentoData`. Se la dichiarazione è stata invalidata SdI scarta con
+**00477**.
+
+```python
+from einvoice import IntentDeclaration, attach_intent, intent_usage
+
+di = IntentDeclaration("08060120341234567-000001", date(2026, 1, 12),
+                       amount=Decimal("50000"), year=2026)
+invoice = attach_intent(invoice, di)        # le righe N3.5 citano la dichiarazione
+usage = intent_usage(di, fatture_emesse)    # imponibile usato, note di credito sottratte
+usage.remaining, usage.exceeded, usage.before_receipt, usage.other_year
+```
+
+La dichiarazione riguarda «una sola operazione» con il suo importo o «una o più
+operazioni fino a concorrenza» di un importo, per un anno (istruzioni del
+modello DI, 2020): `single_operation`, `amount`, `year`. Rilievi di `check()`:
+`intent_missing`, `intent_protocol_format`, `intent_no_date`,
+`intent_after_invoice`, `intent_not_n35`, `intent_simplified`. L'anno non è un
+rilievo della singola fattura — una dichiarazione per il 2027 si presenta spesso
+a dicembre — ma `intent_usage` lo confronta, perché conosce la dichiarazione.
+
+### Le note di variazione (`einvoice.variations`)
+
+L'art. 26 DPR 633/72 — dal 1° gennaio 2027 l'art. 92 del testo unico IVA
+(D.Lgs. 10/2026, art. 171), stesso testo — distingue i motivi, e i motivi hanno
+conseguenze diverse sull'IVA. Il motivo diventa un dato facoltativo della nota:
+
+```python
+from einvoice import VariationReason
+
+note.variation = VariationReason.LATER_AGREEMENT
+note.variation_event_date = None            # la data della procedura, per i mancati pagamenti
+```
+
+| Motivo | Comma (art. 26 / art. 92 TU) | Conseguenza codificata |
+|---|---|---|
+| nullità, annullamento, revoca, risoluzione, rescissione | c.2 / c.2 | detrazione dell'IVA stornata |
+| abbuoni e sconti previsti dal contratto | c.2 / c.2 | idem |
+| sopravvenuto accordo; inesattezza della fatturazione | c.3 / c.3 | **non oltre un anno** dall'operazione |
+| mancato pagamento: procedura concorsuale | c.3-bis a / c.4 a | dalla data della procedura; il cessionario non registra (c.5) |
+| mancato pagamento: esecuzione infruttuosa | c.3-bis b / c.4 b | dalla data in cui è infruttuosa |
+| variazione in aumento | c.1 / c.1 | sempre, con nota di debito |
+
+Rilievi: `variation_after_one_year` (nota di credito con IVA per accordo o
+inesattezza oltre un anno dalla fattura collegata più recente: il termine si
+misura dalla fattura, quindi il rilievo può tacere su un caso al limite ma non
+scatta mai su una nota ancora nei termini), `variation_before_event`,
+`variation_direction`, `variation_not_a_correction`. Non codificato: il termine
+ultimo per la detrazione (che dipende dalla dichiarazione annuale dell'anno
+dell'evento) e cosa scrivere su una nota oltre l'anno. Le etichette dei motivi,
+per una tendina, sono nel catalogo (`variation_reason.<valore>`, 31 lingue).
+
+### Dal 1° gennaio 2027
+
+Il DPR 633/1972 è sostituito dal testo unico IVA (D.Lgs. 19 gennaio 2026, n. 10)
+e il DPR 642/1972 dal testo unico dei tributi indiretti (D.Lgs. 1 agosto 2025,
+n. 123): Normattiva mostra i due DPR «abrogati» dal 1° gennaio 2027. Le regole
+di questi moduli non cambiano — l'art. 92 del testo unico riprende l'art. 26, e
+le specifiche tecniche 1.10 (utilizzabili dall'11 gennaio 2027, schema 1.2.4)
+cambiano solo le descrizioni e aggiungono il regime RF21. Quello che cambia è il
+testo dei riferimenti normativi scritti nei documenti, e dalla 0.12.0 segue la
+data del documento:
+
+```python
+from datetime import date
+from einvoice import VatNature, TESTO_UNICO_IVA_FROM   # date(2027, 1, 1)
+
+VatNature.EXEMPT.exemption_reason_on(date(2026, 12, 31))  # "Esente art. 10 DPR 633/72"
+VatNature.EXEMPT.exemption_reason_on(date(2027, 1, 1))    # "Esente art. 37 D.Lgs. 10/2026"
+VatNature.NOT_TAXABLE_DECLARATION_INTENT.testo_unico_reason
+# "Non imponibile - dichiarazione d'intento art. 45 c.1 lett. d D.Lgs. 10/2026"
+```
+
+La tabella completa natura per natura, con l'articolo del testo unico e la norma
+che riprende (l'intestazione di ogni articolo del D.Lgs. 10/2026 la dichiara), è
+in [FATTURAPA.md](FATTURAPA.md#riferimenti-normativi-dal-1-gennaio-2027). Per
+il bollo: il pagamento in modo virtuale (art. 15 DPR 642/72) è l'**art. 150**
+del D.Lgs. 123/2025, il bollo sulle fatture elettroniche (art. 12-novies DL
+34/2019) l'**art. 152**, la tariffa è l'allegato 3 (art. 139); i DPR sono
+abrogati dall'art. 204 e il testo unico si applica dal 1° gennaio 2027 (art.
+205). Normattiva, letto l'8 dicembre 2026. Il renderer FatturaPA non scrive
+testi sul bollo (`DatiBollo` ha solo `BolloVirtuale` e l'importo), quindi lì non
+c'è niente da spostare.
+
+Un testo che un prodotto ha salvato e che cita ancora il DPR su un documento del
+2027 è scritto com'è: `check()` lo segnala con `legal_reference_repealed`.
+
 ## Gli Stati Uniti sono un caso a parte
 
 Non c'è IVA federale. La sales tax è statale e locale, varia per giurisdizione e

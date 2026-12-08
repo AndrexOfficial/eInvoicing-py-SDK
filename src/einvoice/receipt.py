@@ -107,14 +107,34 @@ class ReceiptKind(str, Enum):
 
 @dataclass
 class ReceiptPayment:
-    """Una tranche di incasso. Uno scontrino può averne più d'una."""
+    """Una tranche di incasso. Uno scontrino può averne più d'una.
+
+    Oltre al metodo e all'importo (IVA inclusa) una tranche può dire:
+
+    * ``count`` — quanti titoli: i buoni pasto ricevuti, che i corrispettivi
+      giornalieri trasmettono come ``NumeroTicket`` (Tipi dati 7.1, 4.2.5.2);
+    * ``vat_rate`` — a quale aliquota dello scontrino appartiene, quando non è
+      ripartita su tutte in proporzione: un buono pasto paga il pasto, non la
+      bottiglia al 22%;
+    * ``reference`` — il codice del buono riscattato o il numero dell'acconto o
+      della caparra, perché chi rilegge sappia da dove vengono quei soldi.
+    """
 
     method: PosPaymentMethod
     amount: Decimal
+    count: int | None = None
+    vat_rate: Decimal | None = None
+    reference: str | None = None
 
     def __post_init__(self) -> None:
         self.method = PosPaymentMethod(self.method)
         self.amount = D(self.amount)
+        if self.vat_rate is not None:
+            self.vat_rate = D(self.vat_rate)
+        if self.count is not None and int(self.count) != self.count:
+            raise ValidationError(f"Numero di titoli non intero: {self.count!r}")
+        if self.count is not None:
+            self.count = int(self.count)
 
 
 @dataclass
@@ -156,6 +176,16 @@ class CommercialDocument:
     #: Codice fiscale o partita IVA del cliente, quando lo chiede: è lo
     #: «scontrino parlante» che rende detraibile una spesa.
     customer_tax_id: str | None = None
+    #: Le mance: ciò che il cliente lascia **in più**, per liberalità, anche
+    #: pagandolo con la carta insieme al conto. Non sono corrispettivo — la base
+    #: imponibile è ciò che è dovuto secondo il contratto (art. 13 c.1 DPR
+    #: 633/72, dal 2027 art. 27 del testo unico IVA) e la legge chiama la mancia
+    #: «liberalità» destinata ai lavoratori (L. 197/2022, art. 1 c.58) — quindi
+    #: stanno fuori dal totale, dall'imponibile e dall'IVA, ma restano nei soldi
+    #: incassati: :func:`~einvoice.commerce.daily_takings` le somma al loro mezzo
+    #: di pagamento e le riporta a parte. Un coperto o un «servizio» che il
+    #: cliente deve pagare non è una mancia: è una riga.
+    tips: list[ReceiptPayment] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.kind = ReceiptKind(self.kind)
@@ -211,6 +241,18 @@ class CommercialDocument:
                                         tax=q2(gross - taxable), nature=nature))
         return summaries
 
+    def gross_by_rate(self) -> dict[tuple[Decimal, VatNature | None], Decimal]:
+        """Il lordo di ogni aliquota (e natura), nell'ordine in cui compaiono.
+
+        È la cifra da cui la cassa scorpora: imponibile più imposta di
+        :meth:`vat_summary`, aliquota per aliquota.
+        """
+        return {(s.vat_rate, s.nature): q2(s.taxable + s.tax) for s in self.vat_summary()}
+
+    def tips_total(self) -> Decimal:
+        """Le mance, fuori dal totale del documento."""
+        return q2(sum((t.amount for t in self.tips), Decimal("0")))
+
     def taxable_total(self) -> Decimal:
         return q2(sum((s.taxable for s in self.vat_summary()), Decimal("0")))
 
@@ -250,6 +292,8 @@ class CommercialDocument:
 
         Si annulla un documento emesso per errore: tutte le righe, lo stesso
         totale, e i soldi tornano come erano arrivati (salvo ``payments``).
+        Le mance non passano sull'annullo: non erano corrispettivo, e se vanno
+        restituite è un movimento di cassa, non un documento.
         Per la merce che torna indietro dopo una vendita vera c'è
         :meth:`return_document`.
         """
@@ -473,6 +517,13 @@ def receipt_lines(doc: CommercialDocument, width: int = DEFAULT_WIDTH,
             out.append(_row(label, _money(payment.amount), width))
         if doc.change() > 0:
             out.append(_row(t("receipt.change"), _money(doc.change()), width))
+    if doc.tips:
+        # Sotto i pagamenti e fuori dal totale: la mancia non è corrispettivo,
+        # e stamparla sopra il totale la farebbe leggere come parte del conto.
+        out.append("")
+        for tip in doc.tips:
+            label = f'{t("receipt.tip")} {t(f"pos_method.{tip.method.value}")}'
+            out.append(_row(label, _money(tip.amount), width))
 
     out.append(rule)
     out.append(_row(f'{t("doc.number")} {doc.number}',
@@ -565,6 +616,9 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
         ))
 
     if doc.kind is ReceiptKind.SALE and doc.payments and doc.paid() < doc.total():
+        # Le tranche non incassate (non riscosso, omaggio, sconto a pagare,
+        # buoni, acconti) chiudono il conto quanto i contanti: stanno già in
+        # ``paid()``, e qui conta che il conto sia chiuso.
         out.append(Advisory(
             "receipt_underpaid",
             f"Incassato {_money(doc.paid())} a fronte di {_money(doc.total())}: "
@@ -611,5 +665,48 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
             "Documento dichiarato fiscale ma senza matricola del registratore: "
             "un documento commerciale valido esce da un dispositivo omologato, "
             "e la matricola è come si dimostra quale.",
+        ))
+    out.extend(_tender_advisories(doc))
+    return out
+
+
+def _tender_advisories(doc: CommercialDocument) -> list[Advisory]:
+    """Rilievi sui modi di chiudere il conto che non sono contanti o carta."""
+    out: list[Advisory] = []
+    vouchers = [p for p in doc.payments if p.method is PosPaymentMethod.MEAL_VOUCHER]
+    if any(p.count is None for p in vouchers):
+        out.append(Advisory(
+            "receipt_meal_voucher_count",
+            "Buoni pasto senza il numero dei titoli: i corrispettivi giornalieri "
+            "trasmettono anche quanti buoni sono stati ricevuti (NumeroTicket, Tipi "
+            "dati per i corrispettivi 7.1, campo 4.2.5.2).",
+        ))
+    voucher_total = q2(sum((p.amount for p in vouchers), Decimal("0")))
+    if vouchers and voucher_total > doc.total():
+        out.append(Advisory(
+            "receipt_meal_voucher_exceeds_total",
+            f"Buoni pasto per {_money(voucher_total)} su un documento da "
+            f"{_money(doc.total())}: un buono pasto non dà resto.",
+        ))
+    gross = doc.gross_by_rate()
+    rates = {rate for rate, _nature in gross}
+    for payment in doc.payments:
+        if payment.vat_rate is not None and payment.vat_rate not in rates:
+            out.append(Advisory(
+                "receipt_payment_rate_missing",
+                f"Una tranche di {_money(payment.amount)} è attribuita all'aliquota "
+                f"{payment.vat_rate:g}%, che sul documento non c'è: verrà ripartita "
+                "sulle aliquote presenti.",
+            ))
+    if doc.tips and doc.kind.reverses:
+        out.append(Advisory(
+            "receipt_tip_on_reversal",
+            "Mance su un reso o un annullo: la mancia non è corrispettivo e non si "
+            "rettifica con un documento commerciale.",
+        ))
+    if any(t.amount <= 0 for t in doc.tips):
+        out.append(Advisory(
+            "receipt_tip_not_positive",
+            "Mancia a zero o negativa: una mancia è una somma lasciata in più.",
         ))
     return out

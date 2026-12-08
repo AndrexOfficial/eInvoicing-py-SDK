@@ -7,7 +7,10 @@ from .base import Transport, TransportConfig
 from .fattureincloud import FattureInCloudTransport, FattureInCloudXmlTransport
 from .file_export import FileExportTransport
 from .generic_hub import GenericHubTransport
+from .ksef import KsefTransport
+from .pec import PecTransport
 from .peppol import PeppolTransport
+from .sdicoop import SdiCoopTransport
 from .zucchetti import ZucchettiTransport
 
 _REGISTRY: dict[str, type[Transport]] = {
@@ -21,7 +24,15 @@ _REGISTRY: dict[str, type[Transport]] = {
     "aruba": ArubaTransport,
     "zucchetti": ZucchettiTransport,
     "peppol": PeppolTransport,
+    # Polonia: KSeF 2.0, sessione interattiva con token KSeF (FA(3) cifrata).
+    "ksef": KsefTransport,
     "sdi": FattureInCloudTransport,  # default SdI channel = via provider; override as needed
+    # Direct to SdI, no intermediary: PEC from the customer's own mailbox
+    # (free, no accreditation) and SdICoop (SOAP on mutual TLS, accredited
+    # channels only). See docs/SDI.md.
+    "pec": PecTransport,
+    "sdi_pec": PecTransport,
+    "sdicoop": SdiCoopTransport,
     # Intermediaries with no bespoke adapter. They share one REST shape, so they
     # run on the configurable hub rather than on vendor modules written against
     # contracts we cannot test — see ``generic_hub`` for the ``extra`` knobs.
@@ -42,6 +53,8 @@ _REGISTRY: dict[str, type[Transport]] = {
 _LAZY: dict[str, str] = {
     "mock": "einvoice.mock.transport:MockTransport",
     "sandbox": "einvoice.mock.transport:MockTransport",
+    # Spagna: registri VERI*FACTU all'AEAT (SOAP su TLS con certificato).
+    "verifactu": "einvoice.transport.verifactu:VerifactuTransport",
 }
 
 

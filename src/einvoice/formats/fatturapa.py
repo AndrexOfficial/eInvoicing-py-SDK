@@ -5,8 +5,10 @@ ritenuta d'acconto, bollo virtuale, cassa previdenziale, sconto/maggiorazione
 di documento e di linea, codice articolo, periodo di competenza, natura IVA
 con riferimento normativo, esigibilità (immediata/differita/split payment),
 arrotondamento, art. 73, riferimenti (ordine/contratto/fatture collegate/DDT),
-dati di trasporto (fattura accompagnatoria) e allegati. Element ORDER follows
-the XSD sequence (schema 1.2.3, specifiche tecniche 1.9).
+dati di trasporto (fattura accompagnatoria), allegati, ``AltriDatiGestionali``
+di riga e ``SoggettoEmittente`` per i documenti che emette il cessionario.
+Element ORDER follows the XSD sequence (schema 1.2.3, specifiche tecniche 1.9.1;
+the sequences of schema 1.2.4, specifiche 1.10, are the same).
 
 What the schema and SdI demand beyond the element order, and this renderer
 enforces instead of leaving to a *scarto* days later:
@@ -30,18 +32,36 @@ number, no Provincia.
 
 The output is NOT signed; SDI requires a CAdES ``.xml.p7m`` (the transport /
 signer adds it).
+
+**Which schema.** From 11 January 2027 SdI accepts the specifiche tecniche
+1.10, schema 1.2.4 (fattura semplificata FSM10 1.0.3); before that day, 1.2.3
+(FSM10 1.0.2). The file does not name its schema — same root, same namespace,
+``versione`` is still ``FPR12``/``FPA12`` — and SdI checks the format when it
+receives the file, so the choice follows the **transmission** date:
+``transmission_date`` (today when not given) picks
+:meth:`~einvoice.enums.FatturaPASchema.for_transmission`, and ``schema`` forces
+one. 1.2.4 only adds the regime RF21, so a file for 1.2.3 stays valid after the
+switch; RF21 is refused, with the reason, when the file is for 1.2.3.
+
+**Which law the references cite.** The default ``RiferimentoNormativo`` of a
+zero-rated summary follows the date of the *document*: DPR 633/72 up to 31
+December 2026, the testo unico IVA (D.Lgs. 10/2026) from 1 January 2027
+(:meth:`~einvoice.enums.VatNature.exemption_reason_on`). A text the caller
+wrote is written as it is.
 """
 from __future__ import annotations
 
 import base64
 import re
+from datetime import date
 from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from ..enums import TESTO_UNICO_IVA_FROM, FatturaPASchema, VatNature
 from ..errors import RenderError, ValidationError
-from ..models import Address, Carrier, Invoice, LineItem, Party, TransportDetails
+from ..models import Address, Carrier, Invoice, LineItem, Party, TransportDetails, VatSummary
 from ..money import D, fmt2, fmt6, fmt_rate
 from ..naming import sdi_filename
 from .base import InvoiceRenderer, RenderedDocument, require_invoice
@@ -223,6 +243,38 @@ def _line_discounts(ln: LineItem) -> list[tuple[str, Decimal]]:
     return [("MG" if d.is_charge else "SC", D(d.amount) / per) for d in ln.discounts]
 
 
+def _altri_dati_gestionali(det: ET.Element, ln: LineItem, number: int) -> None:
+    """``AltriDatiGestionali`` (2.2.1.16): the last children of the line.
+
+    ``TipoDato`` is String10 (Basic Latin), ``RiferimentoTesto`` String60Latin,
+    ``RiferimentoNumero`` Amount8Decimal (eleven integer digits at most) — a
+    value that does not fit is an error that names the line, not a file SdI
+    discards with 00200.
+    """
+    for data in ln.management_data:
+        block = _el(det, "AltriDatiGestionali")
+        _txt(block, "TipoDato", data.kind, field=f"Riga {number}: TipoDato",
+             max_len=10, ascii_only=True)
+        _txt(block, "RiferimentoTesto", data.text, field=f"Riga {number}: RiferimentoTesto",
+             max_len=60, required=False)
+        if data.number is not None:
+            value = _fmt_amount8(data.number)
+            if len(value.lstrip("-").split(".", 1)[0]) > 11:
+                raise ValidationError(
+                    f"Riga {number}: RiferimentoNumero {data.number} oltre le 11 cifre intere "
+                    "ammesse")
+            _el(block, "RiferimentoNumero", value)
+        if data.date is not None:
+            _el(block, "RiferimentoData", data.date.isoformat())
+
+
+def _writes_nature(rate: Decimal, nature: Any, doc_type: str) -> bool:
+    """``Natura`` goes with a zero rate — and, in TD16 only, beside the rate:
+    the buyer integrating a reverse-charge invoice repeats its N6 code (SdI
+    00401/00430 admit it on that type alone)."""
+    return nature is not None and (rate == 0 or doc_type == "TD16")
+
+
 def _check_line_total(number: int, ln: LineItem, price: str, qty: str,
                       discounts: list[tuple[str, str]], total: str) -> None:
     """SdI check 00423, recomputed on the strings actually written.
@@ -244,25 +296,135 @@ def _check_line_total(number: int, ln: LineItem, price: str, qty: str,
         )
 
 
+def _require_an_italian_party(invoice: Invoice) -> None:
+    """00476: a FatturaPA with neither party identified as Italian.
+
+    The renderer can be chosen explicitly for any seller, and the profile that
+    validated the invoice is then the seller's own, which knows nothing of SdI.
+    """
+    countries = {(invoice.seller.country_code or "").upper(),
+                 (invoice.buyer.country_code or "").upper()}
+    if "IT" not in countries:
+        raise ValidationError(
+            f"FatturaPA con cedente {invoice.seller.country_code} e cessionario "
+            f"{invoice.buyer.country_code}: almeno uno dei due deve essere italiano (SdI "
+            "scarta con codice 00476). Per due parti estere usare UBL o CII.")
+
+
+def fatturapa_schema_for(transmission_date: date | None = None) -> FatturaPASchema:
+    """The schema a file transmitted on ``transmission_date`` is written for.
+
+    Today when no date is given: the renderer writes a file to send it, and
+    SdI checks it on arrival. A file prepared today and sent on another day is
+    the case for the explicit date (or for ``schema=`` on the renderer).
+    """
+    return FatturaPASchema.for_transmission(transmission_date or date.today())
+
+
+def _resolve_schema(schema: FatturaPASchema | str | None,
+                    transmission_date: date | None) -> FatturaPASchema:
+    if schema is None:
+        return fatturapa_schema_for(transmission_date)
+    try:
+        return FatturaPASchema(getattr(schema, "value", schema))
+    except ValueError:
+        known = ", ".join(s.value for s in FatturaPASchema)
+        raise RenderError(f"Schema FatturaPA sconosciuto: {schema!r}. Disponibili: {known}") \
+            from None
+
+
+def _require_regime_of_schema(regime: str, schema: FatturaPASchema) -> None:
+    """The ``RegimeFiscale`` the schema of the file admits.
+
+    The profile accepts every regime the package knows; only here is it known
+    which schema the file is for. RF21 written for 1.2.3 is a file SdI
+    discards with 00200 — before 11 January 2027, the only schema it has.
+    """
+    if regime in schema.tax_regimes:
+        return
+    newer = [s for s in FatturaPASchema if regime in s.tax_regimes]
+    if newer:
+        first = newer[0]
+        raise ValidationError(
+            f"Cedente/Prestatore: RegimeFiscale {regime} non è ammesso dallo schema "
+            f"{schema.value} (specifiche {schema.specifications}): lo introduce lo schema "
+            f"{first.value} (specifiche {first.specifications}), che SdI accetta dal "
+            f"{first.usable_from:%d/%m/%Y}. Prima di quella data SdI scarta il file con "
+            "codice 00200; per un file trasmesso da quel giorno indicare transmission_date "
+            f"o schema='{first.value}'.")
+    raise ValidationError(f"Cedente/Prestatore: RegimeFiscale '{regime}' non valido")
+
+
+def _riferimento_normativo(vs: VatSummary, day: date) -> str | None:
+    """The ``RiferimentoNormativo`` of a summary, citing the law of ``day``.
+
+    The package's own default (:attr:`VatNature.default_exemption_reason`,
+    DPR 633/72) is swapped for the one of the document's date — also when it
+    reaches here as a line's explicit text, which is how a credit note or a
+    balance invoice copies it from the document it follows, or as read back
+    from a file (where the dashes are already Latin-1). Anything else is the
+    caller's text, written as it is.
+    """
+    reason = vs.exemption_reason
+    if vs.nature is not None and reason is not None and _same_text(
+            reason, vs.nature.default_exemption_reason):
+        return vs.nature.exemption_reason_on(day)
+    return reason
+
+
+def legal_reference_on(reason: str | None, nature: VatNature | None, day: date) -> str | None:
+    """``reason`` for a UBL or CII document dated ``day``: the package's default
+    text moves to the testo unico from 2027, as :func:`_riferimento_normativo`
+    does for FatturaPA; before 2027 every text is written as it was."""
+    if reason is None or nature is None or day < TESTO_UNICO_IVA_FROM:
+        return reason
+    return _riferimento_normativo(
+        VatSummary(Decimal("0"), Decimal("0"), Decimal("0"), nature, reason), day)
+
+
+def _same_text(a: str, b: str) -> bool:
+    """Equal once written: the comparison FatturaPA itself would make."""
+    try:
+        return (to_latin(a, field="RiferimentoNormativo", required=False)
+                == to_latin(b, field="RiferimentoNormativo", required=False))
+    except ValidationError:
+        return False
+
+
 def build_fattura_xml(
     invoice: Invoice,
     *,
     progressivo_invio: str = "00001",
     transmitter: tuple[str, str] | None = None,
+    schema: FatturaPASchema | str | None = None,
+    transmission_date: date | None = None,
 ) -> bytes:
-    """Render ``invoice`` to FatturaPA 1.2 XML bytes."""
+    """Render ``invoice`` to FatturaPA 1.2 XML bytes.
+
+    ``schema`` (``"1.2.3"``, ``"1.2.4"`` or a :class:`FatturaPASchema`) forces
+    the schema the file is written for; otherwise ``transmission_date`` —
+    today when not given — picks the one SdI accepts that day (see the module
+    docstring).
+    """
     require_invoice(invoice, "FatturaPA")
     if invoice.document_type.value in _SIMPLIFIED_ONLY:
         # TD07–TD09 exist only in the SIMPLIFIED invoice format (FSM10, a
         # different schema): the ordinary FPR12/FPA12 schema does not list
         # them. The type decides the schema, so the caller does not have to.
         return build_simplified_fattura_xml(
-            invoice, progressivo_invio=progressivo_invio, transmitter=transmitter)
+            invoice, progressivo_invio=progressivo_invio, transmitter=transmitter,
+            schema=schema, transmission_date=transmission_date)
+    chosen = _resolve_schema(schema, transmission_date)
     invoice.validate()
+    _require_an_italian_party(invoice)
+    _require_regime_of_schema(invoice.seller.tax_regime, chosen)
     code, pec = invoice.resolved_recipient()
-    tx_country, tx_code = transmitter or (invoice.seller.country_code,
-                                          invoice.seller.normalized_vat())
+    # The issuer transmits by default: for an integration that is the Italian
+    # buyer, never the foreign supplier whose number SdI cannot even check.
+    issuer = invoice.issuer()
+    tx_country, tx_code = transmitter or (issuer.country_code, issuer.normalized_vat())
     esigibilita = invoice.resolved_exigibility()
+    doc_type = invoice.document_type.value
 
     root = ET.Element(
         f"{{{FATTURAPA_NS}}}FatturaElettronica",
@@ -337,6 +499,11 @@ def build_fattura_xml(
     # made every invoice to a customer with an email a file SdI discards (00200), while the
     # parser read it back and the round-trip test called FatturaPA lossless. The buyer's address
     # for delivery is `PECDestinatario`/`CodiceDestinatario`; the email stays in UBL/CII (BG-9).
+
+    # «Nei casi di documenti emessi da un soggetto diverso dal cedente/prestatore va valorizzato»
+    # (specifiche 1.9.1, 1.6): the integrations and self-invoices the buyer writes say so.
+    if invoice.issued_by_buyer:
+        _el(header, "SoggettoEmittente", "CC")
 
     # ── Body ──────────────────────────────────────────────────────────
     body = _el(root, "FatturaElettronicaBody")
@@ -450,8 +617,9 @@ def build_fattura_xml(
         _el(det, "PrezzoTotale", total)
         _check_line_total(i, ln, price, qty, written, total)
         _el(det, "AliquotaIVA", fmt_rate(ln.vat_rate))
-        if ln.vat_rate == 0 and ln.nature:
+        if ln.nature is not None and _writes_nature(ln.vat_rate, ln.nature, doc_type):
             _el(det, "Natura", ln.nature.value)
+        _altri_dati_gestionali(det, ln, i)
 
     # A document-level allowance or charge becomes a LINE of its own, typed
     # `TipoCessionePrestazione` SC (sconto) or AC (spesa accessoria).
@@ -477,19 +645,20 @@ def build_fattura_xml(
         _el(det, "PrezzoUnitario", fmt6(ac.signed))
         _el(det, "PrezzoTotale", fmt2(ac.signed))
         _el(det, "AliquotaIVA", fmt_rate(rate))
-        if rate == 0 and nature:
+        if nature is not None and _writes_nature(rate, nature, doc_type):
             _el(det, "Natura", nature.value)
 
     for vs in invoice.vat_summary():
         riep = _el(beni, "DatiRiepilogo")
         _el(riep, "AliquotaIVA", fmt_rate(vs.vat_rate))
-        if vs.vat_rate == 0 and vs.nature:
+        if vs.nature is not None and _writes_nature(vs.vat_rate, vs.nature, doc_type):
             _el(riep, "Natura", vs.nature.value)
         _el(riep, "ImponibileImporto", fmt2(vs.taxable))
         _el(riep, "Imposta", fmt2(vs.tax))
         _el(riep, "EsigibilitaIVA", esigibilita)
-        if vs.nature and vs.exemption_reason:
-            _txt(riep, "RiferimentoNormativo", vs.exemption_reason,
+        reference = _riferimento_normativo(vs, invoice.date)
+        if vs.nature and reference:
+            _txt(riep, "RiferimentoNormativo", reference,
                  field="Riferimento normativo", max_len=100)
 
     if invoice.payments:
@@ -594,14 +763,19 @@ def build_simplified_fattura_xml(
     *,
     progressivo_invio: str = "00001",
     transmitter: tuple[str, str] | None = None,
+    schema: FatturaPASchema | str | None = None,
+    transmission_date: date | None = None,
 ) -> bytes:
-    """Render ``invoice`` as a *fattura semplificata* (schema FSM10 1.0.2).
+    """Render ``invoice`` as a *fattura semplificata* (schema FSM10 1.0.2, or
+    1.0.3 for files transmitted from 11 January 2027: ``schema`` and
+    ``transmission_date`` as in :func:`build_fattura_xml`, where ``"1.2.4"``
+    stands for the specifiche 1.10 that publish FSM10 1.0.3).
 
     For ``TD07`` (invoice), ``TD08`` (credit note) and ``TD09`` (debit note).
     It is the invoice a shop or a restaurant issues at the till: up to 400 euro
     VAT included, and the customer identified by a VAT number or a codice
     fiscale alone — name and address are written when known, and are not
-    required (art. 21-bis DPR 633/72).
+    required (art. 21-bis DPR 633/72; from 2027 art. 73 D.Lgs. 10/2026).
 
     Each line becomes one ``DatiBeniServizi`` block: the description, the
     amount with the VAT inside, the rate. See :func:`_gross_amounts` for why
@@ -612,7 +786,10 @@ def build_simplified_fattura_xml(
         raise RenderError(
             f"{invoice.document_type.value} non è un tipo della fattura semplificata: "
             "usare TD07, TD08 o TD09 (oppure einvoice.documents.simplified_invoice).")
+    chosen = _resolve_schema(schema, transmission_date)
     invoice.validate()
+    _require_an_italian_party(invoice)
+    _require_regime_of_schema(invoice.seller.tax_regime, chosen)
     code, pec = invoice.resolved_recipient()
     tx_country, tx_code = transmitter or (invoice.seller.country_code,
                                           invoice.seller.normalized_vat())
@@ -717,28 +894,43 @@ def build_simplified_fattura_xml(
 
 
 class FatturaPARenderer(InvoiceRenderer):
+    """FatturaPA (and the simplified FSM10 for TD07–TD09).
+
+    ``schema`` forces the schema of the file (``"1.2.3"`` or ``"1.2.4"``);
+    without it ``transmission_date`` — today when ``None`` — picks the one SdI
+    accepts on the day the file is sent (:func:`fatturapa_schema_for`).
+    """
+
     standard = "fatturapa"
 
     def __init__(self, *, progressivo_invio: str = "00001",
-                 transmitter: tuple[str, str] | None = None):
+                 transmitter: tuple[str, str] | None = None,
+                 schema: FatturaPASchema | str | None = None,
+                 transmission_date: date | None = None):
         self.progressivo_invio = progressivo_invio
         self.transmitter = transmitter
+        self.schema = schema
+        self.transmission_date = transmission_date
 
     def render(self, invoice: Invoice) -> RenderedDocument:
         xml = build_fattura_xml(
-            invoice, progressivo_invio=self.progressivo_invio, transmitter=self.transmitter
+            invoice, progressivo_invio=self.progressivo_invio, transmitter=self.transmitter,
+            schema=self.schema, transmission_date=self.transmission_date,
         )
         # An IT seller always has a P.IVA (the profile enforces it), but this
         # renderer can be selected explicitly for a foreign seller — and a
         # missing number used to be stringified straight into the name as
-        # "ITNone_00001.xml".
-        seller_id = invoice.seller.normalized_vat() or invoice.seller.tax_code
+        # "ITNone_00001.xml". The name is the ISSUER's: the Italian buyer of a
+        # TD17 sends it, and naming it after the German supplier would make
+        # that supplier's number the key of the buyer's progressivo.
+        issuer = invoice.issuer()
+        seller_id = issuer.normalized_vat() or issuer.tax_code
         if not seller_id:
             raise ValidationError(
-                "FatturaPA: il cedente deve avere P.IVA o codice fiscale per "
+                "FatturaPA: chi emette il documento deve avere P.IVA o codice fiscale per "
                 "comporre il nome file di trasmissione SdI"
             )
         filename = sdi_filename(
-            invoice.seller.country_code, seller_id, self.progressivo_invio
+            issuer.country_code, seller_id, self.progressivo_invio
         )
         return RenderedDocument("fatturapa", xml, "application/xml", filename)

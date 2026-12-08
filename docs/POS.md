@@ -95,6 +95,32 @@ battere la vendita nel posto sbagliato è peggio che dire che non è battibile,
 perché il totale per reparto smette di riconciliarsi e nessuno se ne accorge
 fino alla chiusura.
 
+## 4. Non tutto ciò che chiude un conto è un incasso (0.12.0)
+
+Il registratore distingue modi di chiudere il conto che non sono contanti né
+carta, e li trasmette in campi diversi dei corrispettivi giornalieri («Tipi Dati
+per i Corrispettivi» 7.1, campi 4.1.6–4.1.14 e 4.2.2–4.2.5; Specifiche tecniche
+RT v11.2): `PosPaymentMethod` ora li ha tutti.
+
+| Tranche | Cosa è | Imponibile del giorno |
+|---|---|---|
+| `NOT_COLLECTED` | non riscosso, beni consegnati | resta |
+| `NOT_COLLECTED_SERVICES` | servizio non pagato (l'IVA nasce al pagamento) | esce |
+| `NOT_COLLECTED_INVOICED` | seguirà la fattura | esce |
+| `GIFT` | omaggio | resta |
+| `DISCOUNT_AT_PAYMENT` | sconto a pagare: il cliente paga meno, il corrispettivo resta intero | resta |
+| `MULTI_PURPOSE_VOUCHER` | buono multiuso (sconto a pagare) | resta |
+| `SINGLE_PURPOSE_VOUCHER` | buono monouso, già tassato alla vendita | esce (beni in sospeso) |
+| `ADVANCE_PAID` | acconto già incassato e tassato | esce (beni in sospeso) |
+
+`RT_FIELD_BY_POS` dice in che campo va ciascuna, `PosPaymentMethod.collected` se
+è un incasso del giorno; nessuna ha un codice `ModalitaPagamento`, perché nessuna
+è un modo di pagare una fattura. Una tranche può dire a quale aliquota appartiene
+(`ReceiptPayment(vat_rate=…)`), quanti titoli porta (`count`, per i buoni pasto)
+e da dove viene (`reference`). Le mance stanno in `CommercialDocument.tips`, fuori
+dal totale. Il riepilogo che ne viene fuori è `daily_takings(…).register`: vedi
+[SALES.md](SALES.md#gli-incassi-di-giornata-come-li-vede-il-registratore).
+
 ## Cosa **non** c'è qui
 
 Nessun protocollo di stampante. I driver Epson ePOS-Print, Custom, la coda di

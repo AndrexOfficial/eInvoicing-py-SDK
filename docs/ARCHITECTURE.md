@@ -12,10 +12,11 @@ paese e canale, con due layer di adattamento intercambiabili.
    ├───────────────┼──────────────────────────┼───────────────────────────┤
    │ Invoice       │ InvoiceRenderer           │ Transport                 │
    │ (EN16931)     │  ├─ FatturaPARenderer     │  ├─ FileExportTransport   │
-   │ Lifecycle     │  └─ UblRenderer (Peppol)  │  ├─ FattureInCloud        │
-   │ Notification  │ get_renderer("fatturapa") │  ├─ Aruba / Zucchetti     │
-   │ (esiti)       │                           │  ├─ PeppolTransport (AP)  │
-   │ audit trail   │ RenderedDocument(bytes)   │  └─ get_transport("aruba")│
+   │ Lifecycle     │  ├─ UBL / CII (EN16931)   │  ├─ FattureInCloud, Aruba │
+   │ Notification  │  ├─ KsefRenderer (FA(3))  │  ├─ PEC, SdICoop (SdI)    │
+   │ (esiti)       │  ├─ FacturaeRenderer      │  ├─ Peppol AP, KSeF       │
+   │ audit trail   │  └─ VerifactuRenderer     │  ├─ VERI*FACTU (AEAT)     │
+   │               │ RenderedDocument(bytes)   │  └─ get_transport("aruba")│
    └───────────────┴──────────────────────────┴───────────────────────────┘
         nessuna dep            nessuna dep              httpx (opzionale)
 ```
@@ -66,15 +67,57 @@ einvoice/
 ├── naming.py        sdi_filename / to_base36 / safe_filename
 ├── rates.py         aliquote IVA per categoria di prodotto (Allegato III)
 ├── reference.py     viste JSON dei dati di riferimento, per le UI di setup
-├── formats/         base.py (InvoiceRenderer + registry)
-│                    fatturapa.py · ubl.py · cii.py
+├── _xml.py          lettura dell'XML ricevuto: niente entità né DTD esterne, errori
+│                    sempre ValidationError (vedi «Ciò che arriva da fuori»)
+├── formats/         base.py (InvoiceRenderer + registry, xml_text)
+│                    fatturapa.py · ubl.py · cii.py · latin.py (testo Latin-1)
+│                    ksef.py / ksef_read.py   FA(3) per la Polonia
+│                    facturae.py / facturae_read.py   Facturae 3.2.2 per la Spagna
+│                    catalog.py  cosa è ogni renderer
+├── verifactu/       registri, impronta concatenata, messaggio e QR VERI*FACTU
 ├── transport/       base.py (Transport + Signer/ArchiveStore + Notification norm.)
+│                    _http.py (ritentativi, segreti, TLS) · _sdi.py (nomi e ricevute SdI)
 │                    file_export.py · fattureincloud.py · aruba.py · zucchetti.py
 │                    peppol.py · generic_hub.py · registry.py
-│                    providers.py  65 preset di piattaforma, per categoria
-├── signer.py        CAdES .p7m (opz.) · conservation.py  pacchetto di conservazione
+│                    pec.py · sdicoop.py · ksef.py · verifactu.py
+│                    providers.py  77 preset di piattaforma, per categoria
+├── signer.py        CAdES .p7m (opz.) ed estrazione del .p7m ricevuto (senza dipendenze)
+├── xades.py         firma e verifica XAdES-EPES della Facturae (extra [xades])
+├── conservation.py  pacchetto di conservazione
+├── notifications.py · sdi_codes.py   ricevute SdI e codici di scarto
+├── documents.py     preventivi, pro forma, DDT, note di credito, credit_balance
+├── commerce.py      acconti e saldo, note di debito, fattura da scontrino, rimborsi,
+│                    sequenze, incassi di giornata
+├── receipt.py · pos.py · devices.py · bills.py   scontrino, punto cassa, conto diviso
+├── deposits.py · vouchers.py · subscriptions.py  caparre, buoni, abbonamenti
+├── stamp_duty.py · intent.py · variations.py · integrations.py
+│                    bollo, dichiarazione d'intento, note di variazione, TD16-TD20/TD27
+├── vat_ledger.py · payments.py   registri IVA e liquidazione, scadenzario e incassi
+├── mock/            rete simulata (SdI, Peppol, portali) e registratore di cassa
+├── i18n.py · onboarding.py · business.py · pdf.py
 └── engine.py        EInvoiceEngine + EngineResult
 ```
+
+### Ciò che arriva da fuori
+
+Fatture dei fornitori, ricevute in una casella PEC, chiamate SdICoop, risposte
+dell'AEAT: il pacchetto legge file scritti da altri, e li legge dentro i
+backend dei prodotti. Tre regole valgono per tutti i lettori:
+
+- **niente entità.** `_xml.parse_untrusted` rifiuta un documento che dichiara
+  entità o rimanda a una DTD esterna: nessun formato le usa, e un'entità
+  ripetuta trasformava un file di 3 MB in 300 MB di memoria;
+- **un solo errore.** Un file rovinato produce `ValidationError`, mai un
+  `ValueError` o un `InvalidOperation` nato in fondo a una conversione: è
+  l'errore che i prodotti intercettano per dire «file non valido»;
+- **estrarre non è verificare.** `extract_p7m` apre la busta senza controllare
+  la firma, e lo dice; una ricevuta in una casella PEC conta solo se arriva da
+  un indirizzo di SdI.
+
+I canali hanno le loro: una scrittura che può essere arrivata non si ripete mai
+da sola (`status="unknown"`), le credenziali viaggiano solo su TLS e non
+compaiono negli errori né nel `repr` della configurazione, i reindirizzamenti
+non si seguono.
 
 ### Il motore va in due direzioni
 
@@ -170,8 +213,10 @@ non si muove — e lascia il resto a chi ha un commercialista.
 - **CIUS** = regole nazionali aggiuntive, selezionate dal profilo paese:
   `renderer_for_country(code, b2g=True)` sceglie XRechnung (DE), NLCIUS (NL) o
   CIUS-RO (RO). Mandare Peppol BIS liscio a chi si aspetta un CIUS è uno scarto.
-- **Formati nazionali fuori EN 16931** — KSeF FA(2) in Polonia, Facturae in
-  Spagna — non sono coperti dai renderer, e il profilo lo dichiara in
+- **Formati nazionali fuori EN 16931** — KSeF FA(3) in Polonia (renderer e
+  trasporto `ksef`, vedi [KSEF.md](KSEF.md)) e Facturae 3.2.2 in Spagna, con la
+  firma XAdES per FACe e i registri VERI*FACTU (vedi [SPAIN.md](SPAIN.md)). Un
+  paese il cui formato nazionale non è coperto lo dichiara in
   `regime.national_format` invece di lasciarlo scoprire in produzione.
 
 ## Roadmap di prodotto (allineata alle fasi consigliate)
@@ -183,8 +228,8 @@ non si muove — e lascia il resto a chi ha un commercialista.
 4. **CII / Factur-X** — `cii` per Francia (Chorus Pro) e Germania (ZUGFeRD) (✅).
 5. **Copertura paese** — 30 profili con validazione tax-id, aliquote e regimi (✅).
 6. **Ricezione** — `parse_invoice` per i tre formati, totali ricalcolati (✅).
-7. **Formati nazionali** — convertitori verso KSeF FA(2) e Facturae, dove il
-   mandato non accetta EN 16931 (aperto).
+7. **Formati nazionali** — KSeF FA(3) per la Polonia e Facturae con FACe e
+   VERI*FACTU per la Spagna (✅, 0.12.0).
 8. **Factur-X completo** — embedding dell'XML in PDF/A-3 (aperto: serve un
    toolkit PDF, che romperebbe il core senza dipendenze — probabilmente un
    pacchetto separato).

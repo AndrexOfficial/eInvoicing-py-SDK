@@ -29,7 +29,7 @@ einvoice countries CH       # dettaglio completo, in JSON
 | DE | Deutschland | ubl | peppol | mandatory | phased | checksum | 19 / 7 | EUR | ✅ |
 | DK | Danmark | ubl | peppol | mandatory | voluntary | checksum | 25 | DKK | ✅ |
 | EE | Eesti | ubl | peppol | mandatory | voluntary | checksum | 24 / 22 / 9 | EUR | ✅ |
-| ES | España | ubl | facturae | mandatory | phased | structural | 21 / 10 / 4 | EUR | ⚠️ Facturae 3.2.x XML |
+| ES | España | ubl (facturae B2G) | facturae | mandatory | phased | structural | 21 / 10 / 4 | EUR | ✅ Facturae 3.2.2 |
 | FI | Suomi | ubl | peppol | mandatory | voluntary | checksum | 25.5 / 14 / 10 | EUR | ✅ |
 | FR | France | ubl | chorus | mandatory | phased | checksum | 20 / 10 / 5.5 / 2.1 | EUR | ✅ |
 | GB | United Kingdom | ubl | peppol | voluntary | voluntary | checksum | 20 / 5 | GBP | ✅ |
@@ -43,7 +43,7 @@ einvoice countries CH       # dettaglio completo, in JSON
 | LV | Latvija | ubl | peppol | mandatory | voluntary | structural | 21 / 12 / 5 | EUR | ✅ |
 | MT | Malta | ubl | peppol | mandatory | voluntary | structural | 18 / 12 / 7 / 5 | EUR | ✅ |
 | NL | Nederland | ubl | peppol | mandatory | voluntary | structural | 21 / 9 | EUR | ✅ |
-| PL | Polska | ubl | ksef | mandatory | mandatory | checksum | 23 / 8 / 5 | PLN | ⚠️ KSeF FA(3) XML |
+| PL | Polska | ksef | ksef | mandatory | mandatory | checksum | 23 / 8 / 5 | PLN | ✅ KSeF FA(3) |
 | PT | Portugal | ubl | peppol | mandatory | voluntary | checksum | 23 / 13 / 6 | EUR | ✅ |
 | RO | România | ubl | efactura | mandatory | mandatory | structural | 21 / 11 | RON | ✅ |
 | SE | Sverige | ubl | peppol | mandatory | voluntary | checksum | 25 / 12 / 6 | SEK | ✅ |
@@ -99,15 +99,31 @@ documento che afferma il falso.
 Il **QR-bill** è uno standard di **pagamento** domestico e resta separato dalla
 fattura elettronica: non è un formato che questo pacchetto debba emettere.
 
-### Polonia e Spagna — non coperte, e lo diciamo
+### Polonia — KSeF, coperta dalla 0.12.0
 
-- **KSeF** accetta solo il formato nazionale **FA(3)** (KSeF 2.0: obbligatorio
-  dal 1° febbraio 2026 per i grandi contribuenti, dal 1° aprile 2026 per tutti).
-- **FACe** accetta solo **Facturae 3.2.x**.
+**KSeF** accetta solo il formato nazionale **FA(3)**, che il pacchetto ora
+scrive, rilegge e invia: `renderer_for_country("PL")` sceglie il renderer
+`ksef`, e il trasporto `ksef` parla con l'API KSeF 2.0 (token, cifratura,
+numero KSeF, UPO). Obbligatorio dal 1° febbraio 2026 per chi nel 2024 ha
+superato 200 milioni di PLN di vendite, dal 1° aprile 2026 per tutti; fino al
+31 dicembre 2026 chi fattura non oltre 10.000 PLN lordi al mese può restarne
+fuori. Il rilievo `pl_split_payment` chiede del pagamento diviso sopra i
+15.000 PLN. Tutto in [KSEF.md](KSEF.md).
 
-Nessuno dei due è UBL. Il pacchetto genera EN 16931 valido, ma per il mandato
-domestico serve un convertitore o un provider che produca il formato nazionale
-(B2Brouter ed EDICOM sono nei preset proprio per questo).
+### Spagna — Facturae e VERI*FACTU, coperte dalla 0.12.0
+
+**FACe** legge **Facturae**, il formato nazionale, che il pacchetto ora scrive
+(3.2.2), rilegge (3.2, 3.2.1, 3.2.2) e firma XAdES-EPES con la politica
+Facturae: `renderer_for_country("ES", b2g=True)` sceglie il renderer
+`facturae`, i codici DIR3 dell'ente stanno in `FacturaeDetails.for_face(...)`.
+Fra imprese la sintassi resta libera finché il Real Decreto 238/2026 non
+diventa obbligatorio: dal 6/10/2027 per chi supera 8 milioni di volume
+d'affari, dal 6/10/2028 per gli altri, con UBL, CII, EDIFACT o Facturae e una
+copia UBL alla soluzione pubblica dell'AEAT col suo profilo, che il pacchetto
+**non** scrive ancora. **VERI*FACTU** — i registri di fatturazione concatenati
+da un'impronta e mandati all'AEAT — è in `einvoice.verifactu`; i sistemi vanno
+adeguati entro il 6/10/2028 (RDL 43/2026). Fuori: SII, TicketBAI (Paesi
+Baschi), Navarra. Tutto, con le fonti, in [SPAIN.md](SPAIN.md).
 
 ### Croazia — obbligo dal 2026, con estensioni proprie
 

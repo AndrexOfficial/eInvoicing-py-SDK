@@ -38,6 +38,7 @@ from datetime import datetime
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from ._xml import parse_untrusted, reader
 from .enums import NotificationType
 from .errors import ValidationError
 from .lifecycle import Notification
@@ -225,6 +226,7 @@ def _receipt_note(root: ET.Element) -> str | None:
     return None
 
 
+@reader
 def parse_sdi_receipt(xml: bytes | str) -> SdiReceipt:
     """Legge una ricevuta SdI e la normalizza.
 
@@ -234,7 +236,7 @@ def parse_sdi_receipt(xml: bytes | str) -> SdiReceipt:
         di riconciliazione su un documento che non è quello che crede.
     """
     try:
-        root = ET.fromstring(xml.encode("utf-8") if isinstance(xml, str) else xml)
+        root = parse_untrusted(xml.encode("utf-8") if isinstance(xml, str) else xml)
     except ET.ParseError as exc:
         raise ValidationError(f"Ricevuta SdI: XML non valido ({exc})") from exc
 

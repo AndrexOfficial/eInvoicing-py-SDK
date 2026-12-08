@@ -51,6 +51,7 @@ __all__ = [
     "PosPaymentMethod",
     "PaymentMeansMapping",
     "PAYMENT_MEANS_BY_POS",
+    "RT_FIELD_BY_POS",
     "payment_means_for",
     "VatDepartment",
     "DepartmentTable",
@@ -79,9 +80,46 @@ class PosPaymentMethod(str, Enum):
     BANKERS_DRAFT = "bankers_draft"
     DIRECT_DEBIT = "direct_debit"
     PAGOPA = "pagopa"
-    #: Incassato in un secondo momento — «non riscosso» sull'RT.
+    #: Incassato in un secondo momento — «non riscosso» sull'RT. Nei
+    #: corrispettivi giornalieri è il non riscosso per **beni consegnati**, che
+    #: resta nell'imponibile del giorno (Tipi dati 7.1, campo 4.1.6): per un
+    #: servizio c'è :attr:`NOT_COLLECTED_SERVICES`, per una fattura che seguirà
+    #: :attr:`NOT_COLLECTED_INVOICED`.
     NOT_COLLECTED = "not_collected"
+    #: Servizio non riscosso: l'IVA nasce al pagamento (art. 6 c.3 DPR 633/72),
+    #: quindi esce dall'imponibile del giorno (``NonRiscossoServizi``, 4.1.10).
+    NOT_COLLECTED_SERVICES = "not_collected_services"
+    #: Non riscosso perché seguirà la fattura: l'IVA la porta la fattura
+    #: (``NonRiscossoFatture``, 4.1.11; ST RT v11.2 §2.1).
+    NOT_COLLECTED_INVOICED = "not_collected_invoiced"
+    #: Omaggio: battuto e non incassato, **resta** nell'imponibile del giorno
+    #: (``NonRiscossoOmaggio``, 4.1.14).
+    GIFT = "gift"
+    #: Sconto a pagare: il cliente paga meno ma il corrispettivo resta intero,
+    #: imponibile e IVA compresi (``ScontoApagare``, 4.2.4; ST RT v11.2 §2.7.1
+    #: nota 4).
+    DISCOUNT_AT_PAYMENT = "discount_at_payment"
+    #: Pagato con un buono multiuso: l'IVA si applica ora, sulla vendita intera
+    #: (art. 6-quater c.3 DPR 633/72); sull'RT va nello ``ScontoApagare`` (4.2.4).
+    MULTI_PURPOSE_VOUCHER = "multi_purpose_voucher"
+    #: Riscatto di un buono monouso: l'IVA è stata applicata quando il buono è
+    #: stato venduto (art. 6-ter c.2), quindi esce dall'imponibile del giorno
+    #: (``BeniInSospeso``, 4.1.9).
+    SINGLE_PURPOSE_VOUCHER = "single_purpose_voucher"
+    #: Già incassato in acconto, con l'IVA, per beni consegnati ora
+    #: (``BeniInSospeso``, 4.1.9).
+    ADVANCE_PAID = "advance_paid"
     OTHER = "other"
+
+    @property
+    def collected(self) -> bool:
+        """Soldi (o un titolo da incassare da terzi) entrati adesso in cassa.
+
+        Falso per il non riscosso, l'omaggio, lo sconto a pagare e ciò che era
+        stato pagato prima (buoni, acconti): sono modi di chiudere il conto
+        senza un incasso del giorno.
+        """
+        return self not in _NOT_COLLECTED_TODAY
 
 
 @dataclass(frozen=True)
@@ -131,6 +169,84 @@ PAYMENT_MEANS_BY_POS: dict[PosPaymentMethod, PaymentMeansMapping] = {
         note="Non incassato: si omette il blocco DatiPagamento. Dichiarare una "
              "modalità farebbe risultare pagata una fattura che non lo è.",
     ),
+    PosPaymentMethod.NOT_COLLECTED_SERVICES: PaymentMeansMapping(
+        None,
+        note="Servizio non incassato: si omette il blocco DatiPagamento finché "
+             "non arriva il pagamento.",
+    ),
+    PosPaymentMethod.NOT_COLLECTED_INVOICED: PaymentMeansMapping(
+        None,
+        note="Non incassato al banco: lo dirà la fattura che segue, quando sarà "
+             "pagata.",
+    ),
+    PosPaymentMethod.GIFT: PaymentMeansMapping(
+        None,
+        note="Omaggio: nessun incasso, quindi nessuna modalità di pagamento.",
+    ),
+    PosPaymentMethod.DISCOUNT_AT_PAYMENT: PaymentMeansMapping(
+        None,
+        note="Sconto a pagare: è la parte che il cliente non paga, non un modo "
+             "di pagare.",
+    ),
+    PosPaymentMethod.MULTI_PURPOSE_VOUCHER: PaymentMeansMapping(
+        None, exact=False,
+        note="La lista MP non ha un codice per i buoni corrispettivo: il buono "
+             "è stato pagato quando è stato venduto, con il mezzo di allora.",
+    ),
+    PosPaymentMethod.SINGLE_PURPOSE_VOUCHER: PaymentMeansMapping(
+        None, exact=False,
+        note="Buono monouso: vendita già documentata e pagata quando il buono "
+             "è stato venduto.",
+    ),
+    PosPaymentMethod.ADVANCE_PAID: PaymentMeansMapping(
+        None,
+        note="Già incassato in acconto, con il suo documento: la modalità è "
+             "quella dell'acconto.",
+    ),
+}
+
+#: Le chiusure del conto senza un incasso del giorno (vedi
+#: :attr:`PosPaymentMethod.collected`).
+_NOT_COLLECTED_TODAY = frozenset({
+    PosPaymentMethod.NOT_COLLECTED,
+    PosPaymentMethod.NOT_COLLECTED_SERVICES,
+    PosPaymentMethod.NOT_COLLECTED_INVOICED,
+    PosPaymentMethod.GIFT,
+    PosPaymentMethod.DISCOUNT_AT_PAYMENT,
+    PosPaymentMethod.MULTI_PURPOSE_VOUCHER,
+    PosPaymentMethod.SINGLE_PURPOSE_VOUCHER,
+    PosPaymentMethod.ADVANCE_PAID,
+})
+
+#: Dove finisce ogni incasso nei dati dei corrispettivi giornalieri trasmessi
+#: dal registratore telematico.
+#:
+#: Fonte: Agenzia delle Entrate, «Allegato – Tipi Dati per i Corrispettivi»
+#: versione 7.1 (gennaio 2023), campi 4.1.6–4.1.14 del blocco ``Riepilogo`` e
+#: 4.2.2–4.2.5 del blocco ``Totali``; «Specifiche tecniche RT» v11.2 (4 marzo
+#: 2026, agg. 21 aprile 2026), §2.1 e §2.7.1. Verificato l'8 dicembre 2026.
+#:
+#: ``None`` vuol dire che il tracciato non ha un campo per quell'incasso: gli
+#: assegni il documento gestionale di chiusura li riporta («Totale Assegni»,
+#: ST RT §2.7.1) ma il file XML no; «altro» non è una modalità.
+RT_FIELD_BY_POS: dict[PosPaymentMethod, str | None] = {
+    PosPaymentMethod.CASH: "PagatoContanti",
+    PosPaymentMethod.CARD: "PagatoElettronico",
+    PosPaymentMethod.DIRECT_DEBIT: "PagatoElettronico",
+    PosPaymentMethod.PAGOPA: "PagatoElettronico",
+    PosPaymentMethod.BANK_TRANSFER: "PagatoElettronico",
+    PosPaymentMethod.CHEQUE: None,
+    PosPaymentMethod.BANKERS_DRAFT: None,
+    PosPaymentMethod.MEAL_VOUCHER: "PagatoTicket",
+    PosPaymentMethod.NOT_COLLECTED: "ImportoParziale",
+    PosPaymentMethod.NOT_COLLECTED_SERVICES: "NonRiscossoServizi",
+    PosPaymentMethod.NOT_COLLECTED_INVOICED: "NonRiscossoFatture",
+    PosPaymentMethod.GIFT: "NonRiscossoOmaggio",
+    PosPaymentMethod.DISCOUNT_AT_PAYMENT: "ScontoApagare",
+    PosPaymentMethod.MULTI_PURPOSE_VOUCHER: "ScontoApagare",
+    PosPaymentMethod.SINGLE_PURPOSE_VOUCHER: "BeniInSospeso",
+    PosPaymentMethod.ADVANCE_PAID: "BeniInSospeso",
+    PosPaymentMethod.OTHER: None,
 }
 
 

@@ -217,6 +217,7 @@ Senza prezzi, e senza fingere che ci sia una risposta sola.
 | Ambulante, mercato | SumUp Solo | secondo il regime | Nessuna infrastruttura, 4G, si accende e incassa |
 | Svizzera | Worldline VALINA | nessun obbligo di RT | La via Saferpay è quella che copre il mercato |
 | Germania | Stripe o Adyen | TSE (Swissbit se c'è un PC, fiskaly se è un tablet) | La TSE firma, la stampa la fa una termica qualunque |
+| Spagna (territorio comune) | Stripe o Adyen | nessun RT: il software è il dispositivo | VERI*FACTU vuole i registri dal programma di fatturazione, il QR sullo scontrino e una termica qualunque; il certificato del cliente è la credenziale ([SPAIN.md](SPAIN.md)) |
 
 E in tutti i casi: **Satispay come secondo metodo**, perché non costa hardware e
 in Italia una parte dei clienti lo cerca.

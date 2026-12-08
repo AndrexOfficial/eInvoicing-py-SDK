@@ -52,6 +52,9 @@ class InvoiceRenderer(ABC):
 | `fatturapa` | `FatturaPARenderer` | Italia / SdI (FatturaPA 1.2). Vedi [FATTURAPA.md](FATTURAPA.md). |
 | `ubl` / `peppol` | `UblRenderer` | UBL 2.1 **Peppol BIS Billing 3.0** (EN 16931) + CIUS nazionali. |
 | `cii` / `facturx` / `zugferd` | `CiiRenderer` | UN/CEFACT **Cross Industry Invoice** (EN 16931): Factur-X, ZUGFeRD, Chorus Pro. |
+| `ksef` | `KsefRenderer` | Polonia / KSeF: schema nazionale **FA(3)** (fuori da EN 16931). Vedi [KSEF.md](KSEF.md). |
+| `facturae` | `FacturaeRenderer` | Spagna: **Facturae 3.2.2**, il formato nazionale che legge FACe (firma XAdES con `einvoice.xades`). Vedi [SPAIN.md](SPAIN.md). |
+| `verifactu` | `VerifactuRenderer` | Non è una fattura: il messaggio dei registri **VERI*FACTU** per l'AEAT, con la catena delle impronte. Non compare fra i formati di un paese. Vedi [SPAIN.md](SPAIN.md). |
 
 `build_fattura_xml(invoice)`, `build_ubl_xml(invoice)` e `build_cii_xml(invoice)`
 sono le funzioni dirette (ritornano `bytes`) se non ti serve l'oggetto
@@ -127,6 +130,12 @@ tutti e 30 i paesi in `tests/test_all_countries.py`, e una divergenza fra loro
 - **Righe**: `cac:AllowanceCharge` di riga da `LineItem.discounts`;
   `InvoicedQuantity/@unitCode` passa `unit_of_measure` così com'è (default
   `C62`) — per output Peppol valido deve essere un codice UNECE Rec. 20.
+- **Attributi della riga (BG-32, 0.12.0)**: `LineItem.management_data` — gli
+  `AltriDatiGestionali` di FatturaPA — diventa `cac:Item/cac:AdditionalItemProperty`
+  dopo `cac:ClassifiedTaxCategory`, un attributo per riferimento: `cbc:Name` è il
+  `TipoDato`, `cbc:Value` il testo, il numero o la data ISO. Un blocco con il
+  solo `TipoDato` ripete il nome come valore (BR-54 vuole entrambi). Cosa torna
+  indietro e cosa no: [PARSING.md](PARSING.md).
 
 ## CII / Factur-X / ZUGFeRD
 
@@ -154,9 +163,41 @@ Due cose su cui è facile sbagliare, e che qui sono gestite:
   stringa ISO nuda. Idem il booleano di `ram:ChargeIndicator`, che vive in un
   `udt:Indicator` annidato.
 
+Gli `AltriDatiGestionali` di una riga escono come in UBL, in
+`ram:SpecifiedTradeProduct/ram:ApplicableProductCharacteristic` (`ram:Description`
+il nome, `ram:Value` il valore) dopo `ram:Name`; nel profilo `basic`, che non ha
+attributi, non si scrivono.
+
 **Fuori perimetro**: qui si genera l'XML. *Factur-X* propriamente detto è
 quell'XML incorporato in un **PDF/A-3**; l'incapsulamento richiede un toolkit
 PDF ed è un confine deliberato.
+
+## Facturae (Spagna)
+
+`build_facturae_xml(invoice, details)` scrive una Facturae 3.2.2 con una
+fattura per file (`Modality` I: FACe rifiuta i lotti). Quel che serve solo in
+Spagna — serie, codici DIR3, dati della rettifica, recargo de equivalencia,
+imposta IVA/IPSI/IGIC, base dell'IRPF — sta in `FacturaeDetails`, non nel
+modello. Le cose che non si vedono dal codice:
+
+- **Ordine e lunghezze** sono quelli dello schema ufficiale, provato su una
+  matrice di casi in `tests/test_facturae.py`; un testo troppo lungo è un
+  errore, non un troncamento.
+- **L'aritmetica è di Facturae**: il recargo entra in `TotalTaxOutputs`, la
+  ritenuta esce da `InvoiceTotal`. `facturae_totals()` dà i totali del file.
+- **Una nota di credito per differenze ha importi negativi** (quantità,
+  sconti, basi, imposte): il modello li tiene positivi, il formato vuole le
+  differenze col segno.
+- **Solo dove serve, il prefisso del paese**: il NIF va nudo, preceduto dal
+  codice del paese solo in un'operazione intracomunitaria.
+- **Indirizzi**: `AddressInSpain` vuole provincia e CAP di cinque cifre;
+  all'estero CAP e località sono un campo solo, e la provincia obbligatoria
+  diventa la località dove il paese non ne ha.
+- **Gli istituti italiani** senza elemento (bollo, cassa, arrotondamento,
+  split payment) sono rifiutati invece che persi.
+
+Il file non è firmato: `einvoice.xades.sign_facturae` aggiunge la firma
+XAdES-EPES che FACe vuole. Tutto in [SPAIN.md](SPAIN.md).
 
 ## Profili paese (`einvoice.countries`) — UE-27 + UK + CH + US
 
@@ -170,7 +211,8 @@ La matrice completa è in [COUNTRIES.md](COUNTRIES.md).
 - `validate_tax_id("DE", "DE 136 695 976")` — **cifra di controllo verificata**
   per 20 paesi, strutturale per gli altri, con le forme stampate normalizzate.
 - `renderer_for_country(code, b2g=True)` — il renderer giusto **e il CIUS
-  giusto**: XRechnung (DE), NLCIUS (NL), CIUS-RO (RO). Mandare Peppol BIS liscio
+  giusto**: XRechnung (DE), NLCIUS (NL), CIUS-RO (RO); per la Polonia FA(3); per la PA spagnola
+  Facturae (`regime.b2g_standard`). Mandare Peppol BIS liscio
   a chi si aspetta un CIUS è uno scarto, non un avviso. `standard="cii"` forza
   la sintassi CII; per gli US imposta `tax_scheme="STT"` da sé.
 - `Invoice.validate()` delega al profilo del **venditore**: le regole italiane

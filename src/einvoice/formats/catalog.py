@@ -144,6 +144,39 @@ RENDERER_SPECS: dict[str, RendererSpec] = {
         countries=("DE", "EU"), docs_url="https://www.ferd-net.de/",
         options=("guideline", "profile", "tax_scheme", "customization"),
     ),
+    # Polonia: lo schema nazionale di KSeF, fuori da EN 16931.
+    "ksef": RendererSpec(
+        key="ksef", standard="ksef", syntax="KSeF FA(3) 1-0E",
+        countries=("PL",),
+        docs_url="https://ksef.podatki.gov.pl/informacje-ogolne-ksef-20/struktura-logiczna-fa-3/",
+        options=("details",),
+        profiles=(
+            RendererProfile(key="fa3", name="Faktura FA(3): VAT, KOR, ZAL, UPR",
+                            countries=("PL",), how="renderer_for_country('PL')"),
+        ),
+    ),
+    # Spagna: lo schema nazionale, letto da FACe e ammesso nel B2B (RD 238/2026).
+    "facturae": RendererSpec(
+        key="facturae", standard="facturae", syntax="Facturae 3.2.2",
+        countries=("ES",),
+        docs_url="https://www.facturae.gob.es/formato/Paginas/version-3-2.aspx",
+        options=("details",),
+        profiles=(
+            RendererProfile(key="face", name="FACe (DIR3: oficina contable, órgano gestor, "
+                                             "unidad tramitadora)",
+                            countries=("ES",), how="renderer_for_country('ES', b2g=True)"),
+        ),
+    ),
+    # Non è un formato di fattura ma il messaggio dei registri VERI*FACTU: senza
+    # paesi, così non compare fra i formati che un venditore può scegliere.
+    "verifactu": RendererSpec(
+        key="verifactu", standard="verifactu",
+        syntax="VERI*FACTU RegFactuSistemaFacturacion 1.0", countries=(),
+        docs_url="https://www.agenciatributaria.es/AEAT.desarrolladores/Desarrolladores/_menu_/"
+                 "Documentacion/Sistemas_Informaticos_de_Facturacion_y_Sistemas_VERI_FACTU/"
+                 "Sistemas_Informaticos_de_Facturacion_y_Sistemas_VERI_FACTU.html",
+        options=("software", "previous", "taxpayer_name", "generated_at"),
+    ),
 }
 
 

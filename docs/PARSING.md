@@ -26,6 +26,7 @@ L'elemento radice è l'unica cosa su cui tutti questi standard sono espliciti:
 | `rsm:CrossIndustryInvoice` | `cii` |
 | `Invoice` / `CreditNote` (namespace UBL) | `ubl` |
 | `p:FatturaElettronica` | `fatturapa` |
+| `fe:Facturae` (3.2, 3.2.1, 3.2.2) | `facturae` |
 
 Niente euristiche sul contenuto: un documento non riconosciuto solleva un errore
 che dice cosa si aspettava, invece di essere interpretato a caso.
@@ -90,6 +91,9 @@ riga e di documento, i mezzi di pagamento con IBAN e scadenza, i riferimenti
 | Dati di trasporto (`transport`) | ✅ `DatiTrasporto`, tranne «a cura di» senza vettore e il porto | ❌ non mappati | ❌ non mappati |
 | Più DDT o contratti citati | ✅ tutti | ⚠️ solo il primo (BT-16/BT-12 sono 0..1) | ⚠️ solo il primo |
 | Righe coperte da un riferimento (`line_numbers`) | ✅ `RiferimentoNumeroLinea` | ❌ | ❌ |
+| `AltriDatiGestionali` della riga (`management_data`, 0.12.0) | ✅ ogni blocco, ogni riferimento | ⚠️ attributi BG-32, vedi sotto | ⚠️ come UBL; assenti nel profilo BASIC |
+| Motivo della variazione (`variation`, `variation_event_date`, 0.12.0) | ❌ nessun formato lo porta: resta nel JSON (`serde`) | ❌ | ❌ |
+| Natura accanto all'aliquota nel **TD16** (0.12.0) | ✅ | — | — |
 
 **FatturaPA è lossless, con tre eccezioni.** La prima è l'email del cessionario: lo schema
 1.2.3 non ha un posto per scriverla, e fino alla 0.10.0 il pacchetto la scriveva lo stesso — file
@@ -114,6 +118,11 @@ trasporta»), anche quando è un'aliquota che nessuna riga usa. Resta senza
 aliquota solo l'onere che i riepiloghi non permettono di collocare con
 certezza: lì il modello assume quella della prima riga, e
 `compare_declared_totals` mostra la differenza.
+
+Fuori dal conto restano i campi che nessun formato porta per costruzione, perché
+sono informazioni per chi emette e non per chi riceve: la categoria di una riga
+(`LineItem.category`) e il motivo di una nota di variazione (`Invoice.variation`,
+`variation_event_date`). Tornano `None` da qualunque XML; il JSON li conserva.
 
 Il **nome della banca** in UBL è l'unica omissione volontaria: Peppol BIS 3.0
 ammette in `cac:FinancialInstitutionBranch` il solo `cbc:ID` (il BIC), e
@@ -143,6 +152,25 @@ Anche lo sconto di **documento** espresso solo in percentuale ora vale qualcosa:
 la base è il totale di righe e cassa, e se il fornitore intendeva altro
 `compare_declared_totals` mostra la differenza.
 
+**`AltriDatiGestionali` attraverso UBL e CII (0.12.0).** EN 16931 non ha il
+blocco, ma ha gli *item attributes* (BG-32: nome BT-160, valore BT-161), e la
+mappatura AgID li collega a 2.2.1.16 (Regole tecniche v2.7 del 20 novembre
+2026). Il renderer scrive **un attributo per riferimento**, col `TipoDato` come
+nome: `INTENTO` diventa due attributi, il protocollo e la data. In lettura il
+valore torna nel campo giusto dalla sua forma: una data ISO è `RiferimentoData`,
+un numero con due-otto decimali (la forma che il renderer scrive) è
+`RiferimentoNumero`, il resto è `RiferimentoTesto`; attributi consecutivi con lo
+stesso nome riempiono lo stesso blocco finché un campo si ripete. Un `TipoDato`
+senza riferimenti (`NB1`) ripete il nome come valore, perché EN 16931 vuole
+entrambi (BR-54). Perdita dichiarata: un `RiferimentoTesto` che ha la forma di
+una data o di un numero (`"12.50"`) torna nell'altro campo, e il testo uguale
+al nome si legge come vuoto. Il profilo Factur-X BASIC non ha attributi: lì il
+blocco non si scrive.
+
+**Il motivo di una nota di variazione** (`Invoice.variation`) non sta in nessun
+tracciato: è ciò che sa chi emette, e serve a `check()`. Si conserva col
+documento nel JSON di `serde`, e da un XML torna `None`.
+
 **Riferimenti.** I `DatiDDT` scritti dalle versioni precedenti del pacchetto
 (`IdDocumento`/`Data` invece di `NumeroDDT`/`DataDDT`) si rileggono ancora; i
 numeri di riga dei riferimenti tornano; più elementi `Causale` si ricongiungono.
@@ -150,6 +178,84 @@ numeri di riga dei riferimenti tornano; più elementi `Causale` si ricongiungono
 Corollario pratico: se emetti verso SdI e ti serve un round-trip fedele, il
 formato di riferimento è FatturaPA. Se ricevi da un fornitore estero, quello che
 arriva è quello che EN 16931 sa dire, e va bene così.
+
+### KSeF FA(3) (Polonia)
+
+`parse_invoice` riconosce FA(3) dallo spazio dei nomi
+`http://crd.gov.pl/wzor/2025/06/25/13775/`; quello che il modello non ha
+(numeri KSeF delle fatture corrette, codici `np I`/`np II`, ordine di un
+acconto, metodo di cassa, autofattura, cambio) torna da
+`read_ksef_details(xml)`. Con quei dettagli un documento letto e riemesso è
+**identico byte per byte** a quello di partenza (c'è una prova su ogni caso
+della matrice). Il verso: una `KOR` con differenza negativa torna nota di
+credito (TD04) con importi **positivi**, una positiva torna nota di debito; le
+righe «stan przed» (`StanPrzed`) si sottraggono.
+
+Cosa non torna, con la prova in `tests/test_ksef_read.py`:
+
+- **nome e cognome** separati: FA(3) ha solo `Nazwa`, che torna in `name`;
+- la **provincia** dell'indirizzo: `AdresL2` porta solo CAP e città;
+- l'**importo delle rate**: `TerminPlatnosci` ha solo la data;
+- la **data dei DDT**: `WZ` è un numero e basta;
+- **più sconti sulla stessa riga** tornano come uno (`P_10` è uno per riga, per
+  unità come nell'esempio 4 del Ministero);
+- gli **sconti e le maggiorazioni di documento** tornano come righe, nella
+  stessa aliquota e con gli stessi totali;
+- l'**inversione contabile**: `oo` non dice quale `N6.x` fosse, torna `N6.9`;
+- gli **spazi** ripetuti nei testi si riducono a uno (`xsd:token`).
+
+Dai file scritti da altri: `FormaPlatnosci` 3 (bon), 5 (kredyt) e 7 (mobilna)
+non hanno un `ModalitaPagamento` e tornano come bonifico, il valore predefinito
+di `Payment`; un documento senza `FaWiersz` (un acconto, un rabbatto
+collettivo, una semplificata che indica solo l'aliquota) torna con una riga
+per campo `P_13_x`, così i totali restano; una fattura di saldo (`ROZ`) torna
+come fattura ordinaria con le righe dell'ordine intero, e
+`compare_declared_totals` mostra la differenza con `P_15`, che è il residuo.
+
+### Facturae (Spagna)
+
+`parse_invoice` riconosce Facturae dallo spazio dei nomi della radice (3.2.2,
+3.2.1 e 3.2); `parse_invoices` legge tutte le fatture di un lotto, e
+`parse_facturae_xml` rifiuta un lotto invece di troncarlo. Quel che il modello
+non ha (serie, codici DIR3, dati della rettifica, recargo de equivalencia,
+imposta IVA/IPSI/IGIC, base della ritenuta, persona fisica o giuridica) torna in
+`read_facturae(xml)[i].details`, un `FacturaeDetails`: con quello un documento
+letto e riemesso è **identico byte per byte** a quello di partenza, su ogni caso
+della matrice di `tests/test_facturae.py`. Una rettificativa per differenze con
+totale negativo torna nota di credito con importi **positivi**; con totale
+positivo, nota di debito; una rettifica integrale (01) o autorizzata (04) torna
+nota di credito, perché il file non dice il verso. `compare_declared_totals`
+usa l'aritmetica di Facturae: recargo compreso, ritenuta dedotta.
+
+Cosa non torna, ognuno con la sua prova in `tests/test_facturae.py`:
+
+- il **nome del file** di un allegato: Facturae ha solo formato e descrizione,
+  l'allegato torna come `allegato-N.<formato>`;
+- le **nature italiane** a IVA zero: Facturae dice solo «esente» (torna `N4`),
+  «non soggetta» (torna `N2.2`) o niente (l'inversione contabile, riconosciuta
+  dalla dicitura «Inversión del sujeto pasivo», torna `N6.9`);
+- un **pagamento** senza importo o senza scadenza torna con l'importo del
+  documento e la data del documento (Facturae non ha rate senza l'uno o
+  l'altra); un BIC di 8 caratteri torna di 11 (`XXX`), come lo vuole lo
+  schema; i `ModalitaPagamento` senza un equivalente spagnolo esatto tornano
+  col primo codice italiano della stessa voce (un RID torna SEPA Direct Debit);
+- il **CAP e la località** di un indirizzo estero sono un campo solo
+  (`PostCodeAndTown`): si separano al primo spazio, quindi un CAP con uno spazio
+  dentro (Regno Unito, Paesi Bassi) torna spezzato;
+- il **riferimento d'ordine** e quello di **contratto** sono uno per documento
+  (il primo); il **codice tipo** dell'articolo, la **categoria** e gli
+  `AltriDatiGestionali` non hanno elementi e non tornano;
+- una riga con **più imposte indirette** (IVA e IPSI insieme, come nella
+  fattura di prova di FACe): il modello ha un'aliquota per riga, la seconda
+  imposta non si legge e lo dice un avviso in `warnings`;
+- `InvoiceIssuerType` **RE** (fattura emessa dal destinatario): il modello lo
+  esprime solo coi tipi documento italiani, torna come avviso.
+
+Dai file scritti da altri: i `PaymentMeans` 06 (crédito documentario), 07
+(contrato adjudicación), 12 (reposición) e 13 (especiales) non hanno un
+corrispondente e la rata non si legge (avviso); 05, 08 e 10 (letra, pagaré)
+tornano vaglia cambiario, 16 assegno, 18 (contra reembolso) contanti. Una
+fattura in valuta diversa dall'euro si legge, ma il controvalore in euro no.
 
 ## Prezzi quotati «per N unità»
 

@@ -209,3 +209,15 @@ centesimo). Cita la fattura, non può esserle anteriore (00418), non storna una
 nota di credito, e rifiuta lo storno parziale per importo di una fattura con
 ritenuta o cassa, dove l'importo da solo non dice come ripartirle. Dettagli in
 [DOCUMENTS.md](DOCUMENTS.md#la-nota-di-credito).
+
+## Le note di una fattura, tutte insieme (0.12.0)
+
+`credit_note_for(…, already_credited=[note])` misura la nuova nota contro la
+fattura **e** le note già emesse: la somma non la supera mai, in soldi, per
+aliquota (imponibile e imposta) e per riga. Per importo la nota dice
+**esattamente** la cifra chiesta, col centesimo nell'arrotondamento; senza importo
+né righe, dopo storni parziali, storna il resto. `credit_balance(fattura, note)`
+dice quanto resta, aliquota per aliquota e riga per riga, con lo stesso conto
+che la nota poi rispetta. Il tipo predefinito segue la fattura (TD08 per una
+semplificata). Perché l'ultima nota a volte scende di un centesimo d'imponibile:
+[SALES.md](SALES.md#le-note-di-credito-non-superano-mai-la-fattura).

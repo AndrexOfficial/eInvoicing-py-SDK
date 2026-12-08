@@ -61,6 +61,38 @@ jobs:
       - run: python -m einvoice rates IT
       - run: python -c "from einvoice.reference import all_country_references as f; assert len(f()) >= 30"
 
+  # Each extra on its own, installed as a user installs it (not editable, no
+  # [dev]): the [dev] job has every library at once and would hide an extra
+  # that forgot one. Test-only tools (pytest, and lxml to validate against the
+  # official XSD) are added by hand; the runtime ones must come from the extra.
+  extras:
+    name: extra [${{ matrix.extra }}] on its own
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - extra: xades
+            tools: pytest
+            tests: tests/test_xades.py tests/test_facturae.py
+          - extra: verifactu
+            tools: pytest lxml
+            tests: tests/test_verifactu.py tests/test_verifactu_transport.py
+          - extra: providers,signing
+            tools: pytest lxml
+            tests: >-
+              tests/test_ksef_transport.py tests/test_sdicoop.py tests/test_sdi_pec.py
+              tests/test_transport_robustness.py tests/test_security.py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install ".[${{ matrix.extra }}]" ${{ matrix.tools }}
+      - run: pytest -q ${{ matrix.tests }}
+
   lint:
     name: ruff + mypy
     runs-on: ubuntu-latest

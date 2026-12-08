@@ -171,6 +171,7 @@ Dettagli, ordine dei passi e garanzie di traduzione: [SETUP.md](SETUP.md).
 - [ ] `EInvoiceEngine.process` + persistenza `provider_id` / `state` / `audit`
 - [ ] worker notifiche/polling → `lifecycle.apply(notification)`
 - [ ] firma (delega al portale o `Signer`) + conservazione (`ArchiveStore`)
-- [ ] test in `sandbox=True` prima della produzione
+- [ ] test in `sandbox=True` prima della produzione, dove il fornitore ha un
+      ambiente di prova (`preset.sandbox_switches_host`); altrove col `mock`
 - [ ] schermata di setup costruita da `einvoice.reference` (niente elenchi di
       fornitori né label di credenziali scritti a mano nel frontend)
