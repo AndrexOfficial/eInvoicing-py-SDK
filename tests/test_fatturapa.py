@@ -159,8 +159,9 @@ def test_full_riepilogo_exigibility_and_riferimento_normativo():
     assert r0.findtext("Natura") == "N4"
     assert r0.findtext("RiferimentoNormativo") == VatNature.EXEMPT.default_exemption_reason
     doc = root.find("FatturaElettronicaBody/DatiGenerali/DatiGeneraliDocumento")
-    # 88.60 + 19.49 + 50 + 2.00 (bollo) + 0.01 (arrotondamento)
-    assert doc.findtext("ImportoTotaleDocumento") == f"{inv.total_document():.2f}"
+    # 88.60 + 19.49 + 50 + 0.01 (arrotondamento): il bollo dichiarato non è nel
+    # totale, che fino alla 0.12.0 lo sommava (160.10).
+    assert doc.findtext("ImportoTotaleDocumento") == f"{inv.total_document():.2f}" == "158.10"
 
 
 def test_attachment_format_and_description():

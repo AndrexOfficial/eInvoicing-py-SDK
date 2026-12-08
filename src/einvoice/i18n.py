@@ -6272,3 +6272,44 @@ _CATALOG.update({
         "zh": "对发票编号 {number}（开票日期 {date}）的补收",
     },
 })
+
+
+# ── il bollo sotto i totali del PDF (0.12.1) ─────────────────────────────
+#
+# Il bollo virtuale lo versa chi emette: il PDF lo dice sotto i totali, non
+# fra le voci che li compongono (``pdf._totals``).
+_CATALOG.update({
+    "doc.stamp_duty_virtual": {
+        "ar": "رسم الدمغة مسدد افتراضيا من المصدر",
+        "bg": "Гербовият сбор е платен виртуално от издателя",
+        "cs": "Kolkový poplatek uhrazen virtuálně vystavitelem",
+        "da": "Stempelafgift betalt virtuelt af udstederen",
+        "de": "Stempelsteuer virtuell vom Aussteller entrichtet",
+        "el": "Χαρτόσημο καταβεβλημένο εικονικά από τον εκδότη",
+        "en": "Stamp duty paid virtually by the issuer",
+        "es": "Impuesto de timbre pagado de forma virtual por el emisor",
+        "et": "Tempelmaks on väljastaja poolt virtuaalselt tasutud",
+        "fi": "Laskuttaja on maksanut leimaveron virtuaalisesti",
+        "fil": "Documentary stamp tax na binayaran nang virtual ng nag-isyu",
+        "fr": "Droit de timbre acquitté de manière virtuelle par l'émetteur",
+        "ga": "Dleacht stampála íoctha go fíorúil ag an eisitheoir",
+        "hr": "Biljegovinu je virtualno platio izdavatelj",
+        "hu": "A bélyegilletéket a kiállító virtuálisan megfizette",
+        "id": "Bea meterai dibayar secara virtual oleh penerbit",
+        "it": "Imposta di bollo assolta in modo virtuale",
+        "ja": "印紙税は発行者がバーチャル方式で納付済み",
+        "lt": "Žyminį mokestį virtualiai sumokėjo išrašytojas",
+        "lv": "Zīmognodevu virtuāli samaksājis izrakstītājs",
+        "mt": "Dazju tal-boll imħallas virtwalment mill-emittent",
+        "nl": "Zegelrecht virtueel voldaan door de uitgever",
+        "pl": "Opłata skarbowa uiszczona wirtualnie przez wystawcę",
+        "pt": "Imposto do selo pago de forma virtual pelo emitente",
+        "ro": "Taxă de timbru achitată virtual de emitent",
+        "ru": "Гербовый сбор уплачен виртуально выставителем",
+        "sk": "Kolkový poplatok uhradený virtuálne vystaviteľom",
+        "sl": "Kolkovino je virtualno plačal izdajatelj",
+        "sv": "Stämpelskatt betald virtuellt av utfärdaren",
+        "th": "อากรแสตมป์ชำระแบบเสมือนโดยผู้ออกเอกสาร",
+        "zh": "印花税已由开票方以虚拟方式缴纳",
+    },
+})

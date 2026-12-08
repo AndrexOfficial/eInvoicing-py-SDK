@@ -33,11 +33,13 @@ from __future__ import annotations
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
-from ..models import Invoice, Party, VatNature
+from ..models import Invoice, Party
 from ..money import D, fmt2, fmt_price, fmt_quantity, q2
 from ..naming import safe_filename
+from ..stamp_duty import STAMP_DUTY_REASON, en16931_stamp_duty_mark
 from .base import InvoiceRenderer, RenderedDocument, first_reference, require_invoice, xml_text
-from .fatturapa import legal_reference_on
+from .en16931 import NATURE_ATTRIBUTE, vat_breakdown
+from .en16931 import tax_category as _tax_category
 
 RSM = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
 RAM = "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
@@ -88,14 +90,6 @@ def _date(parent: ET.Element, qname: str, value) -> None:
     """A CII date is always wrapped in a formatted ``udt:DateTimeString``."""
     _e(_e(parent, qname), "udt:DateTimeString", value.strftime("%Y%m%d"),
        format=_DATE_FORMAT)
-
-
-def _tax_category(rate: Decimal, nature: VatNature | None) -> str:
-    if rate > 0:
-        return "S"
-    if nature is None:
-        return "Z"
-    return nature.en16931_category
 
 
 def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str) -> None:
@@ -153,8 +147,10 @@ def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str) ->
 
 
 def _trade_tax(parent: ET.Element, *, taxable, tax, category: str,
-               rate, reason: str | None, tax_scheme: str) -> None:
-    """A ``ram:ApplicableTradeTax`` bucket, in schema order."""
+               rate, reason: str | None, tax_scheme: str,
+               reason_code: str | None = None) -> None:
+    """A ``ram:ApplicableTradeTax`` bucket, in schema order (D16B: the reason
+    text before the basis, the reason code after the category)."""
     t = _e(parent, "ram:ApplicableTradeTax")
     _e(t, "ram:CalculatedAmount", fmt2(tax))
     _e(t, "ram:TypeCode", tax_scheme)
@@ -162,19 +158,23 @@ def _trade_tax(parent: ET.Element, *, taxable, tax, category: str,
         _e(t, "ram:ExemptionReason", reason)
     _e(t, "ram:BasisAmount", fmt2(taxable))
     _e(t, "ram:CategoryCode", category)
+    if reason_code:
+        _e(t, "ram:ExemptionReasonCode", reason_code)
     if category != "O" and rate is not None:
         _e(t, "ram:RateApplicablePercent", fmt2(rate))
 
 
 def _allowance_charge(parent: ET.Element, *, is_charge: bool, amount,
                       reason: str | None, category: str, rate,
-                      tax_scheme: str) -> None:
+                      tax_scheme: str, reason_code: str | None = None) -> None:
     ac = _e(parent, "ram:SpecifiedTradeAllowanceCharge")
     # CII wraps the boolean one level deeper than UBL does: the flag is a
     # udt:Indicator child, not the element's own text.
     _e(_e(ac, "ram:ChargeIndicator"), "udt:Indicator",
        "true" if is_charge else "false")
     _e(ac, "ram:ActualAmount", fmt2(amount))
+    if reason_code:                      # D16B: ReasonCode, then Reason
+        _e(ac, "ram:ReasonCode", reason_code)
     if reason:
         _e(ac, "ram:Reason", reason)
     cat = _e(ac, "ram:CategoryTradeTax")
@@ -223,7 +223,11 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
         # BG-32 item attributes (FatturaPA AltriDatiGestionali), after Name in
         # the D16B sequence. Not in the BASIC profile, which has none.
         if guideline != FACTURX_PROFILES["basic"]:
-            attributes = [pair for data in ln.management_data for pair in data.as_attributes()]
+            # The line's Natura first (AgID mapping, campo 2.2.1.14), then
+            # FatturaPA's AltriDatiGestionali, one attribute per reference.
+            attributes = [(NATURE_ATTRIBUTE, ln.nature.value)] if (
+                ln.vat_rate == 0 and ln.nature is not None) else []
+            attributes += [pair for data in ln.management_data for pair in data.as_attributes()]
             for name, value in attributes:
                 characteristic = _e(product, "ram:ApplicableProductCharacteristic")
                 _e(characteristic, "ram:Description", name)
@@ -310,26 +314,15 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
                 if pay.account.bank_name:
                     _e(bank, "ram:Name", pay.account.bank_name)
 
-    stamp = D(invoice.stamp_duty) if invoice.stamp_duty else None
-    for vs in summary:
-        category = _tax_category(vs.vat_rate, vs.nature)
-        reason = None
-        if category not in ("S", "Z"):
-            # The package's default cites the law of the document's date, as
-            # in FatturaPA: from 2027 the testo unico IVA, not the repealed DPR
-            # 633/72. The caller's own text is written as it is.
-            reason = legal_reference_on(vs.exemption_reason, vs.nature, invoice.date) or (
-                "Operazione fuori campo IVA" if category == "O" else None
-            )
-        taxable = vs.taxable
-        if stamp and category == "O":
-            taxable = q2(taxable + stamp)
-            stamp = None                      # folded into the existing bucket
-        _trade_tax(stl, taxable=taxable, tax=vs.tax, category=category,
-                   rate=vs.vat_rate, reason=reason, tax_scheme=tax_scheme)
-    if stamp:                                  # no "O" bucket existed
-        _trade_tax(stl, taxable=stamp, tax=Decimal("0"), category="O",
-                   rate=None, reason="Imposta di bollo", tax_scheme=tax_scheme)
+    # The bollo virtuale is not a charge to the buyer: the CIUS-IT marks it with
+    # a charge of zero (BR-IT-DC-480), an allowance coded 95 on a credit note.
+    # Up to 0.12.0 it was a 2.00 charge in "O", in every total. See ubl.py.
+    mark = en16931_stamp_duty_mark(invoice)
+    # One breakdown per exempt category, with the AgID reason and code (see
+    # formats/en16931.py), and a "Z" of zero for the bollo mark (BR-Z-01).
+    for b in vat_breakdown(invoice, zero_rated_mark=mark is not None):
+        _trade_tax(stl, taxable=b.taxable, tax=b.tax, category=b.category, rate=b.rate,
+                   reason=b.reason, reason_code=b.code, tax_scheme=tax_scheme)
 
     for ac in invoice.allowances_charges:
         rate = ac.vat_rate if ac.vat_rate is not None else invoice.lines[0].vat_rate
@@ -343,10 +336,10 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
                           reason=f"Cassa previdenziale {fund.kind}",
                           category=_tax_category(fund.vat_rate, fund.nature),
                           rate=fund.vat_rate, tax_scheme=tax_scheme)
-    if invoice.stamp_duty:
-        _allowance_charge(stl, is_charge=True, amount=D(invoice.stamp_duty),
-                          reason="Imposta di bollo", category="O", rate=None,
-                          tax_scheme=tax_scheme)
+    if mark is not None:
+        _allowance_charge(stl, is_charge=mark[0], amount=Decimal("0"),
+                          reason=STAMP_DUTY_REASON, reason_code=mark[1],
+                          category="Z", rate=Decimal("0"), tax_scheme=tax_scheme)
 
     if invoice.payment_terms_note or any(p.due_date for p in invoice.payments):
         terms = _e(stl, "ram:SpecifiedTradePaymentTerms")
@@ -362,22 +355,28 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
     charge_total = q2(
         invoice.charge_total()
         + sum((f.amount for f in invoice.funds), Decimal("0"))
-        + (D(invoice.stamp_duty) if invoice.stamp_duty else Decimal("0"))
     )
     rounding = D(invoice.rounding) if invoice.rounding else None
 
     mon = _e(stl, "ram:SpecifiedTradeSettlementHeaderMonetarySummation")
     _e(mon, "ram:LineTotalAmount", fmt2(lines_total))
-    if charge_total:
+    # BR-CO-11/12: stated whenever the document has an allowance or a charge,
+    # even of zero, as with the bollo mark alone.
+    if charge_total or (mark is not None and mark[0]):
         _e(mon, "ram:ChargeTotalAmount", fmt2(charge_total))
-    if allowance_total:
+    if allowance_total or (mark is not None and not mark[0]):
         _e(mon, "ram:AllowanceTotalAmount", fmt2(allowance_total))
     _e(mon, "ram:TaxBasisTotalAmount",
        fmt2(lines_total - allowance_total + charge_total))
     _e(mon, "ram:TaxTotalAmount", fmt2(invoice.tax_total()), currencyID=cur)
     if rounding is not None:
         _e(mon, "ram:RoundingAmount", fmt2(rounding))
-    _e(mon, "ram:GrandTotalAmount", fmt2(invoice.total_document()))
+    # BT-112 is TaxBasisTotal + TaxTotal (BR-CO-15): the rounding is not in it.
+    # It enters the amount due (BT-115 = BT-112 − BT-113 + BT-114, BR-CO-16),
+    # which is the document total. Up to 0.12.0 the grand total carried the
+    # rounding too: a document whose own arithmetic did not add up.
+    _e(mon, "ram:GrandTotalAmount",
+       fmt2(q2(invoice.total_document() - (rounding or Decimal("0")))))
     _e(mon, "ram:DuePayableAmount", fmt2(invoice.total_document()))
 
     for ref in (r for r in invoice.references if r.kind == "invoice"):

@@ -203,13 +203,26 @@ class VatNature(str, Enum):
     Complete post-2021 list: the parent codes N2, N3 and N6 are no longer
     accepted by SdI, only the dotted sub-codes (plus N1, N4, N5, N7).
 
-    ``.en16931_category`` maps onto the EN 16931 / UNCL 5305 VAT category:
-    N3.1 exports → "G"; N3.2 intra-EU supplies → "K"; N6.* reverse charge →
-    "AE"; N4 exempt → "E"; N1 (escluse art. 15), N2.* (non soggette) and N7 →
-    "O" (outside scope of VAT). N3.3–N3.6 and N5 have no dedicated EN 16931
-    category: they are zero-VAT regimes closest to an exemption on the EU side,
-    so they map to "E" (with the legal reference carried in the exemption
-    reason) — a pragmatic, documented choice.
+    ``.en16931_category`` (BT-118/BT-151) and ``.vatex_code`` (BT-121) follow
+    the table the Agenzia delle Entrate publishes for this mapping («Regole
+    tecniche relative alla gestione delle fatture europee» v2.7 del 20 novembre
+    2026, Appendice 5.1, fatture domestiche; read on 8 December 2026):
+
+    ======================  ====  ==============
+    Natura                  cat.  BT-121
+    ======================  ====  ==============
+    N1                      Z     (none)
+    N2.1, N2.2, N4, N5      E     VATEX-EU-132
+    N3.1, N3.3, N3.4, N3.5  G     VATEX-EU-G
+    N3.2, N3.6              K     VATEX-EU-IC
+    N6.1–N6.9               AE    VATEX-EU-AE
+    N7                      K     VATEX-EU-151
+    ======================  ====  ==============
+
+    No nature is "O". Up to 0.12.0 N1, N2.x and N7 were: a category EN 16931
+    reserves to sellers without a VAT identifier (BR-O-02), and that the CIUS-IT
+    does not accept at all (BT-151 «esclusivamente AE E S G K Z B»). The
+    table writes the codes in lower case; the VATEX code list is upper case.
     """
 
     EXCLUDED = "N1"                        # escluse ex art. 15
@@ -236,16 +249,17 @@ class VatNature(str, Enum):
 
     @property
     def en16931_category(self) -> str:
-        code = self.value
-        if code == "N3.1":
-            return "G"    # export outside the EU
-        if code == "N3.2":
-            return "K"    # intra-community supply
-        if code.startswith("N6"):
-            return "AE"   # VAT reverse charge
-        if code in ("N1", "N7") or code.startswith("N2"):
-            return "O"    # outside the scope of VAT
-        return "E"        # N4, N3.3–N3.6, N5 — exempt (or assimilated)
+        """EN 16931 VAT category (UNCL 5305), AgID Appendice 5.1."""
+        return _AGID_CATEGORY[self.value][0]
+
+    @property
+    def vatex_code(self) -> str | None:
+        """VAT exemption reason code (BT-121, VATEX), AgID Appendice 5.1.
+
+        ``None`` for N1: it is "Z", and a "Z" breakdown carries no exemption
+        reason (BR-Z-10).
+        """
+        return _AGID_CATEGORY[self.value][1]
 
     @property
     def default_exemption_reason(self) -> str:
@@ -342,6 +356,21 @@ class VatNature(str, Enum):
         if day >= TESTO_UNICO_IVA_FROM:
             return self.testo_unico_reason
         return self.default_exemption_reason
+
+
+#: Natura → (EN 16931 category, VATEX code): Agenzia delle Entrate, «Regole
+#: tecniche relative alla gestione delle fatture europee» v2.7 del 20/11/2026,
+#: Appendice 5.1 (fatture domestiche), read on 8 December 2026.
+_AGID_CATEGORY: dict[str, tuple[str, str | None]] = {
+    "N1": ("Z", None),
+    "N2.1": ("E", "VATEX-EU-132"), "N2.2": ("E", "VATEX-EU-132"),
+    "N3.1": ("G", "VATEX-EU-G"), "N3.2": ("K", "VATEX-EU-IC"),
+    "N3.3": ("G", "VATEX-EU-G"), "N3.4": ("G", "VATEX-EU-G"),
+    "N3.5": ("G", "VATEX-EU-G"), "N3.6": ("K", "VATEX-EU-IC"),
+    "N4": ("E", "VATEX-EU-132"), "N5": ("E", "VATEX-EU-132"),
+    **{f"N6.{i}": ("AE", "VATEX-EU-AE") for i in range(1, 10)},
+    "N7": ("K", "VATEX-EU-151"),
+}
 
 
 class PaymentMeans(str, Enum):

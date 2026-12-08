@@ -72,7 +72,10 @@ Oltre al backbone, `FatturaPARenderer` emette (quando valorizzati sul modello,
 sempre nell'ordine della sequence XSD):
 
 - **DatiRitenuta** ← `Invoice.withholdings` (`WithholdingTax`)
-- **DatiBollo** ← `Invoice.stamp_duty`
+- **DatiBollo** ← `Invoice.stamp_duty`. Dichiara il bollo virtuale e **non entra**
+  in `ImportoTotaleDocumento` né in `ImportoPagamento`: lo versa chi emette (dalla
+  0.12.1; prima il totale lo sommava). Il riaddebito al cliente è una riga
+  (`apply_stamp_duty(..., recharge_nature=...)`), vedi [TAXES.md](TAXES.md).
 - **DatiCassaPrevidenziale** ← `Invoice.funds` (`SocialSecurityFund`: TipoCassa,
   AlCassa, ImportoContributoCassa, ImponibileCassa?, AliquotaIVA, Ritenuta SI?,
   Natura?). Il contributo **concorre all'imponibile IVA** della sua aliquota

@@ -71,12 +71,27 @@ def test_vat_nature_complete_no_parent_codes():
 
 
 def test_vat_nature_en16931_category():
+    """Agenzia delle Entrate, Regole tecniche fatturazione europea v2.7 del
+    20/11/2026, Appendice 5.1 (fatture domestiche), letta l'8/12/2026. Fino alla
+    0.12.0 N1, N2.x e N7 erano "O", che la CIUS-IT non accetta e che EN 16931
+    riserva a chi non ha identificativo IVA (BR-O-02)."""
     expected = {
-        "N1": "O", "N2.1": "O", "N2.2": "O",
-        "N3.1": "G", "N3.2": "K", "N3.3": "E", "N3.4": "E", "N3.5": "E", "N3.6": "E",
-        "N4": "E", "N5": "E", "N7": "O",
+        "N1": "Z", "N2.1": "E", "N2.2": "E",
+        "N3.1": "G", "N3.2": "K", "N3.3": "G", "N3.4": "G", "N3.5": "G", "N3.6": "K",
+        "N4": "E", "N5": "E", "N7": "K",
     } | {f"N6.{i}": "AE" for i in range(1, 10)}
     assert {n.value: n.en16931_category for n in VatNature} == expected
+
+
+def test_vat_nature_vatex_code():
+    """BT-121 dalla stessa tabella; N1 ("Z") non ne ha (BR-Z-10)."""
+    expected = {
+        "N1": None, "N2.1": "VATEX-EU-132", "N2.2": "VATEX-EU-132",
+        "N3.1": "VATEX-EU-G", "N3.2": "VATEX-EU-IC", "N3.3": "VATEX-EU-G",
+        "N3.4": "VATEX-EU-G", "N3.5": "VATEX-EU-G", "N3.6": "VATEX-EU-IC",
+        "N4": "VATEX-EU-132", "N5": "VATEX-EU-132", "N7": "VATEX-EU-151",
+    } | {f"N6.{i}": "VATEX-EU-AE" for i in range(1, 10)}
+    assert {n.value: n.vatex_code for n in VatNature} == expected
 
 
 def test_vat_nature_default_exemption_reason():

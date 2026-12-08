@@ -676,9 +676,21 @@ class _TotalsMixin:
         return q2(sum((w.amount for w in self.withholdings), Decimal("0")))
 
     def total_document(self) -> Decimal:
+        """``ImportoTotaleDocumento``: imponibile, imposta e arrotondamento.
+
+        The bollo virtuale (``stamp_duty``) is **not** in it. It is a tax the
+        issuer owes and pays to the Agenzia with an F24 (elenco A), and
+        ``DatiBollo`` only declares that it is paid that way («BolloVirtuale:
+        indica l'assolvimento dell'imposta di bollo», specifiche tecniche
+        FatturaPA 1.10, Allegato A); the total is the amount «comprensivo di
+        imposta a debito del cessionario/committente». The buyer pays the bollo
+        only when the issuer charges it on, and then it is a line of the
+        document (:func:`einvoice.stamp_duty.apply_stamp_duty` with
+        ``recharge_nature``), totalled once like every other line. Up to 0.12.0
+        it was added here too: 2 euro asked of a buyer who did not owe them,
+        and 4 with the recharge line.
+        """
         total = self.taxable_total() + self.tax_total()
-        if self.stamp_duty:
-            total += D(self.stamp_duty)
         if self.rounding:
             total += D(self.rounding)
         return q2(total)
@@ -708,7 +720,10 @@ class Invoice(_TotalsMixin):
     withholdings: list[WithholdingTax] = field(default_factory=list)
     references: list[DocumentReference] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
-    stamp_duty: Decimal | None = None   # bollo virtuale (es. 2,00 €)
+    #: Bollo virtuale (``DatiBollo``, es. 2,00 €): declares that the issuer pays
+    #: it, and never changes the totals. Charged on to the buyer it is a line:
+    #: see :func:`einvoice.stamp_duty.apply_stamp_duty`.
+    stamp_duty: Decimal | None = None
     split_payment: bool = False         # scissione dei pagamenti (PA)
     buyer_reference: str | None = None  # BT-10 (Peppol BuyerReference)
     exigibility: VatExigibility | None = None  # override EsigibilitaIVA

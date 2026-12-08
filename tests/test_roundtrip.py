@@ -70,7 +70,9 @@ def test_a_document_discount_keeps_the_vat_rate_it_was_applied_to():
 
     assert reread.allowances_charges[0].vat_rate == Decimal("0")
     assert _riepilogo(again) == _riepilogo(first) == [("22.00", "93.60"), ("0.00", "45.00")]
-    assert _totale(again) == _totale(first) == "161.20"
+    # 93.60 + 20.59 + 45.00 + 0.01: il bollo di `_full()` non è nel totale
+    # (fino alla 0.12.0 questa prova diceva 161.20, bollo compreso).
+    assert _totale(again) == _totale(first) == "159.20"
 
 
 def test_the_same_holds_when_the_discount_belongs_to_the_default_bucket():
@@ -80,7 +82,7 @@ def test_the_same_holds_when_the_discount_belongs_to_the_default_bucket():
     again = build_fattura_xml(parse_invoice(first))
 
     assert _riepilogo(again) == _riepilogo(first) == [("22.00", "88.60"), ("0.00", "50.00")]
-    assert _totale(again) == _totale(first) == "160.10"
+    assert _totale(again) == _totale(first) == "158.10"     # 160.10 fino alla 0.12.0
 
 
 def test_the_reread_invoice_still_adds_up_to_what_the_file_declared():

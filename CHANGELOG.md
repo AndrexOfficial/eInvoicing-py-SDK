@@ -4,6 +4,220 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] — 2026-12-08
+
+Tre correzioni, in ordine di quanto costano a chi le subisce: **il bollo
+virtuale non è un debito del cliente** (soldi), **la `Natura` in UBL e CII segue
+la tabella dell'Agenzia** (documenti che un validatore EN 16931 rifiutava), **in
+CII l'arrotondamento esce dal totale generale** (un documento la cui aritmetica
+non tornava). FatturaPA cambia solo per il bollo; nessun importo che il
+compratore paga cambia, salvo i 2 euro del bollo.
+
+In sintesi, i byte: sono identici alla 0.12.0 i documenti FatturaPA senza bollo,
+e i documenti UBL e CII senza bollo, senza nature e (CII) senza arrotondamento.
+Confrontati 400 documenti a caso per formato, con e senza bollo: ogni documento
+cambiato rientra in uno dei tre casi qui sotto, e senza bollo l'importo da
+pagare (BT-115, `ImportoPagamento`) non cambia in nessuno. Il controllore EN 16931
+del mock su quei 1.600 file UBL/CII trovava con la 0.12.0 BR-CO-15 e BR-CO-16
+(148 volte), BR-E-08 (272) e BR-O-08 (268); con la 0.12.1 nessuno (lasciata
+fuori dal conto BR-CO-25, la scadenza che le note di credito di prova non hanno).
+
+### 1. Il bollo virtuale non è un debito del cliente
+
+Fino alla 0.12.0 `Invoice.total_document()` sommava `stamp_duty` sempre. Una
+fattura esente da 100 euro con il bollo non riaddebitato usciva con
+`ImportoTotaleDocumento` 102,00 e, col blocco pagamento, `ImportoPagamento`
+102,00: 2 euro chiesti a un cliente che non li doveva. Con il riaddebito di
+`apply_stamp_duty(recharge_nature=…)` la riga da 2 euro si aggiungeva al bollo
+già sommato: 104,00, i 2 euro contati due volte (e una prova del pacchetto dava
+104 per giusto). Lo stesso errore passava al PDF, agli incassi
+(`amount_due`, `invoice_balance`), alle note di credito, al saldo dopo gli
+acconti, a preventivi e pro forma, e a UBL e CII, dove il bollo era una
+maggiorazione di 2,00 a carico del compratore.
+
+Fonti, rilette l'8 dicembre 2026: specifiche tecniche FatturaPA 1.10, Allegato
+A («DatiBollo [...] va valorizzato BolloVirtuale, mentre ImportoBollo è
+opzionale»; «ImportoTotaleDocumento: importo totale del documento comprensivo di
+imposta a debito del cessionario/committente»); Agenzia delle Entrate, «L'imposta
+di bollo sulle fatture elettroniche», giugno 2026 (il bollo lo versa chi emette,
+elenco A, 2 euro «indipendentemente dalla valorizzazione» di `ImportoBollo`);
+Agenzia delle Entrate, «Regole tecniche relative alla gestione delle fatture
+europee» v2.7 del 20 novembre 2026 (regola CIUS-IT BR-IT-DC-480 e mappatura dei
+campi 2.1.1.6.1–2.1.1.6.2).
+
+**La regola.**
+
+- `stamp_duty` **dichiara** il bollo (`DatiBollo`) e non entra in nessun totale.
+- Il cliente paga il bollo solo se gli viene **riaddebitato**, e allora è una
+  riga del documento (`apply_stamp_duty(…, recharge_nature=…)`), contata una
+  volta come ogni riga: 100 euro esenti fanno 100,00 senza riaddebito, 102,00
+  con.
+- Non c'è un modo di riaddebitarlo senza riga. In EN 16931 ciò che il compratore
+  paga è una riga o una maggiorazione con la sua categoria IVA, e la CIUS-IT
+  vuole che la maggiorazione che segna il bollo valga zero; in FatturaPA sarebbe
+  un importo nel totale che nessun riepilogo spiega. Un secondo modo avrebbe
+  reso di nuovo possibile sommarlo due volte. Il ragionamento è in
+  `docs/TAXES.md`.
+
+**Changed.**
+
+- **`total_document()`** (e quindi `total_payable()`, `amount_due()`,
+  `invoice_balance()`, `credit_balance()`, le note di credito, acconti e saldo,
+  `PlanChange.difference`, i totali di `Quote` e `ProForma`) non somma più il
+  bollo. `documents._money` non lo sottrae più: lo faceva per correggere il
+  totale, e ora lo avrebbe tolto due volte.
+- **FatturaPA**: `ImportoTotaleDocumento` e `ImportoPagamento` (quando lo calcola
+  il pacchetto) senza il bollo. `DatiBollo` resta com'era. Il limite di 400 euro
+  della fattura semplificata (`validate()`, SdI 00460) si misura senza il bollo:
+  nel file semplificato il bollo non compare in nessun `Importo`, e una
+  semplificata fra 398,01 e 400,00 euro col bollo era rifiutata dal pacchetto.
+- **UBL e CII**: al posto della maggiorazione di 2,00 in categoria `O`, il segno
+  della CIUS-IT (BR-IT-DC-480): una maggiorazione di documento di importo **zero**
+  con codice `SAE`, motivo `BOLLO` e categoria `Z`, con un riepilogo `Z` a zero
+  (BR-Z-01) e `ChargeTotalAmount` 0,00 (BR-CO-12). Sulla nota di credito è uno
+  sconto a zero con codice `95`, come lo rilegge la mappatura AgID.
+- **PDF**: il bollo esce dalla colonna dei totali e va sotto, come «Imposta di
+  bollo assolta in modo virtuale: 2.00 EUR» (chiave `doc.stamp_duty_virtual`,
+  31 lingue). Una riga di riaddebito resta fra le righe.
+
+**Fixed (lettura).**
+
+- `compare_declared_totals` riconosce il FatturaPA di un altro programma che
+  riaddebita il bollo **senza** riga (totale dichiarato = riepiloghi +
+  `ImportoBollo`): la nuova chiave `stamp_duty_recharged` lo dichiara e
+  `difference` resta zero. `einvoice inspect` stampa la riga «bollo» ed esce 0.
+  Qualunque altro scarto resta in `difference`.
+- `DatiBollo` senza `ImportoBollo`, o con `ImportoBollo` a zero (come lo scrive la
+  mappatura AgID quando il bollo non è riaddebitato), tornava senza bollo: ora è
+  il bollo, 2 euro. Il `BolloVirtuale` della fattura semplificata (FSM10) non
+  veniva riletto affatto: ora sì, e il giro scrivi→rileggi della semplificata
+  con bollo è identico al byte.
+- UBL e CII rileggono il segno `SAE` (o `95` con motivo `BOLLO`) come
+  `stamp_duty`: il bollo non è più una perdita dichiarata di quei formati. Un
+  segno con un importo resta anche fra le maggiorazioni, perché è denaro che il
+  documento chiede. Una maggiorazione senza codice, come quella scritta dalla
+  0.12.0, resta una maggiorazione.
+
+**Byte.** Cambiano solo i documenti con `stamp_duty`, e in ciascuno solo questo
+(verificato su 187 documenti col bollo per formato contro lo stesso documento
+senza):
+
+- FatturaPA ordinaria: `ImportoTotaleDocumento` e `ImportoPagamento` calano di
+  2,00 (da 102,00 a 100,00; con la riga di riaddebito da 104,00 a 102,00).
+  `DatiBollo`, righe e riepiloghi invariati. La semplificata non cambia.
+- UBL e CII: la maggiorazione «Imposta di bollo» di 2,00 diventa il segno a
+  zero; `ChargeTotalAmount`, `TaxExclusiveAmount`/`TaxBasisTotalAmount`,
+  `TaxInclusiveAmount`/`GrandTotalAmount` e `PayableAmount`/`DuePayableAmount`
+  calano di 2,00; il riepilogo che portava i 2,00 li perde (o sparisce, se c'era
+  solo per il bollo) e compare un riepilogo `Z` a zero se non ce n'è uno.
+- PDF: totale più basso di 2,00, il bollo sotto i totali.
+
+**Per chi aggiorna.**
+
+- **TableOS** applica il bollo da sé (`issuing.with_stamp_duty`) senza
+  riaddebito: con la 0.12.1 il totale delle sue fatture con bollo torna giusto
+  (100,00 e non 102,00) **senza modifiche**. Le prove che si aspettano i 2 euro
+  nel totale vanno corrette; quella sul residuo stornabile (100,00) resta vera.
+- **GymOS** fa lo stesso (`with_stamp_duty`, nessun riaddebito): stesse
+  conseguenze, nessuna modifica.
+- Chi impostava `stamp_duty` aspettandosi di trovarlo nel totale, cioè voleva
+  far pagare il bollo al cliente, deve aggiungere la riga:
+  `apply_stamp_duty(fattura_senza_bollo, recharge_nature=…)`, oppure una riga
+  di 2 euro accanto a `stamp_duty`. Senza, la fattura chiede 2 euro in meno.
+- Le fatture già emesse con la 0.12.0 hanno chiesto 2 euro in più nel totale e
+  nel pagamento, fuori da ogni riepilogo IVA. Come restituirli a chi li ha
+  pagati lo decide chi emette: il pacchetto non lo decide.
+- Chi legge `compare_declared_totals(xml)` trova una chiave in più,
+  `stamp_duty_recharged`.
+
+### 2. La `Natura` in UBL e CII: la tabella dell'Agenzia
+
+Fino alla 0.12.0 N1, N2.1, N2.2 e N7 uscivano in categoria `O` («fuori campo
+IVA»). EN 16931 riserva `O` a chi non ha un identificativo IVA (BR-O-02: con una
+riga `O` il documento non può portare la partita IVA del venditore), e la CIUS-IT
+non la accetta affatto: ogni fattura italiana con quelle nature era un file che
+un validatore EN 16931 completo rifiuta. N3.3–N3.6 uscivano `E`, mentre la
+tabella dell'Agenzia le mette in `G` e `K`. Il codice di esenzione VATEX (BT-121)
+non c'era. E nature diverse della stessa categoria davano due riepiloghi, dove EN
+16931 ne vuole uno per categoria (BR-E-01, BR-E-08 e simili). Fonte: Agenzia delle
+Entrate, «Regole tecniche relative alla gestione delle fatture europee» v2.7 del
+20 novembre 2026, Appendice 5.1 (fatture domestiche), Appendice 4.2 campo
+32.2.3.4 (BT-120 = Natura e RiferimentoNormativo), campo 2.2.1.14 (la Natura della
+riga nell'attributo BT-160 «Natura»), regola BR-IT su BT-151 («esclusivamente AE
+E S G K Z B»); pagina verificata l'8 dicembre 2026.
+
+**Changed.**
+
+- **`VatNature.en16931_category`** segue l'Appendice 5.1: N1 → `Z`; N2.1, N2.2,
+  N4, N5 → `E`; N3.1, N3.3, N3.4, N3.5 → `G`; N3.2, N3.6 → `K`; N6.x → `AE`;
+  N7 → `K`. Nessuna natura è più `O`.
+- **`VatNature.vatex_code`** (nuovo): il codice BT-121 della stessa tabella
+  (`VATEX-EU-132`, `VATEX-EU-G`, `VATEX-EU-IC`, `VATEX-EU-AE`, `VATEX-EU-151`;
+  nessuno per N1, perché `Z` non ammette motivi, BR-Z-10). La tabella li scrive
+  in minuscolo; la lista VATEX è in maiuscolo.
+- **Riepiloghi UBL e CII**: uno per categoria esente, con tutte le righe di
+  quella categoria; `TaxExemptionReason`/`ExemptionReason` (BT-120) nella forma
+  della mappatura AgID, «N4 Esente art. 10 DPR 633/72», e per più nature nella
+  stessa categoria «N2.2 …; N4 …»; `TaxExemptionReasonCode`/`ExemptionReasonCode`
+  (BT-121) quando le nature della categoria hanno lo stesso codice (N3.2 e N7, in
+  `K` con codici diversi, non lo scrivono).
+- **La natura della riga** va nell'attributo di riga BG-32 «Natura» (BT-160,
+  con il codice in BT-161), prima degli `AltriDatiGestionali`, come la rilegge la
+  mappatura AgID. Nel profilo CII BASIC, che non ha attributi, no.
+- Il segno del bollo è sempre in `Z`: nessuna natura è più in `O`.
+
+**Fixed (lettura).** La natura torna intera da UBL e CII: tutte le 21 nature
+(con la 0.12.0 ne tornavano uguali 5: N6.3 tornava N6.9, N7 tornava N2.2, N1
+tornava N2.2). Il parser prende l'attributo «Natura» se il codice appartiene
+alla categoria della riga, poi il motivo del riepilogo se nomina una sola natura
+(profilo BASIC), poi il membro generico della famiglia. Restano perdite
+dichiarate in `docs/PARSING.md`: un file di terzi senza attributo né codice nel
+motivo; nel profilo BASIC due nature della stessa categoria (tornano quella
+generica) e N1 (torna senza natura; con la 0.12.0 tornava N2.2, un'altra natura).
+
+**Byte.** Cambiano i documenti UBL e CII con almeno una riga ad aliquota zero con
+una `Natura`: categoria di riga e di riepilogo, motivo, codice VATEX, attributo
+«Natura», riepiloghi accorpati per categoria. Gli importi no: l'importo da
+pagare è identico in ogni documento del confronto, e il controllore del mock non
+trova nessuna regola BR-CO violata. FatturaPA non cambia.
+
+**Per chi aggiorna.**
+
+- Nessuna modifica nei prodotti: TableOS e GymOS trasmettono FatturaPA, che
+  non cambia.
+- Chi legge `en16931_category` per i propri scopi riceve i valori nuovi; `O` non
+  esce più da nessuna natura.
+- **Limite noto, non nuovo**: la categoria `K` vuole la data di consegna o il
+  periodo di fatturazione (BT-72/BG-14) e il paese di consegna (BT-80)
+  (BR-IC-11, BR-IC-12), che il modello non porta. Valeva per N3.2, e ora anche
+  per N3.6 e N7, che la tabella dell'Agenzia mette in `K`. N7 in `K` vuole anche
+  l'identificativo IVA del compratore (BR-IC-02).
+
+### 3. CII: l'arrotondamento esce dal totale generale
+
+Fino alla 0.12.0 `ram:GrandTotalAmount` era il totale del documento,
+arrotondamento compreso, e l'arrotondamento stava anche in `ram:RoundingAmount`.
+EN 16931 vuole il totale generale uguale a imponibile più imposta (BT-112 =
+BT-109 + BT-110, BR-CO-15) e l'arrotondamento nell'importo dovuto (BT-115 = BT-112
+− BT-113 + BT-114, BR-CO-16): ogni CII con `Invoice.rounding` falliva BR-CO-15 e
+BR-CO-16. UBL era già giusto (`TaxInclusiveAmount` senza, `PayableAmount` con).
+
+**Changed.** `ram:GrandTotalAmount` = totale del documento meno l'arrotondamento;
+`ram:DuePayableAmount` resta il totale del documento. `compare_declared_totals`
+dichiara per CII `GrandTotalAmount` più `RoundingAmount` (prima il solo
+`GrandTotalAmount`), così un CII della 0.12.1 torna con differenza zero e uno
+della 0.12.0 con un arrotondamento mostra quell'arrotondamento come differenza:
+il suo totale generale non torna. Il parser rilegge l'arrotondamento da
+`RoundingAmount`, come prima.
+
+**Byte.** Cambia solo `ram:GrandTotalAmount` nei CII con arrotondamento, di
+quanto vale l'arrotondamento. `DuePayableAmount` no.
+
+**Per chi aggiorna.** Nessuna modifica nei prodotti (non scrivono CII). Chi
+confrontava `GrandTotalAmount` con `PayableAmount` di UBL confronti
+`DuePayableAmount` (BT-115 con BT-115) o `GrandTotalAmount` con
+`TaxInclusiveAmount` (BT-112 con BT-112).
+
 ## [0.12.0] — 2026-12-08
 
 La versione più grande finora. Il pacchetto non produce più soltanto la fattura:

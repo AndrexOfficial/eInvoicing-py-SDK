@@ -180,7 +180,9 @@ def test_unit_of_measure_passes_through():
 
 
 def test_monetary_summation_balances():
-    """BR-CO-15: basis + tax + rounding == grand total."""
+    """BR-CO-15: basis + tax == grand total; BR-CO-16: grand total + rounding ==
+    due payable. Up to 0.12.0 this test asked for the rounding inside the grand
+    total, which is the defect: the document's own arithmetic did not add up."""
     inv = _invoice(
         lines=[LineItem("A", 1, Decimal("1000"), Decimal("20")),
                LineItem("B", 1, Decimal("100"), Decimal("10"))],
@@ -190,10 +192,48 @@ def test_monetary_summation_balances():
     )
     mon = _root(inv).find(".//ram:SpecifiedTradeSettlementHeaderMonetarySummation", NS)
     v = {c.tag.split("}")[1]: Decimal(c.text) for c in mon}
-    assert v["TaxBasisTotalAmount"] + v["TaxTotalAmount"] + v["RoundingAmount"] == v["GrandTotalAmount"]
-    assert v["GrandTotalAmount"] == inv.total_document()
+    assert v["TaxBasisTotalAmount"] + v["TaxTotalAmount"] == v["GrandTotalAmount"]
+    assert v["GrandTotalAmount"] + v["RoundingAmount"] == v["DuePayableAmount"] == inv.total_document()
     assert v["LineTotalAmount"] == inv.lines_total()
     assert v["AllowanceTotalAmount"] == inv.allowance_total()
+
+
+@pytest.mark.parametrize("rounding", ["0.01", "-0.02"])
+def test_a_rounding_leaves_the_grand_total_and_enters_the_amount_due(rounding):
+    """BR-CO-15/16 as a validator reads them, and read back to the same money.
+    Up to 0.12.0 the grand total carried the rounding: BR-CO-15 failed."""
+    from einvoice import compare_declared_totals, parse_invoice
+    from einvoice.mock.rules import check_en16931, read_en16931
+
+    inv = _invoice(rounding=Decimal(rounding))
+    xml = build_cii_xml(inv)
+    mon = ET.fromstring(xml).find(".//ram:SpecifiedTradeSettlementHeaderMonetarySummation", NS)
+
+    assert Decimal(mon.find("ram:GrandTotalAmount", NS).text) == inv.total_document() - Decimal(rounding)
+    assert Decimal(mon.find("ram:DuePayableAmount", NS).text) == inv.total_document()
+    codes = [f.code for f in check_en16931(read_en16931(xml))]
+    assert not [c for c in codes if c.startswith("BR-CO-1")], codes   # BR-CO-15, BR-CO-16
+    again = parse_invoice(xml)
+    assert again.rounding == Decimal(rounding)
+    assert again.total_document() == inv.total_document()
+    assert compare_declared_totals(xml) == {
+        "declared": inv.total_document(), "computed": inv.total_document(),
+        "stamp_duty_recharged": None, "difference": Decimal("0.00")}
+
+
+def test_a_file_whose_grand_total_carries_the_rounding_shows_it():
+    """How 0.12.0 wrote it: the grand total with the rounding inside, and the
+    rounding again beside it. Its arithmetic does not add up, and the
+    comparison says by how much instead of hiding it."""
+    from einvoice import compare_declared_totals
+
+    inv = _invoice(rounding=Decimal("0.01"))
+    xml = build_cii_xml(inv).decode()
+    grand = f"{inv.total_document() - Decimal('0.01'):.2f}"
+    old = xml.replace(f"<ram:GrandTotalAmount>{grand}<",
+                      f"<ram:GrandTotalAmount>{inv.total_document():.2f}<")
+    assert old != xml
+    assert compare_declared_totals(old)["difference"] == Decimal("0.01")
 
 
 def test_tax_buckets_sum_to_the_tax_basis():
@@ -226,7 +266,11 @@ def test_cii_and_ubl_agree_on_every_total():
     cbc = "{urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2}"
     mon = ubl.find(f"{cac}LegalMonetaryTotal")
 
+    # BT-112 with BT-112, BT-115 with BT-115: with a rounding they differ, and
+    # until 0.12.0 this compared the grand total with the payable amount.
     assert (cii.find(".//ram:GrandTotalAmount", NS).text
+            == mon.find(f"{cbc}TaxInclusiveAmount").text)
+    assert (cii.find(".//ram:DuePayableAmount", NS).text
             == mon.find(f"{cbc}PayableAmount").text)
     assert (cii.find(".//ram:TaxBasisTotalAmount", NS).text
             == mon.find(f"{cbc}TaxExclusiveAmount").text)

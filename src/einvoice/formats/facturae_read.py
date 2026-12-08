@@ -529,5 +529,7 @@ def compare_facturae_totals(xml: bytes | str) -> dict[str, Decimal | None]:
     return {
         "declared": declared,
         "computed": computed,
+        # Facturae has no bollo (the renderer refuses it): nothing to explain.
+        "stamp_duty_recharged": None,
         "difference": None if declared is None else declared - computed,
     }

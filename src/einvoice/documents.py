@@ -566,17 +566,15 @@ def _settle(invoice: Invoice, gross: Decimal) -> Invoice:
 _ZERO = Decimal("0.00")
 
 
-def _stamp(document: Invoice) -> Decimal:
-    return D(document.stamp_duty) if document.stamp_duty else Decimal("0")
-
-
 def _money(document: Invoice) -> Decimal:
-    """The money a document moves: its total, without the bollo.
+    """The money a document moves: its total.
 
-    The bollo was due on the invoice and is not given back by a credit note,
-    so it is neither creditable nor credited.
+    The bollo virtuale is not in it: it was due on the invoice and paid by the
+    issuer, so it is neither creditable nor credited. Up to 0.12.0 the total
+    carried it and this subtracted it; now the total is already the money.
+    A bollo charged on to the buyer is a line, and is credited like any line.
     """
-    return q2(document.total_document() - _stamp(document))
+    return q2(document.total_document())
 
 
 def _bucket_key(rate: Decimal, nature: VatNature | None) -> tuple[Decimal, VatNature | None]:

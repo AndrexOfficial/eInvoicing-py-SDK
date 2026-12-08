@@ -54,6 +54,7 @@ from einvoice.commerce import advance_invoice, balance_invoice
 from einvoice.documents import credit_balance, credit_note_for
 from einvoice.errors import ValidationError
 from einvoice.formats import get_renderer
+from einvoice.mock.rules import check_en16931, read_en16931
 from einvoice.mock.sdi import check_sdi_file
 from einvoice.notifications import parse_sdi_receipt
 from einvoice.receipt import CommercialDocument
@@ -128,8 +129,14 @@ def test_every_fatturapa_is_valid_adds_up_and_comes_back_identical(invoice):
     again = parse_invoice(xml)
     assert build_fattura_xml(again, schema="1.2.3") == xml
     assert again.total_document() == invoice.total_document()
+    # The bollo virtuale is in no total: the issuer pays it (until 0.12.0 it
+    # was added here, and this property said so).
     assert invoice.total_document() == (invoice.taxable_total() + invoice.tax_total()
-                                        + (invoice.stamp_duty or 0) + (invoice.rounding or 0))
+                                        + (invoice.rounding or 0))
+    unstamped = build_fattura_xml(dataclasses.replace(invoice, stamp_duty=None), schema="1.2.3")
+    assert compare_declared_totals(unstamped)["declared"] \
+        == compare_declared_totals(xml)["declared"]
+    assert (again.stamp_duty is None) == (invoice.stamp_duty is None)
     assert invoice.total_payable() == invoice.total_document() - invoice.withholding_total()
 
 
@@ -145,6 +152,15 @@ def test_ubl_and_cii_read_back_to_the_same_money(invoice, standard):
     assert again.tax_total() == invoice.tax_total()
     assert again.total_document() == invoice.total_document()
     assert [ln.quantity for ln in again.lines] == [ln.quantity for ln in invoice.lines]
+    # The bollo comes back from its CIUS-IT mark and is no allowance or charge.
+    assert again.stamp_duty == invoice.stamp_duty
+    assert len(again.allowances_charges) == len(invoice.allowances_charges)
+    # Every Natura comes back as it was (the AgID «Natura» item attribute), and
+    # the file passes the EN 16931 rules the mock knows: one breakdown per
+    # category, no "O" for an Italian seller (until 0.12.1, BR-E-08 and BR-O-08).
+    assert [ln.nature for ln in again.lines] == [ln.nature for ln in invoice.lines]
+    findings = [f.code for f in check_en16931(read_en16931(xml)) if f.code != "BR-CO-25"]
+    assert findings == []
 
 
 def test_a_quantity_keeps_every_decimal_in_ubl_and_cii():

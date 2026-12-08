@@ -208,9 +208,13 @@ def test_both_syntaxes_agree_on_the_payable_total(name):
     cac = "{urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2}"
     cbc = "{urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2}"
 
+    # BT-115 in both: PayableAmount and DuePayableAmount (until 0.12.0 this
+    # compared CII's GrandTotalAmount, which carried the rounding by mistake).
     payable = ubl.find(f"{cac}LegalMonetaryTotal/{cbc}PayableAmount").text
-    grand = cii.find(f".//{{{RAM}}}GrandTotalAmount").text
-    assert payable == grand == f"{invoice.total_document():.2f}"
+    due = cii.find(f".//{{{RAM}}}DuePayableAmount").text
+    assert payable == due == f"{invoice.total_document():.2f}"
+    assert (cii.find(f".//{{{RAM}}}GrandTotalAmount").text
+            == ubl.find(f"{cac}LegalMonetaryTotal/{cbc}TaxInclusiveAmount").text)
 
 
 @pytest.mark.parametrize("name", sorted(MONEY_CASES))
@@ -407,14 +411,14 @@ def test_every_charge_appears_in_exactly_one_vat_bucket():
     assert {str(v.vat_rate) for v in summary} == {"22.00", "5.00", "0.00"}
 
 
-# ── stamp duty must survive as money, even where it loses its identity ─────
+# ── stamp duty survives every format, and moves no money in any ────────────
 
 
-def test_stamp_duty_round_trips_as_an_amount_through_every_format():
-    """UBL and CII have no bollo field, so it is rendered as an out-of-scope
-    charge. Reading that charge back with no rate sent it to the first line's
-    bucket, where it attracted 22% VAT and inflated the document — the value
-    was not merely losing its name, it was changing.
+def test_stamp_duty_round_trips_through_every_format_without_moving_a_total():
+    """Up to 0.12.0 UBL and CII rendered the bollo as a 2.00 out-of-scope
+    charge, and reading it back with no rate sent it to the first line's
+    bucket, where it attracted 22% VAT. Since 0.12.1 it is a zero-amount mark
+    (CIUS-IT, BR-IT-DC-480) that comes back as the bollo, and no total moves.
     """
     from einvoice import parse_invoice
 
@@ -422,16 +426,27 @@ def test_stamp_duty_round_trips_as_an_amount_through_every_format():
     for standard in ("fatturapa", "ubl", "cii"):
         restored = parse_invoice(get_renderer(standard).render(original).content)
         assert restored.total_document() == original.total_document(), standard
+        assert restored.stamp_duty == Decimal("2.00"), standard
 
 
 def test_an_out_of_scope_charge_keeps_a_zero_rate_not_an_inherited_one():
+    """A UBL written by 0.12.0 (or by another program) with the bollo as a 2.00
+    charge in "O", no percent: it stays a charge, at rate zero."""
     from einvoice import parse_invoice
 
-    original = Invoice(**_one_line_at_22(), stamp_duty=Decimal("2.00"))
-    restored = parse_invoice(get_renderer("ubl").render(original).content)
+    xml = get_renderer("ubl").render(Invoice(**_one_line_at_22())).content.decode()
+    xml = xml.replace(
+        "<cac:TaxTotal>",
+        "<cac:AllowanceCharge><cbc:ChargeIndicator>true</cbc:ChargeIndicator>"
+        "<cbc:AllowanceChargeReason>Imposta di bollo</cbc:AllowanceChargeReason>"
+        '<cbc:Amount currencyID="EUR">2.00</cbc:Amount><cac:TaxCategory><cbc:ID>O</cbc:ID>'
+        "<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>"
+        "</cac:AllowanceCharge><cac:TaxTotal>", 1)
+    restored = parse_invoice(xml)
     stamp = next(a for a in restored.allowances_charges
                  if a.amount == Decimal("2.00"))
     assert stamp.vat_rate == Decimal("0"), "inherited the line's 22% instead"
+    assert restored.stamp_duty is None          # no CIUS-IT mark: money, not a declaration
 
 
 # ── 0.11.0 ─────────────────────────────────────────────────────────────────

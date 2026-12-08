@@ -51,9 +51,11 @@ d'errore dello scarto.
 le note di credito, `BuyerReference`/`OrderReference` sempre presenti
 (PEPPOL-EN16931-R003), `EndpointID` con schema EAS derivato dalla P.IVA per
 paese (tutta l'UE: IT 0211, DE 9930, FR 9957, … + GB 9932; Grecia con prefisso
-VIES `EL` automatico), categorie IVA S/Z/E/AE/K/G/O mappate dalla `Natura` con
-`TaxExemptionReason`, allowance/charge di documento e di linea, bollo e cassa
-resi come charge per far quadrare BR-CO-10/13/15, `PayableRoundingAmount`,
+VIES `EL` automatico), categorie IVA S/Z/E/AE/K/G mappate dalla `Natura` come
+la tabella dell'Agenzia (Regole tecniche v2.7, Appendice 5.1), con
+`TaxExemptionReason` e codice VATEX, allowance/charge di documento e di linea, cassa resa
+come charge per far quadrare BR-CO-10/13/15, bollo come il segno a importo zero
+della CIUS-IT (`SAE`, BR-IT-DC-480), `PayableRoundingAmount`,
 `PaymentID` e `PaymentTerms`. **Germania B2G**: CIUS **XRechnung 3.0** via
 `renderer_for_country("DE", xrechnung=True)`.
 
@@ -383,9 +385,11 @@ codice. Riconosciute tutte e sette le sigle — RC, NS, MC, NE, DT, AT, EC.
 indirizzi, identificativi fiscali, righe con quantità e aliquote, sconti,
 pagamenti, riferimenti, periodi. I blocchi italiani (ritenuta, cassa, bollo, e i
 sotto-codici `Natura`) tornano interi solo da **FatturaPA**, che ha elementi
-dedicati: attraverso UBL e CII arrivano come oneri generici, perché è tutto
-quello che quelle sintassi conservano. Una perdita **dichiarata**, non
-silenziosa — `N6.3` che diventa `N6.9` è documentato e testato.
+dedicati: attraverso UBL e CII la ritenuta si perde, la cassa arriva come onere
+generico e il bollo come il segno CIUS-IT, perché è tutto quello che quelle
+sintassi conservano. La `Natura` invece torna intera, dall'attributo di riga
+che la mappatura AgID prevede. Le perdite sono **dichiarate**, non silenziose, e
+testate.
 
 ## Uso 5 — piattaforme di e-invoicing (Fiscozen, DATEV, Storecove, …)
 

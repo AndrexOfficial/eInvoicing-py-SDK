@@ -131,12 +131,20 @@ def test_tax_categories_with_exemption_reasons():
     for sub in root.findall("cac:TaxTotal/cac:TaxSubtotal", NS):
         cat = sub.find("cac:TaxCategory", NS)
         cats[cat.findtext("cbc:ID", namespaces=NS)] = cat
-    assert set(cats) == {"S", "G", "K", "E", "AE", "O"}
-    assert cats["S"].find("cbc:TaxExemptionReason", NS) is None
-    for c in ("G", "K", "E", "AE", "O"):
+    # AgID, Regole tecniche v2.7, Appendice 5.1: N1 is "Z", no nature is "O"
+    # (up to 0.12.0 N1 came out "O", without a Percent).
+    assert set(cats) == {"S", "G", "K", "E", "AE", "Z"}
+    for c in ("S", "Z"):                                       # BR-S-10, BR-Z-10
+        assert cats[c].find("cbc:TaxExemptionReason", NS) is None
+        assert cats[c].find("cbc:TaxExemptionReasonCode", NS) is None
+    for c in ("G", "K", "E", "AE"):
         assert cats[c].findtext("cbc:TaxExemptionReason", namespaces=NS)
-    assert cats["E"].findtext("cbc:TaxExemptionReason", namespaces=NS) == "Esente art. 10 n. 18"
-    assert cats["O"].find("cbc:Percent", NS) is None          # O: niente Percent
+    # BT-120 = Natura + RiferimentoNormativo, BT-121 = the VATEX code of the table
+    assert cats["E"].findtext("cbc:TaxExemptionReason", namespaces=NS) == "N4 Esente art. 10 n. 18"
+    assert {c: cats[c].findtext("cbc:TaxExemptionReasonCode", namespaces=NS)
+            for c in ("G", "K", "E", "AE")} == {
+        "G": "VATEX-EU-G", "K": "VATEX-EU-IC", "E": "VATEX-EU-132", "AE": "VATEX-EU-AE"}
+    assert cats["Z"].findtext("cbc:Percent", namespaces=NS) == "0.00"
     assert cats["G"].findtext("cbc:Percent", namespaces=NS) == "0.00"
 
 
@@ -158,19 +166,24 @@ def test_monetary_totals_balance_with_discounts_stamp_and_rounding():
                    for l in root.findall("cac:InvoiceLine", NS))
     assert t("cbc:LineExtensionAmount") == "150.00" == f"{line_sum:.2f}"
     assert t("cbc:AllowanceTotalAmount") == "10.00"
-    assert t("cbc:ChargeTotalAmount") == "2.00"               # bollo come charge
-    # BR-CO-13: 150 − 10 + 2
-    assert t("cbc:TaxExclusiveAmount") == "142.00"
+    # Il bollo è il segno CIUS-IT a importo zero (BR-IT-DC-480), non una
+    # maggiorazione a carico del compratore: fino alla 0.12.0 qui c'era 2.00,
+    # e 2 euro in ogni totale qui sotto.
+    assert t("cbc:ChargeTotalAmount") == "0.00"
+    # BR-CO-13: 150 − 10 + 0
+    assert t("cbc:TaxExclusiveAmount") == "140.00"
     # BR-CO-15: TaxExclusive + IVA (19.80 + 5.00)
     assert root.findtext("cac:TaxTotal/cbc:TaxAmount", namespaces=NS) == "24.80"
-    assert t("cbc:TaxInclusiveAmount") == "166.80"
+    assert t("cbc:TaxInclusiveAmount") == "164.80"
     assert t("cbc:PayableRoundingAmount") == "0.02"
-    assert t("cbc:PayableAmount") == "166.82"
-    # Il bollo ha il suo riepilogo O a imposta zero
-    o_sub = [s for s in root.findall("cac:TaxTotal/cac:TaxSubtotal", NS)
-             if s.findtext("cac:TaxCategory/cbc:ID", namespaces=NS) == "O"][0]
-    assert o_sub.findtext("cbc:TaxableAmount", namespaces=NS) == "2.00"
-    assert o_sub.findtext("cbc:TaxAmount", namespaces=NS) == "0.00"
+    assert t("cbc:PayableAmount") == "164.82"
+    # Il segno ha il suo riepilogo Z a zero (BR-Z-01), nessun riepilogo O
+    z_sub = [s for s in root.findall("cac:TaxTotal/cac:TaxSubtotal", NS)
+             if s.findtext("cac:TaxCategory/cbc:ID", namespaces=NS) == "Z"][0]
+    assert z_sub.findtext("cbc:TaxableAmount", namespaces=NS) == "0.00"
+    assert z_sub.findtext("cbc:TaxAmount", namespaces=NS) == "0.00"
+    assert "O" not in {s.findtext("cac:TaxCategory/cbc:ID", namespaces=NS)
+                       for s in root.findall("cac:TaxTotal/cac:TaxSubtotal", NS)}
 
 
 def test_line_discount_and_payment_terms():

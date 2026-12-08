@@ -164,7 +164,9 @@ def test_the_recharge_is_a_line_whose_nature_the_caller_chooses():
     recharge = stamped.lines[-1]
     assert (recharge.description, recharge.unit_price, recharge.vat_rate, recharge.nature) == (
         "Addebito imposta di bollo", Decimal("2.00"), Decimal("0"), VatNature.EXCLUDED)
-    assert stamped.total_document() == Decimal("104.00")        # 100 + 2 riga + 2 bollo
+    # 100 + 2 di riga: il bollo dichiarato non è un importo. Fino alla 0.12.0
+    # questa prova diceva 104.00, i 2 euro contati due volte.
+    assert stamped.total_document() == Decimal("102.00")
     xml = build_fattura_xml(stamped)
     assert SCHEMA.validate(etree.fromstring(xml)), SCHEMA.error_log
     assert parse_invoice(xml).lines[-1].nature is VatNature.EXCLUDED

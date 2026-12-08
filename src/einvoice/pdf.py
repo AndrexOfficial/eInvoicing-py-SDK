@@ -60,7 +60,7 @@ _PDF_LABEL_KEYS = (
     "doc.kind.credit_note", "doc.kind.debit_note", "doc.kind.simplified_invoice",
     "doc.kind.advance_invoice", "doc.valid_until",
     "doc.acceptance", "doc.proforma_disclaimer", "doc.due_date",
-    "doc.withholding", "doc.stamp_duty", "doc.amount_due", "doc.references",
+    "doc.withholding", "doc.stamp_duty_virtual", "doc.amount_due", "doc.references",
     "doc.ref.invoice", "doc.ref.delivery_note", "doc.ref.order", "doc.ref.contract",
     "doc.destination", "doc.transport_reason", "doc.transport_by", "doc.carrier",
     "doc.packages", "doc.goods_appearance", "doc.gross_weight", "doc.net_weight",
@@ -657,8 +657,6 @@ def _totals(sheet: _Sheet, t, doc, currency: str) -> None:
             for ac in doc.allowances_charges]
     rows += [(t("doc.taxable"), doc.taxable_total(), False),
              (t("doc.vat"), doc.tax_total(), False)]
-    if stamp:
-        rows.append((t("doc.stamp_duty"), q2(stamp), False))
     rows.append((t("doc.total"), q2(doc.total_document()), True))
     if withheld:
         rows.append((t("doc.withholding"), -withheld, False))
@@ -674,6 +672,12 @@ def _totals(sheet: _Sheet, t, doc, currency: str) -> None:
         sheet.pdf.drawRightString(sheet.right, sheet.y, f"{_money(amount)}{suffix}")
         sheet.down(6 if strong else 5)
     sheet.down(4)
+    if stamp:
+        # Under the totals, not among them: the issuer pays the bollo, and a
+        # row between the VAT and the total read as part of what is due (up to
+        # 0.12.0 it was, in the total too). A recharged bollo is a line above.
+        sheet.labelled(t("doc.stamp_duty_virtual"), f"{_money(q2(stamp))} {currency}")
+        sheet.down(2)
 
 
 def _rate(value: Decimal) -> str:

@@ -161,7 +161,9 @@ def cmd_inspect(args) -> int:
     """Summarise a received document: who, how much, and does it add up.
 
     Exits 1 when the total the supplier states disagrees with what their own
-    lines produce — the one discrepancy worth stopping a pipeline for.
+    lines produce — the one discrepancy worth stopping a pipeline for. A total
+    that exceeds the lines by exactly the declared bollo is not one: the sender
+    charges the bollo without a line, and it is printed as that.
     """
     raw = sys.stdin.buffer.read() if args.path == "-" else Path(args.path).read_bytes()
     standard = detect_standard(raw)
@@ -180,6 +182,12 @@ def cmd_inspect(args) -> int:
     print(f"imposta      {invoice.tax_total()} {invoice.currency}")
     print(f"totale       calcolato {totals['computed']} {invoice.currency}"
           + (f" · dichiarato {totals['declared']}" if totals["declared"] is not None else ""))
+    recharged = totals.get("stamp_duty_recharged")
+    if recharged:
+        # Not an arithmetic error: the sender charges the bollo to the buyer
+        # without a line, and the declared total carries it.
+        print(f"bollo        {recharged} {invoice.currency} addebitati al cessionario "
+              "senza una riga: compresi nel totale dichiarato")
 
     for finding in invoice.check():
         print(f"rilievo      {finding.code}: {finding.message}")

@@ -200,8 +200,9 @@ il preventivo con la validità e lo spazio «per accettazione»; la pro forma co
 la dichiarazione che **non è una fattura**; il DDT con cedente, cessionario,
 destinazione, dati del trasporto, righe (con i prezzi solo se valorizzato) e le
 tre firme — conducente, vettore, destinatario; fattura e nota di credito col
-proprio titolo, i riferimenti, sconti, bollo, ritenuta e netto a pagare, e la
-modalità di pagamento con IBAN. Dalla riga di comando: `einvoice pdf doc.json`.
+proprio titolo, i riferimenti, sconti, ritenuta e netto a pagare, il bollo
+virtuale sotto i totali (non fra le voci che li compongono: lo versa chi emette),
+e la modalità di pagamento con IBAN. Dalla riga di comando: `einvoice pdf doc.json`.
 
 ## Cosa non c'è
 

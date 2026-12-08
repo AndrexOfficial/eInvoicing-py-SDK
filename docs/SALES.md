@@ -74,7 +74,9 @@ credit_balance(fattura, [nc1, nc2, note])
 
 Con la storia delle note, la nuova non porta mai la somma oltre la fattura:
 
-- **in soldi** (totale, bollo escluso: il bollo era dovuto e non si restituisce);
+- **in soldi** (il totale, che il bollo virtuale non tocca: era dovuto da chi
+  emette e non si restituisce; un bollo riaddebitato è una riga e si storna
+  come le altre);
 - **per aliquota**, sia l'imponibile sia l'imposta;
 - **per riga**, nella quantità: la quarta nota «un caffè» su tre caffè è
   rifiutata.

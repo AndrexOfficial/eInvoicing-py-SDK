@@ -23,8 +23,10 @@ becomes visible instead of being imported as fact — use
 identifiers, lines with quantities and rates, discounts, payment means and
 terms, references, periods. Italian-only blocks (ritenuta, cassa previdenziale,
 bollo) round-trip through **FatturaPA**, which has dedicated elements for them;
-through UBL and CII they arrive as ordinary charges, because that is all those
-syntaxes preserve. The docstrings on each parser say which.
+through UBL and CII the ritenuta is lost and the cassa arrives as an ordinary
+charge, because that is all those syntaxes preserve. The bollo comes back from
+the zero-amount mark the CIUS-IT gives it (``SAE``). The docstrings on each
+parser say which.
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ from .enums import (
     WithholdingType,
 )
 from .errors import ValidationError
+from .formats.en16931 import NATURE_ATTRIBUTE
 from .models import (
     Address,
     AllowanceCharge,
@@ -62,6 +65,7 @@ from .models import (
     WithholdingTax,
 )
 from .money import D, q2, q6
+from .stamp_duty import STAMP_DUTY_AMOUNT, is_en16931_stamp_duty_mark
 from .taxid import normalize_tax_id
 
 __all__ = [
@@ -165,11 +169,12 @@ def _document_type(code: str | None, *, credit_note: bool = False) -> DocumentTy
 def _nature(category: str | None, reason: str | None) -> VatNature | None:
     """EN 16931 VAT category → the closest Italian ``Natura``.
 
-    Only meaningful for zero-rated lines. The EU categories are coarser than
-    the Italian list (one "AE" covers all nine N6.x reverse-charge cases), so
-    this picks the general member of each family and keeps the free-text reason
-    on the line. Round-tripping an Italian document through UBL therefore
-    narrows N6.3 to N6.9 — documented rather than silently pretended away.
+    Only meaningful for zero-rated lines, and only the last resort: a line that
+    says its Natura (:func:`_line_nature`) keeps it. The EU categories are
+    coarser than the Italian list (one "AE" covers all nine N6.x reverse-charge
+    cases, one "E" covers N2.1, N2.2, N4 and N5), so this picks the general
+    member of each family. "O" is not a category any Italian nature maps to
+    since 0.12.1, and still reads as N2.2 in a third party's file.
     """
     mapping = {
         "G": VatNature.NOT_TAXABLE_EXPORT,
@@ -180,6 +185,75 @@ def _nature(category: str | None, reason: str | None) -> VatNature | None:
     }
     del reason  # kept in LineItem.exemption_reason by the callers
     return mapping.get((category or "").strip().upper())
+
+
+def _attribute_nature(value: str, category: str | None) -> VatNature | None:
+    """A Natura code that belongs to ``category`` (AgID Appendice 5.1), else None.
+
+    A code whose category disagrees with the line's is not trusted: the line's
+    category is what the document's arithmetic rests on.
+    """
+    try:
+        nature = VatNature(value.strip().upper())
+    except ValueError:
+        return None
+    return nature if nature.en16931_category == (category or "").strip().upper() else None
+
+
+def _line_nature(category: str | None, attributes: list[tuple[str, str]],
+                 by_category: dict[str, VatNature]) -> VatNature | None:
+    """The Natura of a zero-rated line, from the most precise source there is.
+
+    1. The item attribute «Natura» (BG-32), the line-level channel of the AgID
+       mapping (campo 2.2.1.14), which this package writes since 0.12.1.
+    2. The VAT breakdown of the line's category, when its exemption reason
+       (BT-120, «Natura riferimento» in the AgID mapping) names a single nature
+       (CII BASIC has no item attributes).
+    3. The general nature of the category (:func:`_nature`).
+    """
+    for name, value in attributes:
+        if name.strip().casefold() == NATURE_ATTRIBUTE.casefold():
+            nature = _attribute_nature(value, category)
+            if nature is not None:
+                return nature
+    found = by_category.get((category or "").strip().upper())
+    return found if found is not None else _nature(category, None)
+
+
+def _without_nature(attributes: list[tuple[str, str]],
+                    category: str | None) -> list[tuple[str, str]]:
+    """The item attributes that are AltriDatiGestionali: all but the «Natura»
+    :func:`_line_nature` took the nature from."""
+    out, taken = [], False
+    for name, value in attributes:
+        if (not taken and name.strip().casefold() == NATURE_ATTRIBUTE.casefold()
+                and _attribute_nature(value, category) is not None):
+            taken = True
+            continue
+        out.append((name, value))
+    return out
+
+
+def _natures_by_category(breakdowns: list[tuple[str | None, str | None]]) -> dict[str, VatNature]:
+    """Category → the one Natura its breakdowns name in BT-120, where there is one.
+
+    The AgID mapping writes BT-120 as «Natura riferimento» (Appendice 4.2,
+    campo 32.2.3.4), and this package joins the natures of one category with
+    «; ». A category whose breakdowns name two natures, or none, is left out.
+    """
+    named: dict[str, set[VatNature]] = {}
+    unclear: set[str] = set()        # a reason that does not start with a code
+    for category, reason in breakdowns:
+        key = (category or "").strip().upper()
+        for part in (reason or "").split(";"):
+            words = part.split()
+            nature = _attribute_nature(words[0], key) if words else None
+            if nature is not None:
+                named.setdefault(key, set()).add(nature)
+            elif words:
+                unclear.add(key)
+    return {key: next(iter(found)) for key, found in named.items()
+            if len(found) == 1 and key not in unclear}
 
 
 # ── format detection ───────────────────────────────────────────────────────
@@ -291,9 +365,12 @@ def _ubl_party(el: ET.Element | None) -> Party:
 def parse_ubl_xml(xml: bytes | str) -> Invoice:
     """Parse UBL 2.1 (Peppol BIS 3.0 / EN 16931), Invoice or CreditNote.
 
-    Italian extras arrive as what UBL made of them: the bollo and cassa
-    previdenziale were rendered as document charges, so they come back as
-    :class:`AllowanceCharge` entries rather than ``stamp_duty`` / ``funds``.
+    Italian extras arrive as what UBL made of them: the cassa previdenziale
+    was rendered as a document charge, so it comes back as an
+    :class:`AllowanceCharge` rather than as ``funds``. The bollo comes back as
+    ``stamp_duty`` from the CIUS-IT mark (see :func:`_stamp_duty_marks`); the
+    2.00 charge written up to 0.12.0 has no mark and stays a charge, which is
+    what that file asks the buyer to pay.
     """
     root = _root(xml)
     is_cn = root.tag.startswith(f"{{{CN_NS}}}")
@@ -306,6 +383,9 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
     if issue is None:
         raise ValidationError("UBL: cbc:IssueDate mancante o non valida")
 
+    breakdown_natures = _natures_by_category([
+        (_text(sub, "cac:TaxCategory/cbc:ID", _UBL), _text(sub, "cac:TaxCategory/cbc:TaxExemptionReason", _UBL))
+        for sub in root.findall("cac:TaxTotal/cac:TaxSubtotal", _UBL)])
     lines: list[LineItem] = []
     for el in root.findall(line_tag, _UBL):
         qty_el = el.find(qty_tag, _UBL)
@@ -313,6 +393,9 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
         category = _text(item, "cac:ClassifiedTaxCategory/cbc:ID", _UBL)
         rate = _dec(_text(item, "cac:ClassifiedTaxCategory/cbc:Percent", _UBL))
         reason = _text(item, "cac:ClassifiedTaxCategory/cbc:TaxExemptionReason", _UBL)
+        attributes = [(_text(prop, "cbc:Name", _UBL) or "", _text(prop, "cbc:Value", _UBL) or "")
+                      for prop in (item.findall("cac:AdditionalItemProperty", _UBL)
+                                   if item is not None else [])]
         period = el.find("cac:InvoicePeriod", _UBL)
         line = LineItem(
             description=_text(item, "cbc:Name", _UBL) or "—",
@@ -321,15 +404,13 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
                                    _text(el, "cac:Price/cbc:BaseQuantity", _UBL)),
             vat_rate=rate,
             unit_of_measure=qty_el.get("unitCode") if qty_el is not None else None,
-            nature=_nature(category, reason) if rate == 0 else None,
+            nature=_line_nature(category, attributes, breakdown_natures) if rate == 0 else None,
             exemption_reason=reason,
             article_code=_text(item, "cac:SellersItemIdentification/cbc:ID", _UBL),
             period_start=_iso_date(_text(period, "cbc:StartDate", _UBL)),
             period_end=_iso_date(_text(period, "cbc:EndDate", _UBL)),
-            management_data=_management_data_from_attributes([
-                (_text(prop, "cbc:Name", _UBL) or "", _text(prop, "cbc:Value", _UBL) or "")
-                for prop in (item.findall("cac:AdditionalItemProperty", _UBL)
-                             if item is not None else [])]),
+            management_data=_management_data_from_attributes(
+                _without_nature(attributes, category) if rate == 0 else attributes),
         )
         for ac in el.findall("cac:AllowanceCharge", _UBL):
             line.discounts.append(AllowanceCharge(
@@ -339,16 +420,16 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
             ))
         lines.append(line)
 
-    allowances = [
-        AllowanceCharge(
+    allowances, stamp_duty = _stamp_duty_marks([
+        (AllowanceCharge(
             amount=_dec(_text(ac, "cbc:Amount", _UBL)),
             is_charge=(_text(ac, "cbc:ChargeIndicator", _UBL) or "").lower() == "true",
             vat_rate=_charge_rate(_text(ac, "cac:TaxCategory/cbc:Percent", _UBL),
                                   _text(ac, "cac:TaxCategory/cbc:ID", _UBL)),
             reason=_text(ac, "cbc:AllowanceChargeReason", _UBL),
-        )
+        ), _text(ac, "cbc:AllowanceChargeReasonCode", _UBL))
         for ac in root.findall("cac:AllowanceCharge", _UBL)
-    ]
+    ])
 
     payments: list[Payment] = []
     for pm in root.findall("cac:PaymentMeans", _UBL):
@@ -403,6 +484,7 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
         allowances_charges=allowances,
         references=references,
         attachments=attachments,
+        stamp_duty=stamp_duty,
         payment_terms_note=_text(root, "cac:PaymentTerms/cbc:Note", _UBL),
         rounding=_opt_dec(_text(root, "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount", _UBL)),
     )
@@ -510,6 +592,10 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
     delivery = txn.find("ram:ApplicableHeaderTradeDelivery", _CII)
     settlement = txn.find("ram:ApplicableHeaderTradeSettlement", _CII)
 
+    breakdown_natures = _natures_by_category([
+        (_text(tax, "ram:CategoryCode", _CII), _text(tax, "ram:ExemptionReason", _CII))
+        for tax in (settlement.findall("ram:ApplicableTradeTax", _CII)
+                    if settlement is not None else [])])
     lines: list[LineItem] = []
     for el in txn.findall("ram:IncludedSupplyChainTradeLineItem", _CII):
         line_settle = el.find("ram:SpecifiedLineTradeSettlement", _CII)
@@ -517,6 +603,10 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
         qty = el.find("ram:SpecifiedLineTradeDelivery/ram:BilledQuantity", _CII)
         period = line_settle.find("ram:BillingSpecifiedPeriod", _CII) if line_settle is not None else None
         rate = _dec(_text(tax, "ram:RateApplicablePercent", _CII))
+        category = _text(tax, "ram:CategoryCode", _CII)
+        attributes = [(_text(pc, "ram:Description", _CII) or "", _text(pc, "ram:Value", _CII) or "")
+                      for pc in el.findall(
+                          "ram:SpecifiedTradeProduct/ram:ApplicableProductCharacteristic", _CII)]
         line = LineItem(
             description=_text(el, "ram:SpecifiedTradeProduct/ram:Name", _CII) or "—",
             quantity=_dec(qty.text if qty is not None else None, "1"),
@@ -527,23 +617,22 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
                           "ram:NetPriceProductTradePrice/ram:BasisQuantity", _CII)),
             vat_rate=rate,
             unit_of_measure=qty.get("unitCode") if qty is not None else None,
-            nature=_nature(_text(tax, "ram:CategoryCode", _CII), None) if rate == 0 else None,
+            nature=_line_nature(category, attributes, breakdown_natures) if rate == 0 else None,
             article_code=_text(el, "ram:SpecifiedTradeProduct/ram:SellerAssignedID", _CII),
             period_start=_cii_date(period.find("ram:StartDateTime", _CII)) if period is not None else None,
             period_end=_cii_date(period.find("ram:EndDateTime", _CII)) if period is not None else None,
-            management_data=_management_data_from_attributes([
-                (_text(pc, "ram:Description", _CII) or "", _text(pc, "ram:Value", _CII) or "")
-                for pc in el.findall(
-                    "ram:SpecifiedTradeProduct/ram:ApplicableProductCharacteristic", _CII)]),
+            management_data=_management_data_from_attributes(
+                _without_nature(attributes, category) if rate == 0 else attributes),
         )
         if line_settle is not None:
             for ac in line_settle.findall("ram:SpecifiedTradeAllowanceCharge", _CII):
                 line.discounts.append(_cii_allowance(ac))
         lines.append(line)
 
-    allowances = [_cii_allowance(ac) for ac in
-                  (settlement.findall("ram:SpecifiedTradeAllowanceCharge", _CII)
-                   if settlement is not None else [])]
+    allowances, stamp_duty = _stamp_duty_marks([
+        (_cii_allowance(ac), _text(ac, "ram:ReasonCode", _CII))
+        for ac in (settlement.findall("ram:SpecifiedTradeAllowanceCharge", _CII)
+                   if settlement is not None else [])])
 
     payments: list[Payment] = []
     terms = settlement.find("ram:SpecifiedTradePaymentTerms", _CII) if settlement is not None else None
@@ -608,6 +697,7 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
         references=references,
         attachments=attachments,
         payment_terms_note=_text(terms, "ram:Description", _CII) if terms is not None else None,
+        stamp_duty=stamp_duty,
         rounding=_opt_dec(_text(settlement, "ram:SpecifiedTradeSettlementHeaderMonetarySummation/"
                                             "ram:RoundingAmount", _CII)),
     )
@@ -617,9 +707,10 @@ def _charge_rate(percent: str | None, category: str | None) -> Decimal | None:
     """The VAT rate a document charge belongs to.
 
     A category carrying no percent — "O", outside the scope of VAT, which is how
-    both syntaxes render an Italian bollo — means a rate of **zero**, not
-    "unspecified". Returning ``None`` sent it to the first line's bucket, so a
-    2.00 stamp duty came back attracting 22% VAT and inflated the document.
+    both syntaxes rendered an Italian bollo up to 0.12.0 — means a rate of
+    **zero**, not "unspecified". Returning ``None`` sent it to the first line's
+    bucket, so a 2.00 stamp duty came back attracting 22% VAT and inflated the
+    document.
     ``None`` stays reserved for a charge that genuinely names no category.
     """
     if percent not in (None, ""):
@@ -636,6 +727,53 @@ def _cii_allowance(el: ET.Element) -> AllowanceCharge:
                               _text(el, "ram:CategoryTradeTax/ram:CategoryCode", _CII)),
         reason=_text(el, "ram:Reason", _CII),
     )
+
+
+def _stamp_duty_marks(
+        entries: list[tuple[AllowanceCharge, str | None]],
+) -> tuple[list[AllowanceCharge], Decimal | None]:
+    """The document allowances and charges, and the bollo the CIUS-IT marks among them.
+
+    The mark (code ``SAE``, or ``95`` with reason ``BOLLO`` on a credit note:
+    :func:`einvoice.stamp_duty.is_en16931_stamp_duty_mark`) says the bollo is
+    paid. At zero, which is what BR-IT-DC-480 prescribes and this package
+    writes, it is only that: ``stamp_duty`` is the 2 euro the Agenzia counts for
+    every invoice that declares it, whatever the amount written. With an amount,
+    the sender charges it to the buyer (the AgID mapping writes ``ImportoBollo``
+    there, zero «in caso di mancato addebito»): the charge stays among the
+    charges, because it is money the document asks for, and its amount becomes
+    ``stamp_duty``.
+    """
+    kept: list[AllowanceCharge] = []
+    stamp_duty: Decimal | None = None
+    for entry, code in entries:
+        if not is_en16931_stamp_duty_mark(code, entry.reason):
+            kept.append(entry)
+            continue
+        if entry.amount:
+            kept.append(entry)
+            stamp_duty = entry.amount
+        elif stamp_duty is None:
+            stamp_duty = STAMP_DUTY_AMOUNT
+    return kept, stamp_duty
+
+
+def _fpa_stamp_duty(general: ET.Element) -> Decimal | None:
+    """``DatiBollo``: the bollo is declared whenever the block is there.
+
+    ``BolloVirtuale`` is mandatory in it and only ever ``SI``; ``ImportoBollo``
+    is optional (specifiche tecniche 1.10: «va valorizzato BolloVirtuale, mentre
+    ImportoBollo è opzionale»), and the AgID mapping writes it as zero when the
+    bollo is not charged to the buyer. Reading only the amount lost the
+    declaration in both cases: a file with ``BolloVirtuale`` and no amount came
+    back without a bollo, and re-issued without ``DatiBollo``. The Agenzia counts
+    2 euro for every invoice that declares it, «indipendentemente dalla
+    valorizzazione» of the amount (guide of June 2026).
+    """
+    if general.find("DatiBollo") is None:
+        return None
+    amount = _opt_dec(_text(general, "DatiBollo/ImportoBollo", {}))
+    return amount if amount else STAMP_DUTY_AMOUNT
 
 
 # ── FatturaPA ──────────────────────────────────────────────────────────────
@@ -825,6 +963,9 @@ def _parse_simplified_body(root: ET.Element, body: ET.Element) -> Invoice:
         recipient_code=_text(header, "DatiTrasmissione/CodiceDestinatario", {}),
         recipient_pec=_text(header, "DatiTrasmissione/PECDestinatario", {}),
         attachments=attachments,
+        # FSM10 has BolloVirtuale alone, no amount: the bollo is the 2 euro the
+        # Agenzia counts. It used to be dropped on the way back.
+        stamp_duty=STAMP_DUTY_AMOUNT if _text(general, "BolloVirtuale", {}) == "SI" else None,
     )
 
 
@@ -979,7 +1120,7 @@ def _parse_fattura_body(root, body) -> Invoice:
         buyer_reference=_fpa_buyer_reference(header, body),
         recipient_code=_text(header, "DatiTrasmissione/CodiceDestinatario", {}),
         recipient_pec=_text(header, "DatiTrasmissione/PECDestinatario", {}),
-        stamp_duty=_opt_dec(_text(general, "DatiBollo/ImportoBollo", {})),
+        stamp_duty=_fpa_stamp_duty(general),
         rounding=_opt_dec(_text(general, "Arrotondamento", {})),
         withholdings=withholdings,
         funds=funds,
@@ -1348,6 +1489,17 @@ def compare_declared_totals(xml: bytes | str) -> dict[str, Decimal | None]:
 
     ``declared`` is ``None`` when the document states no total (a header-only
     Factur-X profile, or a stripped-down FatturaPA).
+
+    ``stamp_duty_recharged`` names the one gap that is not an arithmetic error.
+    Some programs charge the bollo virtuale to the buyer without a line: the
+    FatturaPA declares ``ImportoTotaleDocumento`` = riepiloghi + ``ImportoBollo``
+    and no riepilogo carries it. A gap exactly equal to the declared bollo is
+    read as that, and reported here instead of in ``difference``, which is
+    what is left unexplained: ``declared − computed − stamp_duty_recharged``.
+    The buyer is asked that amount on top of the lines; this package never
+    writes a document that way (a recharged bollo is a line, see
+    :mod:`einvoice.stamp_duty`). Always ``None`` for UBL and CII, where money
+    asked of the buyer is a line or a charge and is already in ``computed``.
     """
     standard = detect_standard(xml)
     if standard == "facturae":
@@ -1364,10 +1516,16 @@ def compare_declared_totals(xml: bytes | str) -> dict[str, Decimal | None]:
     elif standard == "ubl":
         declared = _opt_dec(_text(root, "cac:LegalMonetaryTotal/cbc:PayableAmount", _UBL))
     elif standard == "cii":
-        declared = _opt_dec(_text(
-            root, "rsm:SupplyChainTradeTransaction/ram:ApplicableHeaderTradeSettlement/"
-                  "ram:SpecifiedTradeSettlementHeaderMonetarySummation/"
-                  "ram:GrandTotalAmount", _CII))
+        # The document total is the grand total (BT-112 = basis + VAT, BR-CO-15)
+        # plus the rounding (BT-114), as total_document() computes it. Up to
+        # 0.12.0 this package put the rounding inside the grand total too: such
+        # a file shows its rounding here as a difference, because its grand
+        # total does not add up.
+        money = ("rsm:SupplyChainTradeTransaction/ram:ApplicableHeaderTradeSettlement/"
+                 "ram:SpecifiedTradeSettlementHeaderMonetarySummation/")
+        grand = _opt_dec(_text(root, money + "ram:GrandTotalAmount", _CII))
+        rounding = _opt_dec(_text(root, money + "ram:RoundingAmount", _CII))
+        declared = None if grand is None else grand + (rounding or Decimal("0"))
     else:
         body = root.find(f"{{{FPA}}}FatturaElettronicaBody") or root.find("FatturaElettronicaBody")
         if _is_simplified(root):
@@ -1379,11 +1537,19 @@ def compare_declared_totals(xml: bytes | str) -> dict[str, Decimal | None]:
             declared = _opt_dec(_text(
                 body, "DatiGenerali/DatiGeneraliDocumento/ImportoTotaleDocumento", {}))
 
-    computed = parse_invoice(xml, standard=standard).total_document()
+    parsed = parse_invoice(xml, standard=standard)
+    computed = parsed.total_document()
+    recharged: Decimal | None = None
+    if standard == "fatturapa" and declared is not None and parsed.stamp_duty:
+        gap = declared - computed
+        if gap and gap == q2(D(parsed.stamp_duty)):
+            recharged = gap
     return {
         "declared": declared,
         "computed": computed,
-        "difference": None if declared is None else declared - computed,
+        "stamp_duty_recharged": recharged,
+        "difference": (None if declared is None
+                       else declared - computed - (recharged or Decimal("0"))),
     }
 
 

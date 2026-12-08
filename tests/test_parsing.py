@@ -4,6 +4,7 @@ The strongest property available here is the round trip: render an invoice,
 parse it, and the two must agree. It exercises both directions at once and
 catches an asymmetry the moment it appears.
 """
+import re
 from datetime import date
 from decimal import Decimal
 from xml.etree import ElementTree as ET
@@ -298,16 +299,57 @@ def test_fatturapa_preserves_the_natura_subcode():
     assert restored.lines[0].nature is VatNature.REVERSE_CHARGE_CONSTRUCTION_SUB
 
 
-def test_ubl_narrows_the_natura_to_its_en16931_family():
-    """Documented loss, not a silent one: EN 16931 has one reverse-charge
-    category where Italy has nine, so the sub-code cannot survive."""
+@pytest.mark.parametrize("nature", list(VatNature))
+@pytest.mark.parametrize("standard", EN16931)
+def test_every_natura_survives_en16931(standard, nature):
+    """EN 16931 has one category where Italy has several natures (one "AE" for
+    nine N6.x, one "E" for N2.1, N2.2, N4 and N5), so up to 0.12.0 the sub-code
+    did not survive: N6.3 came back N6.9, N7 came back N2.2. Since 0.12.1 the
+    line says its Natura in the item attribute the AgID mapping reads
+    (BT-160 «Natura», campo 2.2.1.14), and every nature comes back as it was."""
+    original = _italian(lines=[LineItem(
+        "Voce", Decimal("1"), Decimal("100"), Decimal("0"), nature=nature)])
+    restored = parse_invoice(_rendered(original, standard))
+
+    assert restored.lines[0].nature is nature
+    assert restored.lines[0].management_data == []       # the attribute is not data
+
+
+@pytest.mark.parametrize("standard", EN16931)
+def test_without_the_attribute_the_category_still_narrows_the_natura(standard):
+    """A third party's file carries the category and nothing else: that loss is
+    still the standard's, and still documented (docs/PARSING.md)."""
     original = _italian(lines=[LineItem(
         "Subappalto", Decimal("1"), Decimal("100"), Decimal("0"),
         nature=VatNature.REVERSE_CHARGE_CONSTRUCTION_SUB)])
-    restored = parse_invoice(_rendered(original, "ubl"))
+    xml = _rendered(original, standard).decode()
+    xml = re.sub(r"<(cac:AdditionalItemProperty|ram:ApplicableProductCharacteristic)>.*?"
+                 r"</\1>", "", xml, flags=re.S)
+    xml = xml.replace("N6.3 ", "")                  # the reason without the AgID code
+    restored = parse_invoice(xml)
 
     assert restored.lines[0].nature is VatNature.REVERSE_CHARGE_OTHER
     assert restored.lines[0].nature.en16931_category == "AE"
+
+
+def test_cii_basic_reads_the_natura_from_the_breakdown():
+    """The BASIC profile has no item attributes: the breakdown's reason (BT-120,
+    «Natura riferimento») names the nature when its category has only one."""
+    from einvoice.formats.cii import FACTURX_PROFILES, build_cii_xml
+
+    alone = _italian(lines=[LineItem("Corso", Decimal("1"), Decimal("100"), Decimal("0"),
+                                     nature=VatNature.NOT_SUBJECT)])
+    xml = build_cii_xml(alone, guideline=FACTURX_PROFILES["basic"])
+    assert b"ApplicableProductCharacteristic" not in xml
+    assert parse_invoice(xml).lines[0].nature is VatNature.NOT_SUBJECT
+
+    # Two natures in one category ("E"): the breakdown names both, the line
+    # neither, and the general nature of the family is what is left.
+    both = _italian(lines=[
+        LineItem("Corso", Decimal("1"), Decimal("100"), Decimal("0"), nature=VatNature.NOT_SUBJECT),
+        LineItem("Visita", Decimal("1"), Decimal("50"), Decimal("0"), nature=VatNature.EXEMPT)])
+    lines = parse_invoice(build_cii_xml(both, guideline=FACTURX_PROFILES["basic"])).lines
+    assert [ln.nature for ln in lines] == [VatNature.EXEMPT, VatNature.EXEMPT]
 
 
 # ── a parsed invoice is a usable invoice ───────────────────────────────────
@@ -383,7 +425,8 @@ def _maximal() -> Invoice:
 #: standard's limitation, not ours — but it must stay a *known* list, so a new
 #: silent loss shows up here as a failure rather than as a support ticket.
 EN16931_CANNOT_CARRY = {
-    "stamp_duty",      # bollo virtuale — rendered as an untyped charge
+    # stamp_duty left this list in 0.12.1: the CIUS-IT zero mark (SAE) carries
+    # it, and it comes back as the 2 euro the Agenzia counts.
     "recipient_code",  # CodiceDestinatario — SdI routing, not an EU concept
     "art73",           # art. 73 DPR 633/72
     "withholdings",    # ritenuta d'acconto
@@ -465,7 +508,8 @@ def test_en16931_carries_everything_except_the_known_list(standard):
     original = _maximal()
     restored = parse_invoice(_rendered(original, standard))
 
-    for field in ("number", "date", "currency", "causale", "buyer_reference", "rounding"):
+    for field in ("number", "date", "currency", "causale", "buyer_reference", "rounding",
+                  "stamp_duty"):
         assert getattr(restored, field) == getattr(original, field), field
     for role in ("seller", "buyer"):
         for field in ("name", "vat_number", "tax_code", "registration_number", "email"):

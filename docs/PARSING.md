@@ -62,6 +62,48 @@ discrepanza per cui vale la pena fermare una pipeline.
 `declared` è `None` quando il documento non dichiara un totale — succede con i
 profili Factur-X header-only.
 
+Che cosa è «dichiarato» dipende dal formato: in FatturaPA
+`ImportoTotaleDocumento`, in UBL `PayableAmount`, in CII `GrandTotalAmount` più
+`RoundingAmount` (BT-112 + BT-114, cioè il totale col suo arrotondamento, come lo
+calcola `total_document()`; dalla 0.12.1, prima il solo `GrandTotalAmount`). Un CII
+scritto dalla 0.12.0 con un arrotondamento aveva l'arrotondamento anche dentro il
+totale generale: il confronto lo mostra come differenza, perché quel totale non
+torna (BR-CO-15).
+
+### Il bollo riaddebitato senza riga (0.12.1)
+
+Il bollo virtuale lo versa chi emette, e il pacchetto non lo mette nel totale
+(se il cliente lo paga, è una riga: vedi [TAXES.md](TAXES.md)). Altri programmi
+lo riaddebitano **senza** riga: `ImportoTotaleDocumento` e `ImportoPagamento`
+dicono righe + `ImportoBollo`, e nessun riepilogo lo spiega. Non è un errore di
+calcolo, e non va trattato come tale:
+
+```python
+r = compare_declared_totals(xml)
+r["declared"]               # 102.00
+r["computed"]               # 100.00  ← righe e riepiloghi
+r["stamp_duty_recharged"]   # 2.00    ← il bollo chiesto al cliente fuori dalle righe
+r["difference"]             # 0.00    ← quello che resta da chiarire
+```
+
+Lo scarto si legge così solo se è **esattamente** il bollo dichiarato
+(`DatiBollo`); qualunque altro scarto resta in `difference`. `difference` è quindi
+`declared − computed − stamp_duty_recharged`. Il totale da pagare al fornitore è
+`declared` (o la somma degli `ImportoPagamento`), non `total_document()` della
+fattura letta, che sono le sue righe. `einvoice inspect` stampa la riga «bollo» ed
+esce 0. In UBL e CII `stamp_duty_recharged` è sempre `None`: lì un importo chiesto
+al compratore è una riga o una maggiorazione, ed è già in `computed`.
+
+Il bollo si rilegge **dalla dichiarazione**, non dall'importo. `ImportoBollo` è
+facoltativo e la mappatura AgID lo scrive a zero quando il bollo non è
+riaddebitato: fino alla 0.12.0 un `DatiBollo` senza importo, o a zero, tornava
+senza bollo, e così il `BolloVirtuale` della fattura semplificata (FSM10, che
+l'importo non ce l'ha). Ora `stamp_duty` vale l'importo scritto se c'è, altrimenti
+i 2 euro che l'Agenzia conta per ogni fattura che lo dichiara. In UBL e CII il
+segno `SAE` a zero torna come bollo; un `SAE` con un importo (chi segue la
+mappatura AgID per un bollo riaddebitato) resta anche fra le maggiorazioni,
+perché è denaro che il documento chiede.
+
 ## Cosa sopravvive al viaggio
 
 Tutto ciò che **EN 16931 modella**: numero, data, valuta, tipo documento, le due
@@ -74,11 +116,11 @@ riga e di documento, i mezzi di pagamento con IBAN e scadenza, i riferimenti
 
 | Dato | FatturaPA | UBL | CII |
 |---|---|---|---|
-| Bollo (`stamp_duty`) | ✅ elemento dedicato | ⚠️ torna come onere | ⚠️ torna come onere |
+| Bollo (`stamp_duty`) | ✅ elemento dedicato | ⚠️ segno CIUS-IT `SAE` a importo zero: torna sempre 2,00 | ⚠️ come UBL |
 | Cassa previdenziale (`funds`) | ✅ | ⚠️ come onere | ⚠️ come onere |
 | Ritenuta (`withholdings`) | ✅ | ❌ non modellata | ❌ non modellata |
 | Art. 73 (`art73`) | ✅ | ❌ | ❌ |
-| `Natura` con sotto-codice | ✅ `N6.3` | ⚠️ → `N6.9` | ⚠️ → `N6.9` |
+| `Natura` con sotto-codice | ✅ `N6.3` | ✅ attributo di riga «Natura» (0.12.1); da un file che non lo porta, ⚠️ → `N6.9` | ✅ come UBL; nel profilo BASIC dal riepilogo, vedi sotto |
 | `CodiceDestinatario` / PEC | ✅ | ❌ | ❌ |
 | Nome della banca (`bank_name`) | ✅ `IstitutoFinanziario` | ❌ vedi sotto | ✅ |
 | Email di contatto del cedente | ✅ `Contatti` | ✅ BG-6 | ✅ BT-43 |
@@ -131,10 +173,28 @@ significherebbe emettere un documento che Peppol può rifiutare. Meglio perdere
 il nome che la validazione.
 
 La riga della `Natura` merita una parola: EN 16931 ha **una** categoria
-`AE` (reverse charge) dove l'Italia ne ha nove, quindi il sotto-codice non può
-sopravvivere a un giro attraverso UBL o CII. Il parser restituisce il membro
-generico della famiglia (`N6.9`) e conserva la motivazione testuale sulla riga.
-È una perdita **dichiarata e testata**, non una sorpresa in produzione.
+`AE` (reverse charge) dove l'Italia ne ha nove, e una `E` per N2.1, N2.2, N4 e
+N5, quindi la categoria da sola non dice il sotto-codice. **Dalla 0.12.1** il
+pacchetto scrive la natura di ogni riga ad aliquota zero nell'attributo di riga
+BG-32 «Natura» (BT-160, con il codice in BT-161), il canale con cui la
+mappatura dell'Agenzia la rilegge (Regole tecniche v2.7, campo 2.2.1.14), e il
+parser la riprende da lì: tutte le 21 nature tornano uguali da UBL e da CII
+(fino alla 0.12.0 ne tornavano uguali 5; N6.3 tornava N6.9, N7 tornava N2.2). In
+ordine, il parser usa:
+
+1. l'attributo «Natura» della riga, se il codice appartiene alla categoria della
+   riga (un codice che la contraddice resta fra gli `AltriDatiGestionali`);
+2. il motivo del riepilogo della categoria (BT-120, «Natura riferimento» nella
+   mappatura AgID), se nomina **una** sola natura: è il caso del profilo CII
+   BASIC, che non ha attributi di riga;
+3. il membro generico della famiglia (`G` → N3.1, `K` → N3.2, `AE` → N6.9,
+   `E` → N4, `O` → N2.2), conservando la motivazione testuale sulla riga.
+
+Restano perdite **dichiarate e testate**: un file di terzi senza attributo né
+codice nel motivo torna al membro generico; nel profilo BASIC due nature della
+stessa categoria (N2.2 e N4) tornano entrambe N4, e N1, in `Z` dove un motivo non
+è ammesso (BR-Z-10), torna senza natura (fino alla 0.12.0 tornava N2.2, che è
+un'altra natura).
 
 Lo stesso vale per il **tipo documento**: UNCL 1001 ha tre codici dove l'Italia
 ne ha nove, quindi `TD08` (nota di credito semplificata) torna come `TD04`. Ciò

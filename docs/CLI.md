@@ -23,7 +23,7 @@ python -m einvoice --help   # equivalente, senza dipendere dal PATH
 | `validate FILE` | Valida secondo le regole del paese del cedente e stampa i totali |
 | `check FILE` | Rilievi **non bloccanti** (aliquote, regimi, date). `--strict` per uscire con 1 |
 | `parse FILE` | Legge una fattura **ricevuta** (XML) e la restituisce in JSON (`--standard`, `-o`) |
-| `inspect FILE` | Riepiloga un documento ricevuto; esce **1** se il totale dichiarato contraddice le righe |
+| `inspect FILE` | Riepiloga un documento ricevuto; esce **1** se il totale dichiarato contraddice le righe (un totale che supera le righe esattamente del bollo dichiarato è il bollo riaddebitato senza riga: lo stampa ed esce 0) |
 | `totals FILE` | Riepiloghi IVA calcolati, in JSON |
 | `render FILE` | Genera l'XML (`--standard`, `--country`, `--xrechnung`, `-o`) |
 | `normalize FILE` | Riscrive il JSON in forma canonica |

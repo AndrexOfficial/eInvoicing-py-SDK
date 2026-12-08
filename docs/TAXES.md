@@ -195,6 +195,52 @@ Il **riaddebito** del bollo al cliente è una riga di 2 euro ad aliquota 0 con l
 natura che sceglie il chiamante: nessuna fonte primaria riletta qui la fissa, e
 il pacchetto non la indovina.
 
+#### Il bollo non è nel totale (0.12.1)
+
+`stamp_duty` **dichiara** il bollo (`DatiBollo`) e non cambia i totali. Il bollo
+lo versa chi emette: l'Agenzia mette nell'elenco A ogni fattura con
+`BolloVirtuale` e conta 2 euro qualunque sia `ImportoBollo` (guida di giugno
+2026), e `ImportoTotaleDocumento` è il totale «comprensivo di imposta a debito del
+cessionario/committente» (specifiche tecniche 1.10, Allegato A). Il cliente lo
+paga solo se glielo si riaddebita, e allora è la riga qui sopra, contata una
+volta:
+
+```python
+fattura = apply_stamp_duty(esente_100)                                   # 100,00
+fattura = apply_stamp_duty(esente_100, recharge_nature=VatNature.EXEMPT)  # 102,00
+```
+
+Vale per tutto ciò che legge il totale: `ImportoTotaleDocumento` e
+`ImportoPagamento`, `PayableAmount` di UBL e `DuePayableAmount` di CII, il PDF
+(che scrive il bollo sotto i totali, non fra le voci che li compongono),
+`amount_due` e `invoice_balance`, le note di credito (`credit_note_for` non
+restituisce un bollo che il cliente non ha pagato; una riga di riaddebito la
+storna come le altre), acconti e saldo, preventivi e pro forma. **Fino alla
+0.12.0** il totale sommava `stamp_duty` sempre: 102,00 su una fattura da 100
+senza riaddebito, 104,00 con la riga.
+
+Non c'è un modo di riaddebitarlo **senza** riga, ed è una scelta. In EN 16931
+ciò che il compratore paga è una riga o una maggiorazione di documento con la sua
+categoria IVA, e la CIUS-IT vuole che la maggiorazione che segna il bollo valga
+zero (BR-IT-DC-480, sotto); in FatturaPA sarebbe un importo nel totale che
+nessun riepilogo spiega. Due strade per lo stesso riaddebito avrebbero reso
+possibile sommarlo due volte, che è il difetto corretto qui. Chi finora impostava
+`stamp_duty` aspettandosi di trovarlo nel totale lo ottiene con la riga:
+`apply_stamp_duty(fattura_senza_bollo, recharge_nature=...)`, oppure aggiungendo
+la riga di 2 euro accanto a `stamp_duty`. Chi lo riceve così da un altro
+programma lo vede dichiarato da `compare_declared_totals` (`stamp_duty_recharged`,
+vedi [PARSING.md](PARSING.md)).
+
+**In UBL e CII** il bollo è il segno che prevede la CIUS-IT: una maggiorazione di
+documento di importo zero con codice `SAE` (UNCL 7161), motivo `BOLLO` e categoria
+`Z`; sulla nota di credito uno sconto a zero con codice `95`, che la mappatura
+AgID rilegge come `BolloVirtuale` (Agenzia delle Entrate, «Regole tecniche
+relative alla gestione delle fatture europee» v2.7 del 20 novembre 2026, regola
+BR-IT-DC-480 e campi 2.1.1.6.1–2.1.1.6.2 dell'Appendice 4, lette l'8 dicembre
+2026:
+https://www.agenziaentrate.gov.it/portale/schede/comunicazioni/fatture-e-corrispettivi/fatture-e-corrispettivi-st/st_fatturazione-elettronica-europea).
+Il dettaglio è in [RENDERERS.md](RENDERERS.md).
+
 Rilievi: `stamp_duty_missing` (dovuto e assente: l'Agenzia lo aggiunge
 d'ufficio), `stamp_duty_listed_by_agency` (caso misto), `stamp_duty_not_due`
 (dichiarato senza motivo: finisce nell'elenco A, che non si modifica, e si

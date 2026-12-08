@@ -365,7 +365,7 @@ from .transport.sdicoop import (
     sdicoop_response,
 )
 
-__version__ = "0.12.0"
+__version__ = "0.12.1"
 
 __all__ = [
     "business_types",

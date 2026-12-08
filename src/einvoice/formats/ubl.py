@@ -15,8 +15,12 @@ Semantic mapping of the Italian-only blocks (documented contracts):
 * ``BuyerReference`` (BT-10) is never absent (PEPPOL-EN16931-R003): explicit
   ``invoice.buyer_reference``, else an ``OrderReference`` from a
   ``kind=="order"`` reference, else the invoice number as fallback.
-* ``stamp_duty`` (bollo) is rendered as a document-level *charge* with VAT
-  category "O" so the monetary totals balance (BR-CO-13/15).
+* ``stamp_duty`` (bollo virtuale) is not money the buyer owes, so it is in no
+  total. It is written as the CIUS-IT marks it: a document-level charge of
+  **zero** with reason code ``SAE`` and reason ``BOLLO`` in category "Z"
+  (BR-IT-DC-480), an allowance coded ``95`` on a credit note (AgID mapping,
+  2.1.1.6.1). Up to 0.12.0 it was a 2.00 charge in "O". A recharged bollo is
+  a line.
 * ``funds`` (cassa previdenziale) are rendered as document-level *charges* in
   their VAT category — they already join the VAT breakdown via
   ``vat_summary()``, so BR-CO-13 holds.
@@ -31,10 +35,13 @@ import base64
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
-from ..models import Invoice, Party, VatNature
+from ..models import Invoice, Party
 from ..money import D, fmt2, fmt_price, fmt_quantity, q2
 from ..naming import safe_filename
+from ..stamp_duty import STAMP_DUTY_REASON, en16931_stamp_duty_mark
 from .base import InvoiceRenderer, RenderedDocument, first_reference, require_invoice, xml_text
+from .en16931 import NATURE_ATTRIBUTE, vat_breakdown
+from .en16931 import tax_category as _tax_category
 from .fatturapa import legal_reference_on
 
 INV_NS = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
@@ -60,25 +67,17 @@ def _e(parent: ET.Element, qname: str, text=None, **attrib) -> ET.Element:
     return el
 
 
-def _tax_category(rate: Decimal, nature: VatNature | None) -> str:
-    """EN 16931 (UNCL 5305) VAT category: S for positive rates, Z for plain
-    zero-rated, otherwise mapped from the Italian Natura."""
-    if rate > 0:
-        return "S"
-    if nature is None:
-        return "Z"
-    return nature.en16931_category
-
-
 def _tax_cat_el(parent: ET.Element, container: str, category: str,
                 rate: Decimal | None, reason: str | None = None,
-                tax_scheme: str = "VAT") -> None:
+                tax_scheme: str = "VAT", reason_code: str | None = None) -> None:
     """``cac:TaxCategory``/``cac:ClassifiedTaxCategory``. Category "O"
     (outside scope of VAT) carries no ``cbc:Percent``."""
     cat = _e(parent, container)
     _e(cat, "cbc:ID", category)
     if category != "O" and rate is not None:
         _e(cat, "cbc:Percent", fmt2(rate))
+    if reason_code:                       # UBL order: Percent, ReasonCode, Reason
+        _e(cat, "cbc:TaxExemptionReasonCode", reason_code)
     if reason:
         _e(cat, "cbc:TaxExemptionReason", reason)
     _e(_e(cat, "cac:TaxScheme"), "cbc:ID", tax_scheme)
@@ -133,9 +132,11 @@ def _party(parent: ET.Element, party: Party, tax_scheme: str = "VAT") -> None:
 
 def _allowance_charge(parent: ET.Element, *, is_charge: bool, amount, currency: str,
                       reason: str | None, category: str, rate,
-                      tax_scheme: str = "VAT") -> None:
+                      tax_scheme: str = "VAT", reason_code: str | None = None) -> None:
     ac = _e(parent, "cac:AllowanceCharge")
     _e(ac, "cbc:ChargeIndicator", "true" if is_charge else "false")
+    if reason_code:
+        _e(ac, "cbc:AllowanceChargeReasonCode", reason_code)
     if reason:
         _e(ac, "cbc:AllowanceChargeReason", reason)
     _e(ac, "cbc:Amount", fmt2(amount), currencyID=currency)
@@ -242,53 +243,40 @@ def build_ubl_xml(invoice: Invoice, *, customization: str = _CUSTOMIZATION,
         _allowance_charge(root, is_charge=True, amount=fund.amount, currency=cur,
                           reason=f"Cassa previdenziale {fund.kind}",
                           category=category, rate=rate, tax_scheme=tax_scheme)
-    stamp = D(invoice.stamp_duty) if invoice.stamp_duty else None
-    if stamp:
-        _allowance_charge(root, is_charge=True, amount=stamp, currency=cur,
-                          reason="Imposta di bollo", category="O", rate=None,
-                          tax_scheme=tax_scheme)
+    # The bollo virtuale is not a charge to the buyer: the issuer pays it. The
+    # CIUS-IT marks it with a charge of ZERO (BR-IT-DC-480: reason code SAE,
+    # reason BOLLO, category Z), an allowance coded 95 on a credit note, which
+    # the AgID mapping reads back as BolloVirtuale. Up to 0.12.0 it was a 2.00
+    # charge in "O": in every total, asked of the buyer. A recharged bollo is a
+    # line, priced like any line.
+    mark = en16931_stamp_duty_mark(invoice)
+    if mark is not None:
+        mark_is_charge, mark_code = mark
+        _allowance_charge(root, is_charge=mark_is_charge, amount=Decimal("0"), currency=cur,
+                          reason=STAMP_DUTY_REASON, reason_code=mark_code,
+                          category="Z", rate=Decimal("0"), tax_scheme=tax_scheme)
 
-    # VAT breakdown. The stamp duty joins the (single) "O" subtotal so the
-    # category totals stay consistent (BR-O-01 / BR-CO-13).
-    subtotals: list[dict] = []
-    for vs in summary:
-        category = _tax_category(vs.vat_rate, vs.nature)
-        reason = None
-        if category not in ("S", "Z"):
-            # The package's default cites the law of the document's date, as
-            # in FatturaPA: from 2027 the testo unico IVA, not the repealed DPR
-            # 633/72. The caller's own text is written as it is.
-            reason = legal_reference_on(vs.exemption_reason, vs.nature, invoice.date) or (
-                "Operazione fuori campo IVA" if category == "O" else None
-            )
-        subtotals.append({"taxable": vs.taxable, "tax": vs.tax, "rate": vs.vat_rate,
-                          "category": category, "reason": reason})
-    if stamp:
-        o_bucket = next((s for s in subtotals if s["category"] == "O"), None)
-        if o_bucket is not None:
-            o_bucket["taxable"] = q2(o_bucket["taxable"] + stamp)
-        else:
-            subtotals.append({"taxable": stamp, "tax": Decimal("0"), "rate": None,
-                              "category": "O", "reason": "Imposta di bollo"})
+    # VAT breakdown: one per exempt category, with the AgID reason and code
+    # (see formats/en16931.py), and a "Z" of zero for the bollo mark (BR-Z-01).
+    subtotals = vat_breakdown(invoice, zero_rated_mark=mark is not None)
 
     tax_total = _e(root, "cac:TaxTotal")
     _e(tax_total, "cbc:TaxAmount", fmt2(invoice.tax_total()), currencyID=cur)
-    for s in subtotals:
+    for b in subtotals:
         sub = _e(tax_total, "cac:TaxSubtotal")
-        _e(sub, "cbc:TaxableAmount", fmt2(s["taxable"]), currencyID=cur)
-        _e(sub, "cbc:TaxAmount", fmt2(s["tax"]), currencyID=cur)
-        _tax_cat_el(sub, "cac:TaxCategory", s["category"], s["rate"], s["reason"],
-                    tax_scheme=tax_scheme)
+        _e(sub, "cbc:TaxableAmount", fmt2(b.taxable), currencyID=cur)
+        _e(sub, "cbc:TaxAmount", fmt2(b.tax), currencyID=cur)
+        _tax_cat_el(sub, "cac:TaxCategory", b.category, b.rate, b.reason,
+                    tax_scheme=tax_scheme, reason_code=b.code)
 
-    # Monetary totals (BR-CO-10/13/15): the funds and the stamp duty are
-    # document charges, so TaxExclusive = lines − allowances + charges equals
-    # taxable_total + stamp and everything balances with total_document().
+    # Monetary totals (BR-CO-10/13/15): the funds are document charges, so
+    # TaxExclusive = lines − allowances + charges equals taxable_total and
+    # everything balances with total_document(). The bollo mark adds zero.
     lines_total = invoice.lines_total()
     allowance_total = invoice.allowance_total()
     charge_total = q2(
         invoice.charge_total()
         + sum((f.amount for f in invoice.funds), Decimal("0"))
-        + (stamp or Decimal("0"))
     )
     rounding = D(invoice.rounding) if invoice.rounding else None
     tax_inclusive = q2(invoice.total_document() - (rounding or Decimal("0")))
@@ -298,9 +286,11 @@ def build_ubl_xml(invoice: Invoice, *, customization: str = _CUSTOMIZATION,
     _e(mon, "cbc:TaxExclusiveAmount",
        fmt2(lines_total - allowance_total + charge_total), currencyID=cur)
     _e(mon, "cbc:TaxInclusiveAmount", fmt2(tax_inclusive), currencyID=cur)
-    if allowance_total:
+    # BR-CO-11/12: with an allowance or a charge on the document the sum is
+    # stated, even when it is zero, as with the bollo mark alone.
+    if allowance_total or (mark is not None and not mark[0]):
         _e(mon, "cbc:AllowanceTotalAmount", fmt2(allowance_total), currencyID=cur)
-    if charge_total:
+    if charge_total or (mark is not None and mark[0]):
         _e(mon, "cbc:ChargeTotalAmount", fmt2(charge_total), currencyID=cur)
     if rounding is not None:
         _e(mon, "cbc:PayableRoundingAmount", fmt2(rounding), currencyID=cur)
@@ -337,8 +327,12 @@ def build_ubl_xml(invoice: Invoice, *, customization: str = _CUSTOMIZATION,
                     if ln.vat_rate == 0 else None,
                     tax_scheme=tax_scheme)
         # BG-32 item attributes, after the tax category in the Item sequence:
-        # FatturaPA's AltriDatiGestionali, one attribute per reference.
-        attributes = [pair for data in ln.management_data for pair in data.as_attributes()]
+        # first the line's Natura (AgID mapping, campo 2.2.1.14: the category
+        # alone cannot tell N2.2 from N4), then FatturaPA's AltriDatiGestionali,
+        # one attribute per reference.
+        attributes = [(NATURE_ATTRIBUTE, ln.nature.value)] if (
+            ln.vat_rate == 0 and ln.nature is not None) else []
+        attributes += [pair for data in ln.management_data for pair in data.as_attributes()]
         for name, value in attributes:
             prop = _e(item, "cac:AdditionalItemProperty")
             _e(prop, "cbc:Name", name)

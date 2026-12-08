@@ -100,28 +100,59 @@ tutti e 30 i paesi in `tests/test_all_countries.py`, e una divergenza fra loro
   FR → `9957`, NL → `9944`, BE → `9925`, ES → `9920`, AT → `9914`,
   SE → `0007`, NO → `0192`, DK → `0184`, FI → `0216`); per paesi non mappati
   l'elemento è omesso.
-- **Categorie IVA** (UNCL 5305, da `VatNature.en16931_category`):
+- **Categorie IVA** (UNCL 5305, da `VatNature.en16931_category`), con il codice
+  di esenzione VATEX (BT-121, `VatNature.vatex_code`), come le mappa l'Agenzia
+  delle Entrate («Regole tecniche relative alla gestione delle fatture europee»
+  v2.7 del 20/11/2026, Appendice 5.1, fatture domestiche; dalla 0.12.1):
 
-  | Natura | Categoria EN 16931 |
-  |---|---|
-  | aliquota > 0 | `S` |
-  | `N3.1` (esportazioni) | `G` |
-  | `N3.2` (cessioni intra-UE) | `K` |
-  | `N6.*` (reverse charge) | `AE` |
-  | `N4` (esenti) | `E` |
-  | `N3.3`–`N3.6`, `N5` | `E` (assimilate a esenzione lato EN) |
-  | `N1`, `N2.*`, `N7` | `O` (fuori campo; senza `cbc:Percent`) |
+  | Natura | Categoria EN 16931 | BT-121 |
+  |---|---|---|
+  | aliquota > 0 | `S` | — |
+  | aliquota 0 senza natura | `Z` | — |
+  | `N1` | `Z` | — (BR-Z-10: niente motivo) |
+  | `N2.1`, `N2.2`, `N4`, `N5` | `E` | `VATEX-EU-132` |
+  | `N3.1`, `N3.3`, `N3.4`, `N3.5` | `G` | `VATEX-EU-G` |
+  | `N3.2`, `N3.6` | `K` | `VATEX-EU-IC` |
+  | `N6.1`–`N6.9` | `AE` | `VATEX-EU-AE` |
+  | `N7` | `K` | `VATEX-EU-151` |
 
-  Per le categorie ≠ `S` il `TaxSubtotal/cac:TaxCategory` porta
-  `cbc:TaxExemptionReason` (da `LineItem.exemption_reason` o dal default della
-  natura).
+  Nessuna natura è `O`: la CIUS-IT non accetta quella categoria («I valori
+  accettati sono esclusivamente AE E S G K Z B») e EN 16931 la riserva a chi non
+  ha identificativo IVA (BR-O-02). Fino alla 0.12.0 N1, N2.x e N7 uscivano `O` e
+  N3.3–N3.6 `E`. Per le categorie ≠ `S`/`Z` il `TaxSubtotal/cac:TaxCategory`
+  porta `cbc:TaxExemptionReason` (BT-120) nella forma della mappatura AgID,
+  «Natura riferimento» («N4 Esente art. 10 DPR 633/72», Appendice 4.2, campo
+  32.2.3.4), con il riferimento di `LineItem.exemption_reason` o il predefinito
+  della natura, e `cbc:TaxExemptionReasonCode` (BT-121).
+- **Un riepilogo per categoria**: EN 16931 ne vuole esattamente uno per ogni
+  categoria esente (BR-E-01, BR-G-01, BR-IC-01, BR-AE-01, BR-Z-01), con tutte le
+  righe di quella categoria (BR-E-08…). I riepiloghi FatturaPA a aliquota zero
+  della stessa categoria diventano uno: il motivo elenca le nature («N2.2 …; N4
+  …») e il codice VATEX si scrive solo se le nature lo condividono (N3.2 e N7
+  sono entrambe `K`, con codici diversi).
+- **La natura della riga** va nell'attributo di riga BG-32 «Natura» (BT-160,
+  BT-161 = il codice), prima degli `AltriDatiGestionali`: è il canale della
+  mappatura AgID (campo 2.2.1.14), e l'unico che distingue N2.2 da N4 dentro `E`.
+- **Limite noto**: `K` vuole la data di consegna o il periodo di fatturazione
+  (BT-72/BG-14) e il paese di consegna (BT-80) (BR-IC-11, BR-IC-12), che il
+  modello non porta. Vale per N3.2 da prima, e ora anche per N3.6 e N7, che la
+  tabella dell'Agenzia mette in `K`.
 - **Quadratura (BR-CO-10/13/15)**: `LineExtensionAmount = Σ totali riga`
   (`lines_total()`), `AllowanceTotalAmount`/`ChargeTotalAmount` dagli
-  allowance/charge di documento; il **bollo** è reso come charge con categoria
-  `O` (con un proprio TaxSubtotal a imposta zero) e la **cassa previdenziale**
-  come charge nella sua categoria, così
+  allowance/charge di documento; la **cassa previdenziale** è resa come charge
+  nella sua categoria, così
   `TaxExclusive = lines − allowances + charges` e
   `TaxInclusive = TaxExclusive + IVA` tornano sempre.
+- **Bollo virtuale (dalla 0.12.1)**: non è un importo a carico del compratore e
+  non entra in nessun totale. Si scrive come lo segna la CIUS-IT (Regole tecniche
+  dell'Agenzia per la fatturazione europea, v2.7, regola BR-IT-DC-480): una
+  maggiorazione di documento di importo **zero** con `AllowanceChargeReasonCode`
+  `SAE`, motivo `BOLLO` e categoria `Z` (con un riepilogo `Z` a zero, BR-Z-01, e
+  `ChargeTotalAmount` 0.00, BR-CO-12); nella nota di credito uno sconto di
+  documento a zero con codice `95`, come lo rilegge la mappatura AgID. Sempre in
+  `Z`: nessuna natura è in `O` (sopra). Lo stesso in CII (`ram:ReasonCode`). Fino alla 0.12.0 era una charge di 2,00
+  in `O`, compresa in ogni totale. Il bollo **riaddebitato** al cliente è una
+  riga, con la natura scelta dal chiamante.
   `PayableRoundingAmount` ← `Invoice.rounding`;
   `PayableAmount = TaxInclusive + rounding` (le ritenute non riducono il
   payable: EN 16931 non le modella).
@@ -165,8 +196,17 @@ Due cose su cui è facile sbagliare, e che qui sono gestite:
 
 Gli `AltriDatiGestionali` di una riga escono come in UBL, in
 `ram:SpecifiedTradeProduct/ram:ApplicableProductCharacteristic` (`ram:Description`
-il nome, `ram:Value` il valore) dopo `ram:Name`; nel profilo `basic`, che non ha
-attributi, non si scrivono.
+il nome, `ram:Value` il valore) dopo `ram:Name`, preceduti dalla «Natura» della
+riga; nel profilo `basic`, che non ha attributi, non si scrivono. Categorie,
+motivi e codici VATEX dei riepiloghi sono quelli di UBL (sopra), con
+`ram:ExemptionReasonCode` dopo `ram:CategoryCode` come vuole lo schema.
+
+**I totali (dalla 0.12.1).** `ram:GrandTotalAmount` è imponibile più imposta
+(BT-112 = BT-109 + BT-110, BR-CO-15); l'arrotondamento sta in
+`ram:RoundingAmount` ed entra in `ram:DuePayableAmount` (BT-115 = BT-112 − BT-113
++ BT-114, BR-CO-16), che è il totale del documento. Fino alla 0.12.0 il totale
+generale portava dentro anche l'arrotondamento: un documento la cui aritmetica
+non tornava, su ogni fattura con `Invoice.rounding`.
 
 **Fuori perimetro**: qui si genera l'XML. *Factur-X* propriamente detto è
 quell'XML incorporato in un **PDF/A-3**; l'incapsulamento richiede un toolkit
