@@ -17,6 +17,8 @@ from ..models import Invoice
 
 @dataclass
 class RenderedDocument:
+    """Il file prodotto da un formato: contenuto, tipo e nome."""
+
     standard: str          # "fatturapa" | "ubl" | "cii" | …
     content: bytes
     mime: str
@@ -71,6 +73,12 @@ def first_reference(invoice: Invoice, kind: str):
 
 
 class InvoiceRenderer(ABC):
+    """Un formato: prende un :class:`~einvoice.models.Invoice` e ne fa un file.
+
+    Per aggiungerne uno: una sottoclasse con ``standard`` e :meth:`render`, poi
+    :func:`register_renderer`.
+    """
+
     standard: str = "base"
 
     @abstractmethod
@@ -81,14 +89,24 @@ _RENDERERS: dict[str, type[InvoiceRenderer]] = {}
 
 
 def register_renderer(standard: str, cls: type[InvoiceRenderer]) -> None:
+    """Aggiunge un formato, o ne sostituisce uno: ``get_renderer(standard)`` lo trova."""
+
     _RENDERERS[standard.lower()] = cls
 
 
 def available_renderers() -> list[str]:
+    """I nomi dei formati che :func:`get_renderer` conosce."""
+
     return sorted(_RENDERERS)
 
 
 def get_renderer(standard: str, **kwargs) -> InvoiceRenderer:
+    """Il formato con quel nome. ``kwargs`` sono le sue opzioni
+    (:func:`~einvoice.formats.catalog.describe_renderers` le elenca).
+
+    :raises RenderError: nome sconosciuto.
+    """
+
     cls = _RENDERERS.get((standard or "").lower())
     if cls is None:
         raise RenderError(

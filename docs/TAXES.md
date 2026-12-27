@@ -24,13 +24,22 @@ einvoice rules IT                    # conservazione, soglie, termini
 
 ## Fin dove fidarsi
 
-Questa è la parte del pacchetto che invecchia. Le **aliquote** in sé sono quelle
-pubblicate e cambiano di rado; la **mappatura per categoria** è dove il diritto
-nazionale si fa intricato — eccezioni, soglie, regimi transitori, e regole che
-dipendono da dettagli che una fattura non porta (il libro è scolastico? il pasto
-è consumato sul posto?).
+Questa è la parte del pacchetto che invecchia. Le **aliquote** sono quelle pubblicate, e
+ogni anno in qualche paese cambiano; la **mappatura per categoria** è più incerta, perché
+le leggi hanno eccezioni, soglie e regimi transitori che dipendono da dettagli che la
+fattura non porta (il libro è scolastico? il pasto è consumato sul posto?).
 
-Quindi, per scelta esplicita:
+Le tabelle sono state rilette il **26 dicembre 2026**: i 27 paesi dell'Unione su
+[TEDB](https://ec.europa.eu/taxation_customs/tedb/), la banca dati IVA della Commissione
+europea, e sulla legge del paese dove TEDB tace; la Svizzera sul sito dell'ESTV, il Regno
+Unito su gov.uk. Il confronto si rifà con un comando, e gira ogni settimana in CI:
+
+```bash
+python scripts/vat_rates.py                 # rosso se un'aliquota è cambiata
+python scripts/vat_rates.py --categories    # le voci che TEDB tassa in un altro modo
+```
+
+Regole del pacchetto:
 
 - tutto è datato da `RATES_VERIFIED_AS_OF` e `MANDATES_VERIFIED_AS_OF`, e la CI
   fallisce se quelle date superano l'anno;
@@ -40,8 +49,8 @@ Quindi, per scelta esplicita:
 - **niente di tutto questo rifiuta una fattura.** Alimenta `check()`, mai
   `validate()`.
 
-È la risposta che ti darebbe un collega competente prima di sentire il
-commercialista. Non è il commercialista.
+È la risposta di un collega competente, prima di sentire il commercialista. L'aliquota di un
+prodotto la decide chi emette, con il suo commercialista.
 
 ## I tipi di aliquota
 
@@ -52,7 +61,7 @@ indipendentemente dal numero:
 |---|---|
 | `standard` | L'aliquota ordinaria. Si applica a tutto ciò che non rientra altrove. |
 | `reduced` | Aliquota ridotta, applicabile all'elenco dell'Allegato III. |
-| `super_reduced` | Sotto il 5%, ammessa solo per gli Stati che già la applicavano. |
+| `super_reduced` | Sotto il 5%. Dal 2022 ogni Stato può averne una, su sette voci dell'Allegato III al massimo (direttiva 2006/112/CE, art. 98 par. 2, dopo la 2022/542). |
 | `parking` | Aliquota transitoria mantenuta da alcuni Stati per beni fuori Allegato III. |
 | `zero` | Operazione **imponibile allo 0%**. Non è un'esenzione. |
 
@@ -98,6 +107,29 @@ distinzione che la fattura non porta. In casi così la mappatura dà il **caso
 generale** (6%) e l'eccezione sta scritta nella `note` dell'aliquota. Una
 categoria non punta mai a due aliquote, altrimenti la risposta dipenderebbe
 dall'ordine della tabella.
+
+## Dall'attività all'aliquota
+
+`business_profile()` parte dal tipo di attività e dice quali aliquote applica in un paese.
+Le prende dalla tabella qui sopra:
+
+```python
+from einvoice import business_profile
+
+for supply in business_profile("restaurant", "DE")["supplies"]:
+    print(supply["category"], supply["rate"])
+# → restaurant 7
+# → beverages_alcoholic 19
+# → foodstuffs 7
+```
+
+Quattro attività non seguono l'aliquota della loro categoria, e il profilo ne tiene conto:
+
+| Attività | Dove | Aliquota |
+|---|---|---|
+| Officina | ovunque, tranne l'Irlanda | ordinaria: la ridotta delle riparazioni vale per biciclette, scarpe e vestiti |
+| Palestra e società sportiva | Austria, Francia, Croazia | ordinaria: la ridotta è dell'ingresso alle gare |
+| Campeggio | Paesi Bassi | ridotta, mentre gli alberghi dal 2026 sono all'ordinaria |
 
 ## Controllare una riga contro la sua categoria
 
@@ -310,14 +342,19 @@ per una tendina, sono nel catalogo (`variation_reason.<valore>`, 31 lingue).
 
 ### Dal 1° gennaio 2027
 
-Il DPR 633/1972 è sostituito dal testo unico IVA (D.Lgs. 19 gennaio 2026, n. 10)
-e il DPR 642/1972 dal testo unico dei tributi indiretti (D.Lgs. 1 agosto 2025,
-n. 123): Normattiva mostra i due DPR «abrogati» dal 1° gennaio 2027. Le regole
-di questi moduli non cambiano — l'art. 92 del testo unico riprende l'art. 26, e
-le specifiche tecniche 1.10 (utilizzabili dall'11 gennaio 2027, schema 1.2.4)
-cambiano solo le descrizioni e aggiungono il regime RF21. Quello che cambia è il
-testo dei riferimenti normativi scritti nei documenti, e dalla 0.12.0 segue la
-data del documento:
+Tre testi unici prendono il posto delle leggi citate nelle fatture:
+
+| Fino al 31/12/2026 | Dal 1° gennaio 2027 |
+|---|---|
+| DPR 633/1972, DL 331/1993, DL 41/1995 (IVA) | D.Lgs. 19 gennaio 2026, n. 10 (artt. 170 e 171) |
+| DPR 642/1972 (bollo) | D.Lgs. 1 agosto 2025, n. 123 (artt. 204 e 205) |
+| L. 190/2014, art. 1 commi 54-89 (forfettari) | D.Lgs. 19 giugno 2026, n. 117, artt. 232-243 (artt. 376 e 377) |
+
+Normattiva, letto il 26 dicembre 2026. Le regole di questi moduli restano le stesse:
+l'art. 92 del testo unico IVA riprende l'art. 26, e le specifiche tecniche 1.10
+(utilizzabili dall'11 gennaio 2027, schema 1.2.4) cambiano solo le descrizioni e
+aggiungono il regime RF21. Cambia il testo dei riferimenti normativi scritti nei
+documenti, che segue la data del documento:
 
 ```python
 from datetime import date
@@ -340,8 +377,18 @@ abrogati dall'art. 204 e il testo unico si applica dal 1° gennaio 2027 (art.
 testi sul bollo (`DatiBollo` ha solo `BolloVirtuale` e l'importo), quindi lì non
 c'è niente da spostare.
 
-Un testo che un prodotto ha salvato e che cita ancora il DPR su un documento del
-2027 è scritto com'è: `check()` lo segnala con `legal_reference_repealed`.
+Un testo salvato da un prodotto che cita ancora una delle leggi della prima colonna su un
+documento del 2027 è scritto com'è: `check()` lo segnala con `legal_reference_repealed`.
+Per un forfettario è il caso più comune, perché la citazione della L. 190/2014 sta spesso
+nella configurazione.
+
+**Reverse charge a tempo.** Per cellulari (N6.5), console, tablet, portatili e processori
+(N6.6), quote di emissione, certificati, gas ed energia ai rivenditori (N6.8) l'inversione
+contabile vale solo per le operazioni effettuate **fino al 31 dicembre 2026** (art. 64 c.8
+del testo unico IVA). Una proroga di un anno è nel
+decreto milleproroghe approvato dal Consiglio dei ministri il 22 dicembre 2026, che al 24
+dicembre non era in Gazzetta. Prima di emettere queste fatture a gennaio si controlla la
+pubblicazione: senza proroga si applica l'IVA. Il pacchetto non lo segnala.
 
 ## Gli Stati Uniti sono un caso a parte
 

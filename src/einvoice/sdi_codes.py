@@ -10,7 +10,9 @@ Qui sta l'elenco completo dei controlli dell'Appendice 1 delle specifiche
 tecniche 1.9.1 (in vigore dal 15 maggio 2026: aggiungono il 00327 alla 1.9),
 ognuno con la sua descrizione e con un'indicazione operativa scritta da noi.
 Le specifiche 1.10, utilizzabili dall'11 gennaio 2027, non cambiano l'elenco
-(confrontato l'8 dicembre 2026):
+(confrontato l'8 dicembre 2026). Verso la pubblica amministrazione i controlli sono
+in un documento a parte, l'«Elenco controlli» 2.1 del 20 novembre 2026: porta quattro
+codici in più (00302, 00304, 00398, 00399; confrontato il 26 dicembre 2026):
 
     from einvoice.sdi_codes import describe_sdi_error
 
@@ -35,11 +37,15 @@ from dataclasses import dataclass
 __all__ = ["SdiErrorInfo", "SDI_ERRORS", "SDI_ERRORS_VERIFIED_AGAINST", "describe_sdi_error"]
 
 #: La versione delle specifiche da cui l'elenco è stato ricopiato.
-SDI_ERRORS_VERIFIED_AGAINST = "Specifiche tecniche SdI 1.9.1, Appendice 1 (verificato il 2026-12-08)"
+SDI_ERRORS_VERIFIED_AGAINST = (
+    "Specifiche tecniche SdI 1.9.1, Appendice 1 (verificato il 2026-12-08); "
+    "Elenco controlli 2.1 verso la PA (verificato il 2026-12-26)")
 
 
 @dataclass(frozen=True)
 class SdiErrorInfo:
+    """Un codice d'errore del Sistema di Interscambio, con che cosa fare."""
+
     code: str
     description: str
     #: Cosa fare, in una frase, per chi non ha le specifiche davanti.
@@ -202,8 +208,14 @@ SDI_ERRORS: dict[str, SdiErrorInfo] = dict([
        "identity"),
     _e("00301", "Partita IVA del cedente non valida",
        "La partita IVA di chi emette non risulta in anagrafe tributaria.", "identity"),
+    _e("00302", "Codice fiscale del cedente non valido",
+       "Il codice fiscale di chi emette non risulta in anagrafe tributaria.", "identity",
+       applies_to="ordinary"),
     _e("00303", "Identificativo del rappresentante fiscale o del terzo non valido",
        "Verificare l'identificativo fiscale indicato.", "identity"),
+    _e("00304", "Codice fiscale del rappresentante fiscale non valido",
+       "Il codice fiscale indicato non risulta in anagrafe tributaria.", "identity",
+       applies_to="ordinary"),
     _e("00305", "Partita IVA del cessionario non valida",
        "La partita IVA del cliente non risulta in anagrafe tributaria: verificarla "
        "col cliente prima di riemettere.", "identity"),
@@ -243,6 +255,15 @@ SDI_ERRORS: dict[str, SdiErrorInfo] = dict([
     _e("00330", "PEC del destinatario non ammessa",
        "L'indirizzo PEC indicato non può ricevere fatture (per esempio una casella "
        "del Sistema di Interscambio).", "identity"),
+    _e("00398", "Codice dell'ufficio «Centrale» usato per un ente con il suo ufficio di "
+                "fatturazione",
+       "L'ente ha un solo ufficio attivo nell'indice della pubblica amministrazione "
+       "(indicepa.gov.it): indicare il codice di quell'ufficio.", "identity",
+       applies_to="ordinary"),
+    _e("00399", "Cliente presente nell'indice della pubblica amministrazione, fattura nel "
+                "formato per i privati (FPR12)",
+       "Il cliente è un ente pubblico: emettere la fattura nel formato FPA12 con il codice "
+       "univoco dell'ufficio.", "identity", applies_to="ordinary"),
     # ── l'unicità ─────────────────────────────────────────────────────
     _e("00404", "Fattura duplicata",
        "Esiste già una fattura con lo stesso emittente, anno e numero. Se è la "

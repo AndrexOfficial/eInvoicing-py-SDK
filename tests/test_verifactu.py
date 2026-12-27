@@ -310,7 +310,7 @@ def test_dates_before_the_order_are_refused():
 
 def test_a_submission_holds_one_taxpayer_and_at_most_a_thousand_records():
     record = _record()
-    with pytest.raises(ValidationError, match="l'invio di"):
+    with pytest.raises(ValidationError, match="NIF diverso"):
         build_submission([record], taxpayer_name="Otro", taxpayer_nif="B12345674")
     with pytest.raises(ValidationError, match=str(MAX_RECORDS)):
         build_submission([record] * (MAX_RECORDS + 1), taxpayer_name="X", taxpayer_nif="89890001K")

@@ -22,10 +22,11 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from xml.etree import ElementTree as ET
 
-from .._xml import parse_untrusted, reader
+from .._xml import parse_untrusted as parse_untrusted
+from .._xml import read_root, reader
 from ..enums import DocumentType, PaymentMeans, VatNature
 from ..errors import ValidationError
 from ..models import (
@@ -104,13 +105,6 @@ class FacturaeDocument:
     warnings: list[str] = field(default_factory=list)
 
 
-def _root(xml: bytes | str) -> ET.Element:
-    try:
-        return parse_untrusted(xml.encode("utf-8") if isinstance(xml, str) else xml)
-    except ET.ParseError as exc:
-        raise ValidationError(f"XML non valido: {exc}") from exc
-
-
 def is_facturae(root_tag: str) -> bool:
     """Whether an element tag is the root of a Facturae file (any version)."""
     return any(root_tag == f"{{{ns}}}Facturae" for ns in _NAMESPACES)
@@ -124,12 +118,7 @@ def _t(el: ET.Element | None, path: str) -> str | None:
 
 
 def _d(value: str | None) -> Decimal | None:
-    if value in (None, ""):
-        return None
-    try:
-        return D(Decimal(value.strip()))
-    except (InvalidOperation, ValidationError):
-        return None
+    return D(value.strip()) if value and value.strip() else None
 
 
 def _date(value: str | None) -> date | None:
@@ -139,6 +128,15 @@ def _date(value: str | None) -> date | None:
         return date.fromisoformat(value[:10])
     except ValueError:
         return None
+
+
+def _required_date(el: ET.Element | None, path: str) -> date:
+    """A date the schema makes mandatory. Without it the document was read as
+    of the first of January of the year 1."""
+    found = _date(_t(el, path))
+    if found is None:
+        raise ValidationError(f"Facturae: {path} mancante o non valida")
+    return found
 
 
 def _amount(el: ET.Element | None, tag: str) -> Decimal | None:
@@ -223,7 +221,7 @@ def _strip_tax_prefix(text: str | None, tax_type: str) -> str | None:
     return tail.strip() if head == tax_type and tail.strip() else text
 
 
-def _line(el: ET.Element, sign: Decimal, tax_type_seen: list[str],
+def _line(el: ET.Element, number: int, sign: Decimal, tax_type_seen: list[str],
           warnings: list[str]) -> LineItem:
     outputs = [tax for tax in el.findall("TaxesOutputs/Tax")
                if (_t(tax, "TaxTypeCode") or "") in _OUTPUT_TAXES]
@@ -234,7 +232,7 @@ def _line(el: ET.Element, sign: Decimal, tax_type_seen: list[str],
         # The model has one rate per line. The other taxes are not invented
         # away: compare_facturae_totals shows them as a difference.
         warnings.append(
-            f"Riga '{_t(el, 'ItemDescription')}': {len(outputs)} imposte indirette, letta "
+            f"Riga {number}: {len(outputs)} imposte indirette, letta "
             f"solo la prima ({tax_type})")
     rate = _d(_t(output, "TaxRate")) or Decimal("0")
     quantity = (_d(_t(el, "Quantity")) or Decimal("0")) * sign
@@ -294,17 +292,15 @@ def _attribute_allowances(invoice: Invoice, declared: dict[Decimal, Decimal]) ->
         computed.setdefault(rate, Decimal("0"))
     deltas = {rate: q2(value) - declared[rate] for rate, value in computed.items()
               if rate in declared and q2(value) != declared[rate]}
+    moved: dict[Decimal, list[Decimal]] = {}
+    for rate, delta in reversed(deltas.items()):
+        moved.setdefault(delta, []).append(rate)
     for ac in pending:
         wanted = -ac.signed
-        match = next((r for r, d in deltas.items() if d == wanted), None)
-        if match is None and len(deltas) == 1 and len(pending) == 1:
-            match = next(iter(deltas))
-        if match is None:
-            continue
-        ac.vat_rate = match
-        deltas[match] -= wanted
-        if deltas[match] == 0:
-            del deltas[match]
+        if moved.get(wanted):
+            ac.vat_rate = moved[wanted].pop()
+        elif len(deltas) == 1 and len(pending) == 1:
+            ac.vat_rate = next(iter(deltas))
 
 
 def _document(root: ET.Element, inv: ET.Element, version: str) -> FacturaeDocument:
@@ -319,11 +315,10 @@ def _document(root: ET.Element, inv: ET.Element, version: str) -> FacturaeDocume
     corrective = header.find("Corrective") if header is not None else None
     correction = None
     if corrective is not None:
-        period_start = _date(_t(corrective, "TaxPeriod/StartDate"))
-        period_end = _date(_t(corrective, "TaxPeriod/EndDate"))
         correction = FacturaeCorrection(
             reason=_t(corrective, "ReasonCode") or "",
-            period_start=period_start or date.min, period_end=period_end or date.min,
+            period_start=_required_date(corrective, "TaxPeriod/StartDate"),
+            period_end=_required_date(corrective, "TaxPeriod/EndDate"),
             method=_t(corrective, "CorrectionMethod") or "02",
             additional_reason=_t(corrective, "AdditionalReasonDescription"),
         )
@@ -345,11 +340,12 @@ def _document(root: ET.Element, inv: ET.Element, version: str) -> FacturaeDocume
     buyer, buyer_kind, centres = _party(root.find("Parties/BuyerParty"))
 
     tax_types: list[str] = []
-    lines = [_line(el, sign, tax_types, warnings) for el in inv.findall("Items/InvoiceLine")]
+    lines = [_line(el, number, sign, tax_types, warnings)
+             for number, el in enumerate(inv.findall("Items/InvoiceLine"), start=1)]
     tax_type = tax_types[0] if tax_types else "01"
     invoice = Invoice(
         number=_t(header, "InvoiceNumber") or "",
-        date=_date(_t(issue, "IssueDate")) or date.min,
+        date=_required_date(issue, "IssueDate"),
         seller=seller, buyer=buyer, lines=lines, document_type=doc_type,
         currency=_t(issue, "InvoiceCurrencyCode") or "EUR",
         causale=_t(issue, "InvoiceDescription"),
@@ -378,10 +374,11 @@ def _document(root: ET.Element, inv: ET.Element, version: str) -> FacturaeDocume
         for dn in el.findall("DeliveryNotesReferences/DeliveryNote"):
             key = (_t(dn, "DeliveryNoteNumber") or "", _date(_t(dn, "DeliveryNoteDate")))
             notes.setdefault(key, []).append(number)
+    every_line = list(range(1, len(lines) + 1))
     for (doc_id, day), numbers in notes.items():
-        everywhere = numbers == list(range(1, len(lines) + 1))
         invoice.references.append(DocumentReference(
-            kind="ddt", doc_id=doc_id, date=day, line_numbers=[] if everywhere else numbers))
+            kind="ddt", doc_id=doc_id, date=day,
+            line_numbers=[] if numbers == every_line else numbers))
 
     # Document-level discounts and surcharges.
     for d in inv.findall("InvoiceTotals/GeneralDiscounts/Discount"):
@@ -483,11 +480,15 @@ def read_facturae(xml: bytes | str) -> list[FacturaeDocument]:
     A signature, if present, is ignored here: checking it is
     :func:`einvoice.xades.verify_xades`'s job.
     """
-    root = _root(xml)
+    return facturae_documents(read_root(xml))
+
+
+def facturae_documents(root: ET.Element) -> list[FacturaeDocument]:
+    """:func:`read_facturae` on a file already parsed."""
     version = next((v for ns, v in _NAMESPACES.items() if root.tag == f"{{{ns}}}Facturae"), None)
     if version is None:
         raise ValidationError(
-            f"Non è un file Facturae: elemento radice {root.tag!r} (attesi i namespace "
+            f"Non è un file Facturae: elemento radice {root.tag[:120]!r} (attesi i namespace "
             "delle versioni 3.2, 3.2.1, 3.2.2)")
     invoices = root.findall("Invoices/Invoice")
     if not invoices:
@@ -509,7 +510,12 @@ def parse_facturae_xml(xml: bytes | str) -> Invoice:
         :func:`parse_facturae_batch` (or :func:`einvoice.parse_invoices`), as
         returning the first and dropping the others loses invoices silently.
     """
-    docs = read_facturae(xml)
+    return facturae_invoice(read_root(xml))
+
+
+def facturae_invoice(root: ET.Element) -> Invoice:
+    """:func:`parse_facturae_xml` on a file already parsed."""
+    docs = facturae_documents(root)
     if len(docs) > 1:
         raise ValidationError(
             f"Il file Facturae contiene {len(docs)} fatture: usare parse_invoices() o "
@@ -523,7 +529,12 @@ def compare_facturae_totals(xml: bytes | str) -> dict[str, Decimal | None]:
     Facturae arithmetic (surcharge included, withholding deducted). Same shape
     as :func:`einvoice.parsing.compare_declared_totals`, for the first invoice
     of the file."""
-    doc = read_facturae(xml)[0]
+    return facturae_difference(read_root(xml))
+
+
+def facturae_difference(root: ET.Element) -> dict[str, Decimal | None]:
+    """:func:`compare_facturae_totals` on a file already parsed."""
+    doc = facturae_documents(root)[0]
     computed = facturae_totals(doc.invoice, doc.details).invoice_total
     declared = doc.declared_total
     return {

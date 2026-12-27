@@ -36,15 +36,29 @@ I `DatiRiepilogo` sono calcolati raggruppando le righe per aliquota:
 
 `{IdPaese}{IdCodice}_{progressivo}.xml`, es. `IT01234567890_00007.xml`.
 Il `progressivo` è alfanumerico `[A-Z0-9]` (max 5), **univoco** per
-trasmittente. `naming.to_base36(n)` codifica un contatore intero; la piattaforma
-persiste solo l'`int`.
+trasmittente: SdI scarta con **00002** un nome di file già usato, anche se il primo file era
+stato scartato. Il renderer riceve il contatore come intero, e lo scrive in base 36 nel nome
+e nell'XML:
+
+```python
+from einvoice import renderer_for_country
+
+renderer = renderer_for_country("IT", progressivo_invio=37)
+print(renderer.render(invoice).filename)   # → IT01234567897_00011.xml
+```
+
+Senza `progressivo_invio` il file si chiama sempre `…_00001.xml`. Il contatore si salva
+insieme alla fattura, e avanza a ogni invio, anche dopo uno scarto. La piattaforma tiene
+nel database solo l'`int`: la conversione è `naming.to_base36(n)`, se serve altrove.
 
 ## Codici (liste complete 1.2.3 e 1.2.4)
 
 - **TipoDocumento** (`DocumentType`): TD01–TD09 + TD16–TD29 completi (TD29,
   comunicazione di omessa o irregolare fatturazione, dalle specifiche 1.9).
-  Per la ristorazione è fondamentale `TD24` (**fattura differita** art. 21
-  c.4 lett. a, `DocumentType.DEFERRED_INVOICE`). TD16–TD19 sono le
+  Per chi consegna con DDT e fattura a fine mese (distribuzione, ristorazione) è
+  fondamentale `TD24` (**fattura differita**, art. 72 c.4 lett. a del testo unico
+  IVA, fino al 2026 art. 21 c.4 lett. a DPR 633/72; `DocumentType.DEFERRED_INVOICE`,
+  vedi [DOCUMENTS.md](DOCUMENTS.md#la-fattura-differita)). TD16–TD19 sono le
   integrazioni/autofatture estero e reverse charge, TD20–TD23 e TD26–TD28 le
   altre autofatture/casi speciali.
 - **RegimeFiscale** (cedente): validato contro `REGIMI_FISCALI`
@@ -91,7 +105,10 @@ sempre nell'ordine della sequence XSD):
   documento, con la sua aliquota; i file nella vecchia forma si leggono ancora.
 - **Arrotondamento** ← `Invoice.rounding` (incluso in `ImportoTotaleDocumento`)
 - **Art73 = "SI"** ← `Invoice.art73`
-- **CodiceArticolo** ← `LineItem.article_code` (+ `article_code_type`, default `INTERNO`)
+- **CodiceArticolo** (0..N) ← `LineItem.article_code` (+ `article_code_type`, default
+  `INTERNO`), poi uno per ogni `LineItem.article_codes` (0.13.0: codice del
+  produttore, EAN, originale…). `CodiceTipo` e `CodiceValore` fino a 35 caratteri. Vedi
+  [DOCUMENTS.md](DOCUMENTS.md#più-codici-sullo-stesso-articolo-0130).
 - **DataInizioPeriodo / DataFinePeriodo** ← `LineItem.period_start` / `period_end`
 - **ScontoMaggiorazione di linea** ← `LineItem.discounts`. Attenzione: nel
   modello lo sconto di riga è un importo **sul totale della riga** (come in
@@ -102,6 +119,13 @@ sempre nell'ordine della sequence XSD):
   prima di restituire il file: se non torna solleva `RenderError` invece di
   produrre uno scarto. Prima della 0.10.0 lo sconto veniva scritto come totale
   di riga: con quantità diversa da 1 il file era scartato.
+  **`Percentuale`** (0.13.0) ← `AllowanceCharge.percent`, sempre **insieme** a
+  `Importo`. Le specifiche descrivono i due campi e la formula del 00423 ma non
+  dicono quale valga quando ci sono entrambi, né che le percentuali si applichino in
+  cascata (Allegato A 1.10, 2.2.1.10 e controllo 00423, riletto il 25 dicembre
+  2026): il renderer scrive le percentuali solo se la riga torna al centesimo in
+  tutti e due i modi, altrimenti scrive i soli importi. `RateType` ha due decimali:
+  33,333% esce come importo.
 - **RiferimentoNormativo** nei `DatiRiepilogo` con Natura ← `LineItem.exemption_reason`
   della prima riga del bucket, fallback il testo di default della natura per la
   data del documento (`nature.exemption_reason_on(invoice.date)`: DPR 633/72 fino
@@ -237,6 +261,16 @@ Due cambi arrivano a dieci giorni l'uno dall'altro, e seguono due date diverse:
 | 1° gennaio 2027 | il DPR 633/72 è sostituito dal **testo unico IVA** (D.Lgs. 19 gennaio 2026, n. 10, art. 171), il DPR 642/72 dal testo unico D.Lgs. 1 agosto 2025, n. 123 (art. 205) | la **data del documento** | i riferimenti normativi di default |
 | 11 gennaio 2027 | SdI accetta le **specifiche 1.10**, schema **1.2.4** (semplificata FSM10 **1.0.3**) | la **data di trasmissione** | `FatturaPASchema`, RF21 |
 
+**Riletto il 25 dicembre 2026.** Le specifiche più recenti pubblicate sono ancora
+le 1.10; la pagina dell'Agenzia le dà utilizzabili dall'11 gennaio 2027, con
+documenti aggiornati al 24 novembre 2026. Gli schemi 1.2.4 e VFSM10 1.0.3 sono
+identici byte per byte a quelli in `tests/schemas/fatturapa`, e non ci sono codici
+di scarto, tipi documento o nature nuovi. La data di inizio del testo unico IVA non è
+stata spostata: l'art. 171 su Normattiva dice 1° gennaio 2027, e in Gazzetta (fino
+al n. 299 del 24 dicembre 2026) non c'è una proroga. La legge di bilancio 2027 e il
+decreto milleproroghe non erano ancora pubblicati: vanno riguardati dopo il 31
+dicembre.
+
 **Cosa porta lo schema 1.2.4.** Scaricato dall'Agenzia e da fatturapa.gov.it
 (identici byte per byte) e confrontato riga per riga con l'1.2.3 l'8 dicembre
 2026: cambiano solo le descrizioni (i riferimenti passano al D.Lgs. 10/2026) e si
@@ -247,7 +281,9 @@ Terzo settore: ricavi fino a 85.000 euro, niente rivalsa dell'IVA). Tipi
 documento, nature, modalità di pagamento, l'ordine degli elementi: invariati. La
 FSM10 1.0.3 aggiunge RF21 e toglie un `Art73Type` che nessun elemento usava.
 L'elenco dei controlli (Appendice 1) ha gli stessi 65 codici della 1.9.1: nelle
-descrizioni cambiano solo i riferimenti normativi. Il 00460 continua a esonerare
+descrizioni cambiano solo i riferimenti normativi. Le fatture verso la PA ne hanno altri
+quattro (00302, 00304, 00398, 00399), nell'«Elenco controlli» 2.1 del 20 novembre 2026:
+`SDI_ERRORS` li contiene tutti, 69. Il 00460 continua a esonerare
 dal tetto di 400 euro della semplificata solo RF19 e RF20: **RF21 ha il tetto**.
 
 **Perché conta la trasmissione.** Il file non dice per quale schema è scritto: la
@@ -334,12 +370,13 @@ effettuate fino al 31 dicembre 2026, come già l'art. 17 c.6 del DPR; e cosa
 scrivere su una nota del 2027 che rettifica un'operazione del 2026 nessuna fonte
 letta lo dice: il pacchetto segue la data del documento.
 
-**Testi salvati dai prodotti.** Un `exemption_reason` scritto a mano che cita il
-DPR 633/72 o 642/72 su un documento dal 2027 è scritto com'è, e `check()` lo
-segnala con il rilievo `legal_reference_repealed` (mai bloccante: SdI non legge
-il testo, e «ex art. 10 DPR 633/72» accanto all'articolo nuovo è una forma
-legittima, la usa lo schema dell'Agenzia). Il rilievo tace se il testo cita
-anche il testo unico.
+**Testi salvati dai prodotti.** Un `exemption_reason` scritto a mano che su un documento
+dal 2027 cita il DPR 633/72, il DPR 642/72, il DL 331/93, il DL 41/95 o la L. 190/2014
+(forfettari) è scritto com'è, e `check()` lo segnala con il rilievo
+`legal_reference_repealed`. Il rilievo non blocca: SdI non legge il testo, e «ex art. 10
+DPR 633/72» accanto all'articolo nuovo è una forma legittima, che usa anche lo schema
+dell'Agenzia. Tace se il testo cita anche il testo unico. Gli articoli nuovi, legge per
+legge, sono in [TAXES.md](TAXES.md#dal-1-gennaio-2027).
 
 **In lettura.** Il parser rilegge ora il `RiferimentoNormativo` dei riepiloghi
 sulla prima riga del suo (aliquota, natura): prima restava nel file, e riemettere
@@ -368,10 +405,13 @@ nessuno.
 
 ## Firma e trasmissione
 
-L'XML prodotto **non è firmato**. Per SDI serve la firma qualificata CAdES
-(`.xml.p7m`) o XAdES: la fanno i portali (vedi [TRANSPORT.md](TRANSPORT.md)),
-oppure la integri come `Signer` nell'`EInvoiceEngine`. L'export su file
-(`transport "file"`) genera l'XML da far firmare/caricare.
+L'XML prodotto **non è firmato**. Verso la pubblica amministrazione (`FPA12`)
+la firma qualificata CAdES (`.xml.p7m`) o XAdES è obbligatoria; fra privati
+(`FPR12`) è facoltativa, e SdI accetta il file così com'è. Chi firma lo stesso
+passa anche dai controlli sul certificato: uno scaduto fa scartare la fattura.
+La firma la fanno i portali (vedi [TRANSPORT.md](TRANSPORT.md)), oppure la
+integri come `Signer` nell'`EInvoiceEngine` ([SIGNING.md](SIGNING.md)). L'export
+su file (`transport "file"`) genera l'XML da firmare o da caricare.
 
 Per estendere: aggiungi i campi al dataclass (`models.py`) e il blocco
 nell'ordine **esatto** dell'XSD (sequence-bound). `tests/test_fatturapa.py`

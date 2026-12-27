@@ -38,7 +38,9 @@ from datetime import datetime
 from typing import Any
 from xml.etree import ElementTree as ET
 
-from ._xml import parse_untrusted, reader
+from ._clock import italian_time
+from ._xml import parse_untrusted as parse_untrusted
+from ._xml import read_root, reader
 from .enums import NotificationType
 from .errors import ValidationError
 from .lifecycle import Notification
@@ -121,6 +123,13 @@ class SdiError:
     def __str__(self) -> str:
         return f"[{self.code}] {self.description}" if self.description else f"[{self.code}]"
 
+    def to_dict(self) -> dict[str, str]:
+        """Il codice, la descrizione e, se SdI l'ha scritto, il suggerimento."""
+        data = {"code": self.code, "description": self.description}
+        if self.suggestion:
+            data["suggestion"] = self.suggestion
+        return data
+
 
 @dataclass
 class SdiReceipt:
@@ -133,25 +142,31 @@ class SdiReceipt:
     message_id: str | None = None
     #: Quando è successo ciò che la ricevuta attesta: la consegna per una RC,
     #: la messa a disposizione per una MC, la ricezione del file per le altre.
+    #: Ha sempre il fuso: senza, nel file, è l'ora italiana.
     at: datetime | None = None
     #: Quando SdI ha ricevuto il file (``DataOraRicezione``, T0): è l'istante
     #: da cui decorrono i termini, ed è diverso da :attr:`at` su RC e MC.
     received_at: datetime | None = None
-    #: Esito positivo. Ha senso solo su NE / EC; altrove segue il tipo.
+    #: La risposta del committente: conta solo su NE ed EC. Sulle altre ricevute
+    #: vale ``True``, anche su uno scarto (NS): lì l'esito lo dice :attr:`type`.
     positive: bool = True
     errors: list[SdiError] = field(default_factory=list)
     note: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
     def to_notification(self) -> Notification:
-        """La forma che il ciclo di vita sa applicare."""
+        """La forma che il ciclo di vita sa applicare.
+
+        ``message`` porta il primo errore di uno scarto, ``raw["errors"]`` tutti:
+        chi corregge la fattura li legge insieme, invece di uno scarto alla volta.
+        """
         return Notification(
             type=self.type,
             positive=self.positive,
             sdi_id=self.sdi_id,
             message=self.note or (str(self.errors[0]) if self.errors else None),
             at=self.at,
-            raw=self.raw,
+            raw={**self.raw, "errors": [error.to_dict() for error in self.errors]},
         )
 
 
@@ -196,12 +211,16 @@ def _child_text(root: ET.Element, *names: str) -> str | None:
     return None
 
 
+#: «YYYY-MM-DD-HH:MM», come le specifiche SdI scrivono la precisione dell'ora.
+_DASHED_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})-(?=\d{2}:)")
+
+
 def _parse_datetime(value: str | None) -> datetime | None:
     if not value:
         return None
-    text = value.strip().replace("Z", "+00:00")
+    text = _DASHED_TIME.sub(r"\1T", value.strip()).replace("Z", "+00:00")
     try:
-        return datetime.fromisoformat(text)
+        return italian_time(datetime.fromisoformat(text))
     except ValueError:
         # Alcuni intermediari mandano ``YYYY-MM-DDTHH:MM:SS.mmm`` troncato o con
         # il fuso attaccato senza due punti. Una data illeggibile non vale una
@@ -235,16 +254,12 @@ def parse_sdi_receipt(xml: bytes | str) -> SdiReceipt:
         aspetta una ricevuta, e restituire ``None`` farebbe proseguire un flusso
         di riconciliazione su un documento che non è quello che crede.
     """
-    try:
-        root = parse_untrusted(xml.encode("utf-8") if isinstance(xml, str) else xml)
-    except ET.ParseError as exc:
-        raise ValidationError(f"Ricevuta SdI: XML non valido ({exc})") from exc
-
+    root = read_root(xml)
     name = _local(root.tag)
     entry = SDI_RECEIPT_TYPES.get(name)
     if entry is None:
         raise ValidationError(
-            f"Ricevuta SdI: radice {name!r} non riconosciuta. "
+            f"Ricevuta SdI: radice {name[:120]!r} non riconosciuta. "
             f"Attese: {', '.join(sorted(SDI_RECEIPT_TYPES))}"
         )
     kind, notification_type = entry
@@ -253,12 +268,15 @@ def parse_sdi_receipt(xml: bytes | str) -> SdiReceipt:
     for el in root.iter():
         if _local(el.tag) != "Errore":
             continue
-        code = _find_text(el, "Codice") or ""
+        # Figli diretti, come nello schema: cercati a ogni profondità, centomila
+        # <Errore> uno dentro l'altro (1,7 MB) tenevano occupato un processo
+        # per minuti.
+        code = _child_text(el, "Codice") or ""
         if code:
             errors.append(SdiError(
                 code=code,
-                description=_find_text(el, "Descrizione") or "",
-                suggestion=_find_text(el, "Suggerimento") or "",
+                description=_child_text(el, "Descrizione") or "",
+                suggestion=_child_text(el, "Suggerimento") or "",
             ))
 
     esito = (_find_text(root, "Esito") or "").upper()

@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID
 from lxml import etree
 
-from einvoice.errors import ProviderConfigError, ProviderError
+from einvoice.errors import ProviderConfigError, ProviderError, ProviderUnreachable
 from einvoice.transport import TransportConfig, get_transport, transport_for_provider
 from einvoice.transport.base import STATUS_ACCEPTED, STATUS_REJECTED, STATUS_UNKNOWN
 from einvoice.transport.providers import preset_for
@@ -119,7 +119,7 @@ def test_a_network_failure_is_a_provider_error():
     transport = VerifactuTransport(
         TransportConfig(name="verifactu"),
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(boom)))
-    with pytest.raises(ProviderError, match="errore di rete"):
+    with pytest.raises(ProviderUnreachable, match="Errore di rete"):
         asyncio.run(transport.send(SUBMISSION))
 
 

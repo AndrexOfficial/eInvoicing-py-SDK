@@ -1,0 +1,624 @@
+{
+ "written_by": "0.12.1",
+ "documents": {
+  "invoice": {
+   "kind": "invoice",
+   "number": "2026/41",
+   "date": "2026-12-01",
+   "document_type": "TD01",
+   "currency": "EUR",
+   "transmission_format": "FPR12",
+   "causale": "Prestazioni di novembre",
+   "seller": {
+    "name": "Officina Esempio S.r.l.",
+    "vat_number": "01234567897",
+    "country_code": "IT",
+    "tax_code": "01234567897",
+    "tax_regime": "RF01",
+    "email": "info@example.com",
+    "registration_number": "RM-1234567",
+    "phone": "0612345678",
+    "contact_name": "Amministrazione",
+    "address": {
+     "street": "Via Roma 1",
+     "postcode": "00184",
+     "city": "Roma",
+     "province": "RM",
+     "country": "IT"
+    }
+   },
+   "buyer": {
+    "name": "Cliente Esempio S.p.A.",
+    "vat_number": "09876543217",
+    "country_code": "IT",
+    "tax_regime": "RF01",
+    "pec": "cliente@example.com",
+    "sdi_code": "ABCDEFG",
+    "address": {
+     "street": "Corso Italia 2",
+     "postcode": "20122",
+     "city": "Milano",
+     "province": "MI",
+     "country": "IT"
+    }
+   },
+   "lines": [
+    {
+     "description": "Consulenza",
+     "quantity": "10.5",
+     "unit_price": "80.00",
+     "vat_rate": "22",
+     "unit_of_measure": "ore",
+     "discounts": [
+      {
+       "amount": "40",
+       "reason": "Sconto fedeltà"
+      }
+     ],
+     "article_code": "CONS-1",
+     "article_code_type": "SKU",
+     "period_start": "2026-11-01",
+     "period_end": "2026-11-30",
+     "management_data": [
+      {
+       "kind": "COMMESSA",
+       "text": "C-77",
+       "number": "3.5",
+       "date": "2026-11-02"
+      }
+     ]
+    },
+    {
+     "description": "Spese anticipate",
+     "quantity": "1",
+     "unit_price": "35.10",
+     "vat_rate": "0",
+     "nature": "N1",
+     "exemption_reason": "Escluse art. 15"
+    },
+    {
+     "description": "Manuale",
+     "quantity": "2",
+     "unit_price": "12.345",
+     "vat_rate": "4",
+     "unit_of_measure": "pz",
+     "category": "books"
+    }
+   ],
+   "payments": [
+    {
+     "means": "MP05",
+     "amount": "500.00",
+     "due_date": "2026-12-31",
+     "condition": "TP01",
+     "account": {
+      "iban": "IT60X0542811101000000123456",
+      "bank_name": "Banca Esempio",
+      "holder": "Officina Esempio S.r.l.",
+      "bic": "CRPPIT2P"
+     }
+    },
+    {
+     "means": "MP01",
+     "amount": "100.00",
+     "due_date": "2027-01-31",
+     "condition": "TP01"
+    }
+   ],
+   "allowances_charges": [
+    {
+     "amount": "5.00",
+     "is_charge": true,
+     "vat_rate": "22",
+     "reason": "Trasporto"
+    }
+   ],
+   "withholdings": [
+    {
+     "amount": "168.00",
+     "rate": "20",
+     "kind": "RT02",
+     "reason": "A"
+    }
+   ],
+   "references": [
+    {
+     "kind": "order",
+     "doc_id": "ORD-9",
+     "date": "2026-10-05",
+     "line_numbers": [
+      1,
+      3
+     ]
+    },
+    {
+     "kind": "contract",
+     "doc_id": "C-2026/4"
+    }
+   ],
+   "attachments": [
+    {
+     "filename": "ore.csv",
+     "content_base64": "Z2lvcm5vO29yZQoxOzgK",
+     "mime": "text/csv",
+     "description": "Dettaglio ore"
+    }
+   ],
+   "stamp_duty": "2.00",
+   "buyer_reference": "UFF-7",
+   "exigibility": "I",
+   "funds": [
+    {
+     "kind": "TC22",
+     "rate": "4",
+     "amount": "33.60",
+     "taxable": "840.00",
+     "vat_rate": "22"
+    }
+   ],
+   "art73": true,
+   "rounding": "0.01",
+   "payment_terms_note": "30 e 60 giorni",
+   "transport": {
+    "reason": "sale",
+    "reason_text": "vendita",
+    "by": "carrier",
+    "carrier": {
+     "name": "Corriere Esempio",
+     "vat_number": "12345678903",
+     "country_code": "IT",
+     "address": {
+      "street": "Via Porto 9",
+      "postcode": "16126",
+      "city": "Genova",
+      "province": "GE",
+      "country": "IT"
+     },
+     "license_number": "GE-55"
+    },
+    "means": "furgone",
+    "packages": 3,
+    "goods_appearance": "scatole",
+    "gross_weight": "12.500",
+    "net_weight": "11.200",
+    "weight_unit": "kg",
+    "start": "2026-12-01T08:30:00+01:00",
+    "incoterm": "DAP",
+    "delivery_address": {
+     "street": "Via Magazzino 4",
+     "postcode": "20100",
+     "city": "Milano",
+     "province": "MI",
+     "country": "IT"
+    }
+   }
+  },
+  "credit_note": {
+   "kind": "credit_note",
+   "number": "2026/NC3",
+   "date": "2026-12-10",
+   "document_type": "TD04",
+   "currency": "EUR",
+   "transmission_format": "FPR12",
+   "seller": {
+    "name": "Officina Esempio S.r.l.",
+    "vat_number": "01234567897",
+    "country_code": "IT",
+    "tax_code": "01234567897",
+    "tax_regime": "RF01",
+    "email": "info@example.com",
+    "registration_number": "RM-1234567",
+    "phone": "0612345678",
+    "contact_name": "Amministrazione",
+    "address": {
+     "street": "Via Roma 1",
+     "postcode": "00184",
+     "city": "Roma",
+     "province": "RM",
+     "country": "IT"
+    }
+   },
+   "buyer": {
+    "country_code": "IT",
+    "tax_code": "RSSMRA80A41H501W",
+    "first_name": "Maria",
+    "last_name": "Rossi",
+    "tax_regime": "RF01",
+    "address": {
+     "street": "Via Garibaldi 3",
+     "postcode": "10122",
+     "city": "Torino",
+     "province": "TO",
+     "country": "IT"
+    }
+   },
+   "lines": [
+    {
+     "description": "Reso manuale",
+     "quantity": "1",
+     "unit_price": "12.345",
+     "vat_rate": "4"
+    }
+   ],
+   "references": [
+    {
+     "kind": "invoice",
+     "doc_id": "2026/41",
+     "date": "2026-12-01"
+    }
+   ],
+   "variation": "termination",
+   "variation_event_date": "2026-12-09"
+  },
+  "quote": {
+   "kind": "quote",
+   "number": "P-12",
+   "date": "2026-11-20",
+   "currency": "EUR",
+   "seller": {
+    "name": "Officina Esempio S.r.l.",
+    "vat_number": "01234567897",
+    "country_code": "IT",
+    "tax_code": "01234567897",
+    "tax_regime": "RF01",
+    "email": "info@example.com",
+    "registration_number": "RM-1234567",
+    "phone": "0612345678",
+    "contact_name": "Amministrazione",
+    "address": {
+     "street": "Via Roma 1",
+     "postcode": "00184",
+     "city": "Roma",
+     "province": "RM",
+     "country": "IT"
+    }
+   },
+   "buyer": {
+    "name": "Cliente Esempio S.p.A.",
+    "vat_number": "09876543217",
+    "country_code": "IT",
+    "tax_regime": "RF01",
+    "pec": "cliente@example.com",
+    "sdi_code": "ABCDEFG",
+    "address": {
+     "street": "Corso Italia 2",
+     "postcode": "20122",
+     "city": "Milano",
+     "province": "MI",
+     "country": "IT"
+    }
+   },
+   "lines": [
+    {
+     "description": "Consulenza",
+     "quantity": "10.5",
+     "unit_price": "80.00",
+     "vat_rate": "22",
+     "unit_of_measure": "ore",
+     "discounts": [
+      {
+       "amount": "40",
+       "reason": "Sconto fedeltà"
+      }
+     ],
+     "article_code": "CONS-1",
+     "article_code_type": "SKU",
+     "period_start": "2026-11-01",
+     "period_end": "2026-11-30",
+     "management_data": [
+      {
+       "kind": "COMMESSA",
+       "text": "C-77",
+       "number": "3.5",
+       "date": "2026-11-02"
+      }
+     ]
+    }
+   ],
+   "notes": "Validità 30 giorni",
+   "payments": [
+    {
+     "means": "MP05",
+     "condition": "TP02"
+    }
+   ],
+   "references": [
+    {
+     "kind": "contract",
+     "doc_id": "C-2026/4"
+    }
+   ],
+   "valid_until": "2026-12-20"
+  },
+  "pro_forma": {
+   "kind": "proforma",
+   "number": "PF-8",
+   "date": "2026-11-25",
+   "currency": "EUR",
+   "seller": {
+    "name": "Officina Esempio S.r.l.",
+    "vat_number": "01234567897",
+    "country_code": "IT",
+    "tax_code": "01234567897",
+    "tax_regime": "RF01",
+    "email": "info@example.com",
+    "registration_number": "RM-1234567",
+    "phone": "0612345678",
+    "contact_name": "Amministrazione",
+    "address": {
+     "street": "Via Roma 1",
+     "postcode": "00184",
+     "city": "Roma",
+     "province": "RM",
+     "country": "IT"
+    }
+   },
+   "buyer": {
+    "name": "Cliente Esempio S.p.A.",
+    "vat_number": "09876543217",
+    "country_code": "IT",
+    "tax_regime": "RF01",
+    "pec": "cliente@example.com",
+    "sdi_code": "ABCDEFG",
+    "address": {
+     "street": "Corso Italia 2",
+     "postcode": "20122",
+     "city": "Milano",
+     "province": "MI",
+     "country": "IT"
+    }
+   },
+   "lines": [
+    {
+     "description": "Manuale",
+     "quantity": "2",
+     "unit_price": "12.345",
+     "vat_rate": "4",
+     "unit_of_measure": "pz",
+     "category": "books"
+    }
+   ],
+   "document_type": "TD02",
+   "causale": "Anticipo"
+  },
+  "delivery_note": {
+   "kind": "delivery_note",
+   "number": "DDT-100",
+   "date": "2026-11-28",
+   "currency": "EUR",
+   "seller": {
+    "name": "Officina Esempio S.r.l.",
+    "vat_number": "01234567897",
+    "country_code": "IT",
+    "tax_code": "01234567897",
+    "tax_regime": "RF01",
+    "email": "info@example.com",
+    "registration_number": "RM-1234567",
+    "phone": "0612345678",
+    "contact_name": "Amministrazione",
+    "address": {
+     "street": "Via Roma 1",
+     "postcode": "00184",
+     "city": "Roma",
+     "province": "RM",
+     "country": "IT"
+    }
+   },
+   "buyer": {
+    "name": "Cliente Esempio S.p.A.",
+    "vat_number": "09876543217",
+    "country_code": "IT",
+    "tax_regime": "RF01",
+    "pec": "cliente@example.com",
+    "sdi_code": "ABCDEFG",
+    "address": {
+     "street": "Corso Italia 2",
+     "postcode": "20122",
+     "city": "Milano",
+     "province": "MI",
+     "country": "IT"
+    }
+   },
+   "lines": [
+    {
+     "description": "Filtro olio",
+     "quantity": "4",
+     "unit_of_measure": "pz",
+     "article_code": "FO-1",
+     "unit_price": "7.90",
+     "vat_rate": "22",
+     "discounts": [
+      {
+       "amount": "1.00"
+      }
+     ]
+    },
+    {
+     "description": "Campione gratuito",
+     "quantity": "1"
+    }
+   ],
+   "transport": {
+    "reason": "sale",
+    "reason_text": "vendita",
+    "by": "carrier",
+    "carrier": {
+     "name": "Corriere Esempio",
+     "vat_number": "12345678903",
+     "country_code": "IT",
+     "address": {
+      "street": "Via Porto 9",
+      "postcode": "16126",
+      "city": "Genova",
+      "province": "GE",
+      "country": "IT"
+     },
+     "license_number": "GE-55"
+    },
+    "means": "furgone",
+    "packages": 3,
+    "goods_appearance": "scatole",
+    "gross_weight": "12.500",
+    "net_weight": "11.200",
+    "weight_unit": "kg",
+    "start": "2026-12-01T08:30:00+01:00",
+    "incoterm": "DAP",
+    "delivery_address": {
+     "street": "Via Magazzino 4",
+     "postcode": "20100",
+     "city": "Milano",
+     "province": "MI",
+     "country": "IT"
+    }
+   },
+   "notes": "Consegna al piano",
+   "references": [
+    {
+     "kind": "order",
+     "doc_id": "ORD-9",
+     "date": "2026-10-05",
+     "line_numbers": [
+      1,
+      3
+     ]
+    }
+   ]
+  }
+ },
+ "receipt": {
+  "kind": "return",
+  "number": "0042-0007",
+  "date": "2026-12-05",
+  "lines": [
+   {
+    "description": "Pranzo",
+    "quantity": "2",
+    "unit_price": "13.6363636363",
+    "vat_rate": "10"
+   },
+   {
+    "description": "Libro",
+    "quantity": "1",
+    "unit_price": "9.62",
+    "vat_rate": "4"
+   }
+  ],
+  "payments": [
+   {
+    "method": "cash",
+    "amount": "20.00"
+   },
+   {
+    "method": "meal_voucher",
+    "amount": "20.00",
+    "count": 2,
+    "vat_rate": "10",
+    "reference": "TK-1"
+   }
+  ],
+  "tips": [
+   {
+    "method": "cash",
+    "amount": "2.00"
+   }
+  ],
+  "merchant": "Bar Esempio",
+  "merchant_details": [
+   "Via Roma 1",
+   "P.IVA 01234567897"
+  ],
+  "rt_serial": "99MEX000001",
+  "lottery_code": "ABCD1234",
+  "fiscal": true,
+  "currency": "EUR",
+  "footer": [
+   "Grazie"
+  ],
+  "country": "IT",
+  "locale": "it",
+  "customer_tax_id": "RSSMRA80A41H501W",
+  "refers_to": {
+   "number": "0041-0011",
+   "date": "2026-12-04",
+   "rt_serial": "99MEX000001",
+   "lottery_code": "ABCD1234"
+  }
+ },
+ "voucher": {
+  "code": "GIFT-1",
+  "kind": "multi_purpose",
+  "face_value": "50.00",
+  "issued_on": "2026-12-01",
+  "expires_on": "2027-12-01",
+  "description": "Buono regalo",
+  "price": "45.00",
+  "currency": "EUR"
+ },
+ "deposits": [
+  {
+   "record": "deposit",
+   "number": "CAP-1",
+   "date": "2026-12-02",
+   "amount": "150.00",
+   "kind": "confirmatory",
+   "method": "cash",
+   "payer": "Maria Rossi",
+   "refers_to": "P-12",
+   "description": "Caparra",
+   "currency": "EUR",
+   "merchant": "Officina Esempio S.r.l.",
+   "merchant_details": [
+    "Via Roma 1"
+   ],
+   "country": "IT"
+  },
+  {
+   "record": "refund",
+   "number": "RES-1",
+   "date": "2026-12-20",
+   "deposit_number": "CAP-1",
+   "deposit_date": "2026-12-02",
+   "returned": "150.00",
+   "damages": "150.00",
+   "method": "cash",
+   "reason": "Recesso",
+   "currency": "EUR"
+  },
+  {
+   "record": "forfeit",
+   "number": "TRA-1",
+   "date": "2026-12-20",
+   "deposit_number": "CAP-1",
+   "deposit_date": "2026-12-02",
+   "amount": "150.00",
+   "kind": "confirmatory",
+   "out_of_scope": true,
+   "reason": "Recesso del cliente",
+   "currency": "EUR"
+  }
+ ],
+ "totals": {
+  "invoice": [
+   "898.39",
+   "185.48",
+   "1083.88"
+  ],
+  "credit_note": [
+   "12.35",
+   "0.49",
+   "12.84"
+  ],
+  "quote": [
+   "800.00",
+   "176.00",
+   "976.00"
+  ],
+  "pro_forma": [
+   "24.69",
+   "0.99",
+   "25.68"
+  ]
+ },
+ "payable": "915.88",
+ "receipt_total": "40.00"
+}

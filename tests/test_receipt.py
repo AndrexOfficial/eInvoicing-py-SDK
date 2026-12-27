@@ -190,16 +190,17 @@ def test_no_line_overflows_the_paper(width):
 
 
 def test_the_amount_survives_a_long_description():
-    """Si taglia l'etichetta, mai la cifra: uno scontrino con un totale mozzato
-    non è un documento."""
+    """La descrizione va a capo e la cifra resta intera: uno scontrino con un
+    totale mozzato non è un documento."""
     doc = CommercialDocument(
         number="1", date=date(2026, 8, 27),
         lines=[LineItem.from_gross("Descrizione lunghissima " * 5, 1,
                                    Decimal("1234.56"), Decimal("22"))],
     )
 
-    riga = next(r for r in receipt_lines(doc, width=32) if r.endswith("1234.56"))
-    assert riga.endswith("1234.56")
+    rows = receipt_lines(doc, width=32)
+    assert sum(row.endswith(" 1234,56") for row in rows) == 1
+    assert " ".join(rows).count("lunghissima") == 5
 
 
 # ── la stampa ─────────────────────────────────────────────────────────

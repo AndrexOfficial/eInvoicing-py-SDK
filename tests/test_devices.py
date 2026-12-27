@@ -257,6 +257,28 @@ def test_the_catalogue_views_are_json_safe():
     })
 
 
+@pytest.mark.parametrize("key", sorted(FISCAL_DEVICE_MODELS))
+def test_the_catalogue_says_which_registers_the_package_commands(key):
+    """``register_maker`` nomina una lingua che c'è davvero, e le capacità dichiarate sono sue."""
+    from einvoice.registers import Maker, OperationKind, supported
+
+    device = FISCAL_DEVICE_MODELS[key]
+    if device.register_maker is None:
+        return
+    kinds = {"receipt": OperationKind.SALE, "refund": OperationKind.REFUND, "void": OperationKind.VOID,
+             "z_report": OperationKind.Z_REPORT, "drawer": OperationKind.DRAWER}
+    can = supported(Maker(device.register_maker))
+    assert "lan" in device.connection
+    assert {kinds[one] for one in device.capabilities if one in kinds} <= set(can)
+
+
+def test_every_maker_of_the_registers_is_in_the_catalogue():
+    from einvoice.registers import Maker
+
+    assert {one["register_maker"] for one in fiscal_device_catalogue("IT")} - {None} == {
+        maker.value for maker in Maker}
+
+
 def test_the_catalogue_claims_no_implementation():
     """Il pacchetto non parla con nessun terminale. Un campo «implementato»
     qui dentro sarebbe una promessa che non può mantenere, e chi lo incorpora

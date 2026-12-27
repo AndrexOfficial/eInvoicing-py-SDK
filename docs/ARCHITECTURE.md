@@ -61,14 +61,17 @@ einvoice/
 ├── countries.py     CountryProfile + EInvoicingRegime (30 paesi) + renderer_for_country
 ├── taxid.py         validazione tax-id: cifra di controllo (20 paesi) o struttura
 ├── serde.py         JSON ⇄ Invoice (importi come stringhe, enum come codici)
-├── parsing.py       XML → Invoice: rileva il formato e rilegge tutti e tre
-├── cli.py           python -m einvoice / comando `einvoice`
+├── parsing.py       XML → Invoice: rileva il formato e lo rilegge (FatturaPA, UBL, CII,
+│                    FA(3), Facturae)
+├── cli.py · _cli_providers.py   python -m einvoice / comando `einvoice`
 ├── lifecycle.py     Lifecycle (state machine) + LifecycleEvent + Notification
 ├── naming.py        sdi_filename / to_base36 / safe_filename
 ├── rates.py         aliquote IVA per categoria di prodotto (Allegato III)
 ├── reference.py     viste JSON dei dati di riferimento, per le UI di setup
 ├── _xml.py          lettura dell'XML ricevuto: niente entità né DTD esterne, errori
 │                    sempre ValidationError (vedi «Ciò che arriva da fuori»)
+├── _fields.py · _messages.py · _clock.py   conversioni dei campi, messaggi senza dati
+│                    personali, orari italiani senza fuso
 ├── formats/         base.py (InvoiceRenderer + registry, xml_text)
 │                    fatturapa.py · ubl.py · cii.py · latin.py (testo Latin-1)
 │                    ksef.py / ksef_read.py   FA(3) per la Polonia
@@ -76,25 +79,45 @@ einvoice/
 │                    catalog.py  cosa è ogni renderer
 ├── verifactu/       registri, impronta concatenata, messaggio e QR VERI*FACTU
 ├── transport/       base.py (Transport + Signer/ArchiveStore + Notification norm.)
-│                    _http.py (ritentativi, segreti, TLS) · _sdi.py (nomi e ricevute SdI)
+│                    environment.py  produzione, sandbox, simulatore: quale e perché
+│                    _http.py (ritentativi, segreti, TLS) · _gate.py (l'ultimo controllo
+│                    prima della rete) · _sdi.py (nomi e ricevute SdI)
 │                    file_export.py · fattureincloud.py · aruba.py · zucchetti.py
 │                    peppol.py · generic_hub.py · registry.py
 │                    pec.py · sdicoop.py · ksef.py · verifactu.py
-│                    providers.py  77 preset di piattaforma, per categoria
-├── signer.py        CAdES .p7m (opz.) ed estrazione del .p7m ricevuto (senza dipendenze)
+│                    adapters/  un modulo per ogni piattaforma che la configurazione
+│                    dell'hub non basta a descrivere
+│                    inbound.py  fatture ricevute, prove da conservare, risposte
+│                    account.py · trial.py · rehearsal.py  le credenziali di prova a
+│                    parte, dove si fa la prova, la prova generale
+│                    webhooks.py · events.py · wire.py · diagnosis.py  webhook firmati,
+│                    log delle richieste, che cosa farebbe un invio
+│                    providers.py · presets/  le schede delle piattaforme, con le fonti
+├── simulator/       i server finti dei fornitori, per provare senza un account
+├── signer.py · _cades.py · _asn1.py   CAdES .p7m (opz.) ed estrazione del .p7m
+│                    ricevuto (senza dipendenze)
 ├── xades.py         firma e verifica XAdES-EPES della Facturae (extra [xades])
 ├── conservation.py  pacchetto di conservazione
 ├── notifications.py · sdi_codes.py   ricevute SdI e codici di scarto
 ├── documents.py     preventivi, pro forma, DDT, note di credito, credit_balance
+├── deadlines.py     entro quando si emette una fattura, e l'articolo che lo dice
+├── units.py         unità di misura: dal testo della riga al codice UN/ECE e ritorno
 ├── commerce.py      acconti e saldo, note di debito, fattura da scontrino, rimborsi,
 │                    sequenze, incassi di giornata
-├── receipt.py · pos.py · devices.py · bills.py   scontrino, punto cassa, conto diviso
+├── receipt.py · _receipt_text.py · pos.py · devices.py · bills.py   scontrino e suo
+│                    testo, punto cassa, conto diviso
 ├── deposits.py · vouchers.py · subscriptions.py  caparre, buoni, abbonamenti
 ├── stamp_duty.py · intent.py · variations.py · integrations.py
 │                    bollo, dichiarazione d'intento, note di variazione, TD16-TD20/TD27
-├── vat_ledger.py · payments.py   registri IVA e liquidazione, scadenzario e incassi
+├── vat_ledger.py    registri IVA e liquidazione
+├── payments.py · _interest.py · _citations.py   scadenzario e incassi, tassi e interessi
+│                    di mora, numeri di fattura nelle causali
+├── registers/       registratori telematici: un modulo per la lingua di Epson, RCH e
+│                    Custom, il simulatore; job.py scrive le richieste e legge le
+│                    risposte, senza aprire connessioni
 ├── mock/            rete simulata (SdI, Peppol, portali) e registratore di cassa
-├── i18n.py · onboarding.py · business.py · pdf.py
+├── i18n.py · onboarding.py · business.py
+├── pdf.py           PDF per chi legge; _pdf_modern.py l'impaginazione «modern»
 └── engine.py        EInvoiceEngine + EngineResult
 ```
 
@@ -145,10 +168,9 @@ legittime, e un motore che rifiuta documenti validi viene aggirato, non corretto
 ### Dati di riferimento per una UI
 
 `reference.py` non aggiunge conoscenza: rende serializzabile quella che c'è
-già. Esiste perché le due piattaforme che incorporano il pacchetto stavano
-mantenendo a mano, ciascuna, la propria tabella dei paesi in TypeScript —
-quattro paesi contro i trenta qui, tenute allineate da un commento in cima al
-file. Dati di riferimento copiati sono dati di riferimento che divergono, e una
+già. Esiste perché chi incorporava il pacchetto si teneva a mano la propria tabella
+dei paesi nell'interfaccia: quattro paesi contro i trenta qui, allineati da un
+commento in cima al file. Dati di riferimento copiati sono dati di riferimento che divergono, e una
 schermata di setup che mostra l'etichetta fiscale sbagliata è sbagliata in un
 modo che nessuno nota finché una fattura non viene rifiutata.
 
@@ -222,12 +244,14 @@ non si muove — e lascia il resto a chi ha un commercialista.
 ## Roadmap di prodotto (allineata alle fasi consigliate)
 
 1. **IT via provider** — `fatturapa` + transport `aruba`/`fattureincloud`/`zucchetti` (✅).
-2. **Ricezione + conservazione** — `parse_notification` per gli inbound + un
-   `ArchiveStore` certificato (oggi c'è l'interfaccia + `FileArchive` per dev).
+2. **Ricezione + conservazione** — le fatture dei fornitori si scaricano dai canali che
+   lo permettono, con le ricevute da conservare (✅, 0.13.0: [RECEIVING.md](RECEIVING.md));
+   resta un `ArchiveStore` certificato (oggi c'è l'interfaccia + `FileArchive` per dev).
 3. **PEPPOL / EN 16931** — `ubl` + `PeppolTransport` per PA e cross-border (✅).
 4. **CII / Factur-X** — `cii` per Francia (Chorus Pro) e Germania (ZUGFeRD) (✅).
 5. **Copertura paese** — 30 profili con validazione tax-id, aliquote e regimi (✅).
-6. **Ricezione** — `parse_invoice` per i tre formati, totali ricalcolati (✅).
+6. **Ricezione** — `parse_invoice` per i formati che il pacchetto scrive, totali
+   ricalcolati (✅).
 7. **Formati nazionali** — KSeF FA(3) per la Polonia e Facturae con FACe e
    VERI*FACTU per la Spagna (✅, 0.12.0).
 8. **Factur-X completo** — embedding dell'XML in PDF/A-3 (aperto: serve un
@@ -235,11 +259,14 @@ non si muove — e lascia il resto a chi ha un commercialista.
    pacchetto separato).
 9. **In-house** — porta in casa firma/AP solo se volumi/margini lo giustificano;
    l'architettura non cambia (basta un nuovo `Transport`/`Signer`).
+10. **Registratori telematici** — vendita, annullo, reso e chiusura su Epson, RCH e Custom
+    (✅, 0.13.0: [REGISTERS.md](REGISTERS.md)); aperto: Olivetti, che pubblica il suo servizio.
 
 ## Punti di estensione
 
 - **Nuovo formato** → sottoclasse `InvoiceRenderer` + `register_renderer(...)`.
 - **Nuovo canale** → sottoclasse `Transport` + `register_transport(...)`.
+- **Nuovo registratore** → un modulo in `registers/` con la sua lingua, e il suo simulatore.
 - **Firma / conservazione** → implementa `Signer` / `ArchiveStore` e passali
   all'`EInvoiceEngine`.
 - **Campi fiscali opzionali** → estendi i dataclass in `models.py` e i blocchi nel

@@ -28,7 +28,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
-from .._xml import parse_untrusted, reader
+from .._xml import parse_untrusted as parse_untrusted
+from .._xml import read_root, reader
 from ..enums import DocumentType, PaymentMeans, VatNature
 from ..errors import ValidationError
 from ..models import (
@@ -42,6 +43,7 @@ from ..models import (
     Payment,
 )
 from ..money import D, q2, q6
+from .en16931 import GTIN_SCHEME, article_codes_from
 from .ksef import (
     _PAYMENT_FORM,
     _TAXED_FIELD,
@@ -83,14 +85,9 @@ def is_ksef_root(root: ET.Element) -> bool:
     return root.tag == f"{{{FA3_NAMESPACE}}}Faktura"
 
 
-def _root(xml: bytes | str) -> ET.Element:
-    data = xml.encode("utf-8") if isinstance(xml, str) else xml
-    try:
-        root = parse_untrusted(data)
-    except ET.ParseError as exc:
-        raise ValidationError(f"FA(3): XML non valido: {exc}") from exc
+def _checked(root: ET.Element) -> ET.Element:
     if not is_ksef_root(root):
-        raise ValidationError(f"Non è una fattura FA(3): radice {root.tag!r}")
+        raise ValidationError(f"Non è una fattura FA(3): radice {root.tag[:120]!r}")
     return root
 
 
@@ -209,6 +206,7 @@ def _line(el: ET.Element, number: int, codes: dict[int, str], exemption: str | N
         description=_t(el, "f:P_7") or "", quantity=quantity, unit_price=price,
         vat_rate=rate, unit_of_measure=_t(el, "f:P_8A"), nature=nature,
         discounts=discounts, article_code=_t(el, "f:Indeks"),
+        article_codes=article_codes_from(standard=(GTIN_SCHEME, _t(el, "f:GTIN"))),
         period_start=period, period_end=period,
         exemption_reason=exemption if nature is VatNature.EXEMPT else None,
     )
@@ -310,10 +308,17 @@ def _notes(fa: ET.Element, key: str) -> str | None:
 @reader
 def parse_ksef_xml(xml: bytes | str) -> Invoice:
     """An FA(3) file as an :class:`~einvoice.models.Invoice`."""
-    root = _root(xml)
-    fa = root.find("f:Fa", _NS)
+    return ksef_invoice(read_root(xml))
+
+
+def ksef_invoice(root: ET.Element) -> Invoice:
+    """:func:`parse_ksef_xml` on a file already parsed."""
+    fa = _checked(root).find("f:Fa", _NS)
     if fa is None:
         raise ValidationError("FA(3): elemento Fa mancante")
+    issue = _day(_t(fa, "f:P_1"))
+    if issue is None:
+        raise ValidationError("FA(3): data di emissione (P_1) mancante o non valida")
     kind = _t(fa, "f:RodzajFaktury") or "VAT"
     exemption = _t(fa, "f:Adnotacje/f:Zwolnienie/f:P_19A") or _t(
         fa, "f:Adnotacje/f:Zwolnienie/f:P_19B") or _t(fa, "f:Adnotacje/f:Zwolnienie/f:P_19C")
@@ -336,7 +341,7 @@ def parse_ksef_xml(xml: bytes | str) -> Invoice:
     _document_period(fa, lines)
     return Invoice(
         number=_t(fa, "f:P_2") or "",
-        date=_day(_t(fa, "f:P_1")) or date.min,
+        date=issue,
         seller=_seller(root),
         buyer=_buyer(root),
         lines=lines,
@@ -367,7 +372,7 @@ def read_ksef_details(xml: bytes | str) -> KsefDetails:
     """The KSeF facts of a file that the neutral model has no field for — the
     same :class:`~einvoice.formats.ksef.KsefDetails` the renderer takes, so a
     document read and rendered again comes out the same."""
-    root = _root(xml)
+    root = _checked(read_root(xml))
     fa = root.find("f:Fa", _NS)
     header = root.find("f:Naglowek", _NS)
     created = _t(header, "f:DataWytworzeniaFa")
@@ -387,7 +392,8 @@ def read_ksef_details(xml: bytes | str) -> KsefDetails:
             description=_t(el, "f:P_7Z") or "", quantity=_d(el, "f:P_8BZ") or Decimal("1"),
             unit_price=_d(el, "f:P_9AZ") or _d(el, "f:P_11NettoZ") or Decimal("0"),
             vat_rate=rate, nature=nature, unit_of_measure=_t(el, "f:P_8AZ"),
-            article_code=_t(el, "f:IndeksZ")))
+            article_code=_t(el, "f:IndeksZ"),
+            article_codes=article_codes_from(standard=(GTIN_SCHEME, _t(el, "f:GTINZ")))))
     rate_text = _t(fa, "f:FaWiersz/f:KursWaluty")
     correction_type = _t(fa, "f:TypKorekty")
     return KsefDetails(
@@ -408,11 +414,15 @@ def read_ksef_details(xml: bytes | str) -> KsefDetails:
 def ksef_declared_total(xml: bytes | str) -> Decimal | None:
     """``P_15`` in the model's orientation: a credit note's negative
     difference comes back positive, like the amounts of its lines."""
-    root = _root(xml)
-    fa = root.find("f:Fa", _NS)
+    return declared_total(read_root(xml))
+
+
+def declared_total(root: ET.Element) -> Decimal | None:
+    """:func:`ksef_declared_total` on a file already parsed."""
+    fa = _checked(root).find("f:Fa", _NS)
     declared = _d(fa, "f:P_15")
     if declared is None:
         return None
-    if parse_ksef_xml(xml).document_type.is_credit_note:
+    if ksef_invoice(root).document_type.is_credit_note:
         return -declared
     return declared

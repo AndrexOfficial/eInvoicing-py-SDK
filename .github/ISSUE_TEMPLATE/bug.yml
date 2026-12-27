@@ -1,0 +1,36 @@
+name: Un altro difetto
+description: Un errore del pacchetto, un trasporto che si comporta male, una pagina sbagliata.
+labels: ["difetto"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Versione del pacchetto e di Python
+      placeholder: 0.13.0, Python 3.13
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Fornitore e ambiente, se c'entra un invio
+      description: Per esempio «aruba, sandbox». Il risultato di `einvoice check-provider` aiuta.
+  - type: textarea
+    id: program
+    attributes:
+      label: Il programma più corto che mostra il difetto
+      description: Meglio con `environment="simulator"`, così chiunque lo può ripetere. Per una pagina sbagliata basta il collegamento, qui sotto.
+      render: python
+  - type: textarea
+    id: happened
+    attributes:
+      label: Che cosa succede, e che cosa doveva succedere
+      description: L'errore intero, senza credenziali.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Dati
+      options:
+        - label: Non ci sono dati di persone o aziende vere, né chiavi o password.
+          required: true

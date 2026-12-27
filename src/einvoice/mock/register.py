@@ -37,6 +37,7 @@ from ..devices import FiscalDeviceRegime, device_regime
 from ..errors import ProviderError, ValidationError
 from ..models import LineItem
 from ..receipt import CommercialDocument, ReceiptKind, ReceiptPayment
+from .days import fiscal_day
 
 __all__ = ["MockRegister", "RegisterClosure", "REGISTER_FAULTS"]
 
@@ -80,7 +81,7 @@ class MockRegister:
     serial: str = "MOCK96SRT000001"
     merchant: str = ""
     merchant_details: list[str] = field(default_factory=list)
-    #: Da dove prendere la data: di norma oggi.
+    #: Da dove prendere la data: di norma oggi, sul calendario italiano.
     today: date | None = None
     #: Il numero dell'ultima chiusura fatta.
     closures_done: int = 0
@@ -117,7 +118,7 @@ class MockRegister:
 
     # ── documenti ─────────────────────────────────────────────────────
     def _day(self) -> date:
-        return self.today or datetime.now(UTC).date()
+        return self.today or fiscal_day(datetime.now(UTC))
 
     def _number(self) -> str:
         self._in_day += 1

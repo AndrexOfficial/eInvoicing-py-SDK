@@ -21,9 +21,12 @@ from einvoice.i18n import LOCALES, translation_keys
 from einvoice.onboarding import (
     SETUP_FLAGS,
     credential_fields,
+    environment_choices,
+    sandbox_fields,
     setup_caveats,
     setup_guide,
     setup_steps,
+    trial_credential_fields,
 )
 from einvoice.reference import (
     all_provider_references,
@@ -32,7 +35,14 @@ from einvoice.reference import (
     provider_kind_reference,
     renderer_reference,
 )
-from einvoice.transport import PROVIDER_KINDS, PROVIDER_PRESETS, preset_for
+from einvoice.transport import (
+    PROVIDER_KINDS,
+    PROVIDER_PRESETS,
+    ProviderAccount,
+    TransportConfig,
+    preset_for,
+    trial_for,
+)
 
 _KEYS = set(translation_keys())
 
@@ -100,8 +110,8 @@ def test_a_known_host_makes_base_url_optional_not_absent():
 
 
 def test_credential_fields_require_base_url_when_the_host_is_unknowable():
-    fields = credential_fields(preset_for("infocert"), "it")
-    base_url = fields[-1]
+    unknown = next(p for p in PROVIDER_PRESETS.values() if p.transport == "hub" and p.needs_base_url)
+    base_url = credential_fields(unknown, "it")[-1]
 
     assert base_url["key"] == "base_url"
     assert base_url["required"] is True
@@ -127,9 +137,38 @@ def test_base_url_is_required_exactly_when_the_preset_cannot_default_it(key):
 
 @pytest.mark.parametrize("key", sorted(PROVIDER_PRESETS))
 def test_secrets_are_marked_as_secrets(key):
-    """A host that renders these fields decides on ``type=password`` from here."""
+    """A host that renders these fields decides on ``type=password`` from here,
+    and what it must hide is what a printed configuration hides."""
+    shown = {"username", "company_id", "client_id", "base_url", "smtp_host", "imap_host",
+             "client_cert", "client_key", "country_code", "country_mandate", "customer_id"}
     for field in credential_fields(PROVIDER_PRESETS[key], "en"):
-        assert field["secret"] is (field["key"] in {"api_key", "access_token", "password"})
+        assert field["secret"] is (field["key"] not in shown)
+        if field["secret"]:
+            config = (TransportConfig(name=key, **{field["key"]: "s3greto"})
+                      if hasattr(TransportConfig, field["key"]) else
+                      TransportConfig(name=key, extra={field["key"]: "s3greto"}))
+            assert "s3greto" not in repr(config), field["key"]
+
+
+def test_a_credential_never_seen_before_is_a_secret():
+    """A provider with a key of its own (``app_key``): better a hidden field
+    than a key sent back to a browser."""
+    import dataclasses
+
+    preset = dataclasses.replace(PROVIDER_PRESETS["fiscozen"], credentials=("client_id", "app_key", "seme"))
+
+    fields = {f["key"]: f["secret"] for f in credential_fields(preset, "it")}
+    assert fields == {"client_id": False, "app_key": True, "seme": True, "base_url": False}
+
+
+def test_client_credentials_come_with_their_labels_and_the_oauth2_step():
+    import dataclasses
+
+    preset = dataclasses.replace(PROVIDER_PRESETS["fiscozen"], credentials=("client_id", "client_secret"))
+
+    labels = {f["key"]: f["label"] for f in credential_fields(preset, "it")}
+    assert labels["client_id"] == "Client ID" and labels["client_secret"] == "Client secret"
+    assert "step.oauth2_required" in {s.key for s in setup_steps(preset)}
 
 
 def test_a_channel_that_refuses_our_format_does_not_also_claim_to_want_it():
@@ -146,9 +185,19 @@ def test_a_channel_that_refuses_our_format_does_not_also_claim_to_want_it():
     assert any(s.key == "step.national_format_warning" for s in setup_caveats(preset))
 
 
+def test_a_platform_the_package_cannot_send_to_yet_says_so():
+    """Il contratto è pubblico e l'hub non lo sa parlare: «conferma i percorsi»
+    manderebbe a cercare un errore di configurazione che non c'è."""
+    import dataclasses
+
+    preset = dataclasses.replace(PROVIDER_PRESETS["chorus_pro"], missing_adapter="l'invio è in due chiamate")
+    keys = [s.key for s in setup_caveats(preset)]
+    assert "step.missing_adapter" in keys and "step.confirm_paths" not in keys
+
+
 def test_a_verified_preset_carries_no_confirm_paths_caveat():
     assert setup_caveats(preset_for("aruba")) == []
-    assert any(s.key == "step.confirm_paths" for s in setup_caveats(preset_for("storecove")))
+    assert any(s.key == "step.confirm_paths" for s in setup_caveats(preset_for("logiq")))
 
 
 def test_a_national_portal_is_not_told_to_ask_for_api_access():
@@ -250,7 +299,11 @@ def test_the_guide_never_points_at_a_field_the_form_does_not_render():
 # them as hub presets would have shipped three entries that look integrated and
 # fail on first use.
 
-MANUAL = ["agenzia_entrate", "sdipec", "assoinvoice"]
+MANUAL = sorted(key for key, preset in PROVIDER_PRESETS.items() if preset.is_manual)
+
+
+def test_the_channels_of_a_small_shop_are_manual():
+    assert {"agenzia_entrate", "sdipec", "assoinvoice"} <= set(MANUAL)
 
 
 @pytest.mark.parametrize("key", MANUAL)
@@ -302,10 +355,9 @@ def test_the_pec_step_carries_the_address_it_is_about():
     assert guide["delivery_target"] == "sdi01@pec.fatturapa.it"
 
 
-@pytest.mark.parametrize("key", ["fattura24", "libero_sifattura", "fattura_per_tutti",
-                                 "fatturaelettronica_app"])
+@pytest.mark.parametrize("key", ["fattura24", "libero_sifattura", "fatturaelettronica_app"])
 def test_the_new_rest_presets_ask_the_caller_for_the_host(key):
-    """None of these four has been called from here, so none of them ships a
+    """None of these has been called from here, so none of them ships a
     URL: the project rule is that an unverified endpoint is the caller's to
     supply, not ours to invent."""
     preset = preset_for(key)
@@ -324,3 +376,72 @@ def test_every_platform_named_by_the_italian_market_roundup_is_present():
     }
 
     assert expected <= set(PROVIDER_PRESETS)
+
+
+# ── a trial and the real documents, side by side ────────────────────────────
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_the_two_choices_have_their_sentences_in_every_language(locale):
+    for preset in PROVIDER_PRESETS.values():
+        for choice in environment_choices(preset, locale):
+            for text in (choice["label"], choice["description"]):
+                assert text and "{" not in text and not text.startswith(("trial.", "environment.", "step.", "check."))
+
+
+@pytest.mark.parametrize("key", sorted(PROVIDER_PRESETS))
+def test_a_trial_is_offered_for_every_platform(key):
+    """And real documents only where the package can send them."""
+    preset = PROVIDER_PRESETS[key]
+    trial, live = environment_choices(preset, "it")
+    assert (trial["key"], trial["available"], live["key"]) == ("test", True, "production")
+    assert live["available"] is (preset.contract_gap({}) is None or preset.contract_gap({}) == "")
+
+
+@pytest.mark.parametrize("key", sorted(PROVIDER_PRESETS))
+def test_the_test_fields_are_enough_to_reach_the_test_environment(key):
+    """A form built from these fields leads to the vendor; without them, no form."""
+    preset = PROVIDER_PRESETS[key]
+    fields = trial_credential_fields(preset, "it")
+    if not fields:
+        assert preset.transport == "file" or preset.sandbox_status == "none" or preset.contract_gap({})
+        return
+    assert all(f["label"] and f["type"] in ("text", "url", "checkbox") for f in fields)
+    mark = preset.sandbox_credential
+    typed = {f["key"]: True if f["type"] == "checkbox" else "https://collaudo.cliente.example" if f["type"] == "url"
+             else (mark.prefix + "1" if mark and mark.prefix and f["key"] == mark.credential else "x")
+             for f in fields}
+    typed = {name: value for name, value in typed.items() if value}
+    trial = ProviderAccount(key, test_credentials=typed).trial()
+    if preset.sandbox_status == "unknown" and "sandbox_base_url" not in typed:
+        assert trial.reason == "unknown"
+    else:
+        assert (trial.reason, trial.environment) == ("documented", "sandbox")
+
+
+def test_the_test_fields_are_the_live_ones_plus_what_the_vendor_wants():
+    fields = {f["key"]: f for f in trial_credential_fields(preset_for("pennylane"), "it")}
+    assert fields["confirm_test_credentials"]["type"] == "checkbox" and not fields["confirm_test_credentials"]["secret"]
+    assert fields["api_key"]["secret"] and "base_url" not in fields
+    first = trial_credential_fields(preset_for("zucchetti"), "it")[0]
+    assert (first["key"], first["type"]) == ("sandbox_base_url", "url")
+    assert [f["key"] for f in sandbox_fields(preset_for("zucchetti"))] == ["sandbox_base_url"]
+
+
+@pytest.mark.parametrize("key", sorted(PROVIDER_PRESETS))
+def test_who_always_gets_a_trial_is_not_warned_about_the_switch(key):
+    """``environment="test"`` cannot become a real document: a warning would be false."""
+    preset = PROVIDER_PRESETS[key]
+    about_the_switch = {"step.sandbox_switch_stops", "step.sandbox_switch_inert"}
+    assert not about_the_switch & {step.key for step in setup_caveats(preset, named_environment="test")}
+    others = [{step.key for step in setup_caveats(preset, named_environment=named)} for named in (False, True)]
+    if key in ("fiscozen", "pennylane"):
+        assert all(about_the_switch & said for said in others), "chi usa l'interruttore va avvisato"
+
+
+def test_the_guide_carries_the_choices_the_fields_and_their_labels():
+    guide = setup_guide("aruba", "it", named_environment="test")
+    assert [choice["key"] for choice in guide["environments"]] == ["test", "production"]
+    assert [f["key"] for f in guide["test_credentials"]] == ["username", "password"]
+    assert guide["labels"]["test_credentials"] and guide["labels"]["environment"]
+    assert trial_for("aruba").reason == "credentials"

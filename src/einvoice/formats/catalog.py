@@ -91,10 +91,16 @@ _CIUS_RO = RendererProfile(
     key="cius_ro", name="CIUS-RO", countries=("RO",),
     how="renderer_for_country('RO')",
 )
+#: Le note sono quelle di BR-FR-05: spese di recupero, penale per il ritardo, sconto.
+_FRANCE = RendererProfile(
+    key="france_b2b", name="Riforma francese (fra imprese)", countries=("FR",),
+    how="get_renderer('ubl', customization='urn:cen.eu:en16931:2017', process='B1', "
+        "notes={'PMT': '…', 'PMD': '…', 'AAB': '…'})",
+)
 
 RENDERER_SPECS: dict[str, RendererSpec] = {
     "fatturapa": RendererSpec(
-        key="fatturapa", standard="fatturapa", syntax="FatturaPA 1.2.2",
+        key="fatturapa", standard="fatturapa", syntax="FatturaPA 1.2.3 / 1.2.4",
         countries=("IT",),
         docs_url="https://www.fatturapa.gov.it/it/norme-e-regole/documentazione-fattura-elettronica/",
         options=("progressivo_invio", "trasmittente_country", "trasmittente_id"),
@@ -110,20 +116,20 @@ RENDERER_SPECS: dict[str, RendererSpec] = {
         key="ubl", standard="ubl", syntax="OASIS UBL 2.1 (EN 16931)",
         aliases=("peppol",),
         docs_url="https://docs.peppol.eu/poacc/billing/3.0/",
-        options=("customization", "tax_scheme"),
-        profiles=(_PEPPOL, _XRECHNUNG, _NLCIUS, _CIUS_RO),
+        options=("customization", "tax_scheme", "process", "notes"),
+        profiles=(_PEPPOL, _XRECHNUNG, _NLCIUS, _CIUS_RO, _FRANCE),
     ),
     "peppol": RendererSpec(
         key="peppol", standard="ubl", syntax="OASIS UBL 2.1 (EN 16931)",
         docs_url="https://docs.peppol.eu/poacc/billing/3.0/",
-        options=("customization", "tax_scheme"),
+        options=("customization", "tax_scheme", "process", "notes"),
         profiles=(_PEPPOL,),
     ),
     "cii": RendererSpec(
         key="cii", standard="cii", syntax="UN/CEFACT CII D16B (EN 16931)",
         aliases=("facturx", "zugferd"),
         docs_url="https://fnfe-mpe.org/factur-x/",
-        options=("guideline", "profile", "tax_scheme", "customization"),
+        options=("guideline", "profile", "tax_scheme", "customization", "process", "notes"),
         profiles=(
             RendererProfile(key="factur_x", name="Factur-X / ZUGFeRD (minimum → extended)",
                             countries=("FR", "DE")),
@@ -137,12 +143,12 @@ RENDERER_SPECS: dict[str, RendererSpec] = {
     "facturx": RendererSpec(
         key="facturx", standard="cii", syntax="UN/CEFACT CII D16B (EN 16931)",
         countries=("FR", "DE", "EU"), docs_url="https://fnfe-mpe.org/factur-x/",
-        options=("guideline", "profile", "tax_scheme", "customization"),
+        options=("guideline", "profile", "tax_scheme", "customization", "process", "notes"),
     ),
     "zugferd": RendererSpec(
         key="zugferd", standard="cii", syntax="UN/CEFACT CII D16B (EN 16931)",
         countries=("DE", "EU"), docs_url="https://www.ferd-net.de/",
-        options=("guideline", "profile", "tax_scheme", "customization"),
+        options=("guideline", "profile", "tax_scheme", "customization", "process", "notes"),
     ),
     # Polonia: lo schema nazionale di KSeF, fuori da EN 16931.
     "ksef": RendererSpec(

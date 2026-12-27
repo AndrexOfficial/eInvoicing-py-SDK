@@ -45,14 +45,21 @@ UBL al momento dell'emissione, col profilo dell'AEAT (BT-23
 `urn:aeat:names:specification:ubl:schema:profile:B2B`, BT-24
 `urn:cen.eu:en16931:2026#conformant#urn:aeat.es:spfe:1.0.0:extended`). **Questo
 profilo il pacchetto non lo scrive**: il renderer `ubl` produce Peppol BIS. Il
-lavoro va fatto prima del 6/10/2027, sulle specifiche che l'AEAT pubblica.
+lavoro va fatto prima del 6/10/2027, sulle specifiche che l'AEAT pubblica: catalogo
+dei servizi, WSDL di preproduzione, validazioni ed esempi sono sul portale degli
+sviluppatori (letti il 26/12/2026, tabella in fondo). Il riferimento è UBL 2.5, solo
+`Invoice` e mai `CreditNote`; i servizi sono SOAP con busta ebMS3 e certificato
+qualificato; l'indirizzo di produzione non è ancora pubblicato. Su BT-23 le fonti si
+contraddicono: l'allegato e l'esempio dell'AEAT scrivono
+`urn:aeat:names:specification:schema:profile:B2B`, senza `ubl:`.
 
 **VERI*FACTU.** Il Real Decreto 1007/2023 (sistemi informatici di fatturazione)
 è stato rinviato più volte; nel testo consolidato in vigore dal 26/11/2026 il
 termine per gli utenti coincide con quello del secondo gruppo B2B (RDL 43/2026,
 disposizione finale prima): l'AEAT scrive che i sistemi vanno adeguati
 **«antes del 6 de octubre de 2028»** e presenta il tempo che manca come un
-periodo di prova. Anche dopo, la modalità VERI*FACTU (invio dei registri
+periodo di prova. Il Congresso ha convalidato il RDL 43/2026 il 22 dicembre 2026, quindi il
+rinvio resta. Anche dopo, la modalità VERI*FACTU (invio dei registri
 all'AEAT) resta una scelta del contribuente rispetto a quella con registri
 firmati e conservati (art. 16.5): chi la sceglie la tiene almeno fino alla fine
 dell'anno.
@@ -330,19 +337,35 @@ risposta.
 
 | Preset | Cosa fa | Ambiente di prova |
 |---|---|---|
-| `face` | Facturae firmata; la carica una persona sul portale dei fornitori (o un integratore). Trasporto `file`. | Servizi Stabili (SE) per gli integratori: `se-integradores-face.redsara.es`, API `se-api-face.redsara.es` |
+| `face` | Facturae firmata; la carica una persona sul portale dei fornitori. Trasporto `file`. | Del portale non è pubblicato un indirizzo di prova: le fatture caricate lì sono reali |
+| `face_webservice` | La stessa fattura, mandata dal programma al servizio web di FACe, con lo stato e la richiesta di annullamento. | Servicios Estables (SE): `se-face-webservice.redsara.es`, coi certificati iscritti su `se-integradores-face.redsara.es` |
 | `verifactu` | Registri all'AEAT, trasporto `verifactu`. | `prewww1.aeat.es` (dal WSDL) |
 
 Le guide (`setup_guide("face", locale)`, `setup_guide("verifactu", locale)`)
 hanno passi propri in 31 lingue: i codici DIR3, la firma con un certificato
 qualificato, il caricamento su FACe; il certificato, i dati del software come
-nella dichiarazione del produttore, la catena e il tempo d'attesa. Le API REST e
-SOAP di FACe per gli integratori (autenticazione JWT o WS-Security con un
-certificato registrato sul portale degli integratori) **non** sono implementate:
-la documentazione pubblica lascia ambiguo il contenuto del token, e un trasporto
-scritto su un contratto che non si è potuto provare è peggio di nessuno.
+nella dichiarazione del produttore, la catena e il tempo d'attesa.
 
-## Cosa serve ai prodotti (TableOS, GymOS)
+**Mandare a FACe dal programma.** `face_webservice` usa il servizio SOAP, firmato con
+WS-Security. Chi integra entra una volta su https://integradores.face.gob.es con un
+certificato o Cl@ve, firma la dichiarazione di conformità, crea una piattaforma col
+servizio di invio delle fatture e vi aggiunge la parte pubblica del certificato:
+
+```python
+face = transport_for_provider("face_webservice", environment="production", password=password_del_p12,
+                              extra={"p12_path": "integratore.p12", "email": "amministrazione@azienda.es"})
+result = await face.transmit(rendered, invoice)            # rendered: la Facturae firmata
+status = await face.fetch_status(result.provider_id)       # il numero di registro di FACe
+await face.request_cancellation(result.provider_id, "importe erróneo")
+```
+
+Una Facturae già firmata parte com'è. Una non firmata si firma con lo stesso certificato solo se
+`extra["signer_role"]` dice a che titolo: `emisor` per le proprie fatture, `tercero` per quelle di
+altri. FACe non ha una ricerca: dopo un invio dall'esito sconosciuto la fattura si rimanda, e se la prima
+era arrivata la seconda è rifiutata col numero di registro della prima (codici 414 e 415). L'API REST non è
+usata: il suo manuale non dice in quale intestazione va il token. Gli allegati non partono.
+
+## Che cosa serve in un prodotto
 
 - **Un venditore spagnolo** deve avere `country_code="ES"`, il NIF in
   `vat_number`, la provincia nell'indirizzo. Il NIF è controllato **solo nella
@@ -352,8 +375,9 @@ scritto su un contratto che non si è potuto provare è peggio di nessuno.
   sbagliata la scopre l'AEAT o FACe, non il renderer.
 - **Verso la PA**: chiedere i tre codici DIR3 nella scheda del cliente pubblico,
   costruire `FacturaeDetails.for_face(...)`, firmare con `sign_facturae` e il
-  certificato del cliente (estensione `.xsig`, `signed_filename`), caricare.
-- **VERI*FACTU** (TableOS al banco, GymOS sulle quote): una tabella per la
+  certificato del cliente (estensione `.xsig`, `signed_filename`), caricare o
+  mandare con `face_webservice`.
+- **VERI*FACTU** (una cassa al banco, un gestionale che incassa quote): una tabella per la
   catena per installazione con `PreviousRecord.to_dict()` scritto nella stessa
   transazione del registro; un lavoro in coda che invia secondo `FlowControl` e
   salva il CSV e lo stato di ogni registro; il QR su scontrino e PDF con le due
@@ -371,10 +395,13 @@ scritto su un contratto che non si è potuto provare è peggio di nessuno.
 | Schema Facturae 3.2.2, documentazione dei campi (6/6/2017), storico delle versioni | https://www.facturae.gob.es/formato/Paginas/version-3-2.aspx |
 | Politica di firma Facturae v3.1 e impronte pubblicate | https://www.facturae.gob.es/formato/politicas-firma-electronica |
 | FACe: formati, DIR3, API, codici d'errore, fattura di prova firmata | https://administracionelectronica.gob.es/ctt/face/descargas ; OpenAPI https://api.face.gob.es/providers/doc.json |
+| FACe, servizio web SOAP per gli integratori (letto il 26 dicembre 2026) | https://administracionelectronica.gob.es/ctt/resources/Soluciones/334/Descargas/Manual%20SOAP%20Retrocompatible%20facturasspp.pdf?idIniciativa=334&idElemento=27016 |
 | Ley 25/2013 (artt. 4, 5, 6) | https://www.boe.es/buscar/act.php?id=BOE-A-2013-13722 |
 | Real Decreto 238/2026 (B2B), disp. finale quarta | https://www.boe.es/eli/es/rd/2026/03/25/238 (BOE-A-2026-7295) |
 | Orden HAC/1028/2026 (soluzione pubblica), entrata in vigore | https://www.boe.es/buscar/doc.php?id=BOE-A-2026-20587 |
+| Soluzione pubblica (SPFE): servizi web v0.1.7 (30/11/2026), formati, WSDL, validazioni, esempi (letti il 26 dicembre 2026) | https://www.agenciatributaria.es/AEAT.desarrolladores/Desarrolladores/_menu_/Documentacion/Solucion_Publica_de_Facturacion_Electronica__SPFE_/Solucion_Publica_de_Facturacion_Electronica__SPFE_.html |
 | Real Decreto-ley 43/2026, disp. finale prima (rinvio VERI*FACTU) | https://www.boe.es/eli/es/rdl/2026/11/24/43 (BOE-A-2026-24701) |
+| Convalida del RDL 43/2026, 22/12/2026 (letta il 26 dicembre 2026) | https://www.boe.es/buscar/doc.php?id=BOE-A-2026-27040 |
 | RD 1007/2023 consolidato (artt. 1.3, 3, 16, disp. finale quarta) | https://www.boe.es/eli/es/rd/2023/12/05/1007/con |
 | Nota informativa AEAT sul nuovo termine (25/11/2026) | https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/nota-informativa-ampliacion-plazo-adaptacion-facturacion.html |
 | Ley 37/1992 art. 161 (recargo) | https://www.boe.es/buscar/act.php?id=BOE-A-1992-28740 |

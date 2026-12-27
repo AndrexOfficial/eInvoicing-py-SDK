@@ -132,14 +132,25 @@ from .enums import (
     WithholdingType,
 )
 from .errors import (
+    CredentialsRejected,
+    DocumentRejected,
     EInvoiceError,
+    EInvoiceWarning,
     IllegalTransition,
+    NotSupported,
+    OutcomeUnknown,
+    ProductionBlocked,
     ProviderConfigError,
     ProviderError,
+    ProviderUnreachable,
+    RateLimited,
     RenderError,
+    SandboxNotApplied,
+    SandboxUnavailable,
     SigningUnavailable,
     TransportError,
     ValidationError,
+    WebhookRejected,
 )
 from .formats import (
     FACTURX_PROFILES,
@@ -210,10 +221,13 @@ from .onboarding import (
     SetupStep,
     all_setup_guides,
     credential_fields,
+    environment_choices,
+    sandbox_fields,
     sandbox_steps,
     setup_caveats,
     setup_guide,
     setup_steps,
+    trial_credential_fields,
 )
 from .parsing import (
     compare_declared_totals,
@@ -241,6 +255,7 @@ from .pdf import (
     system_unicode_font,
 )
 from .pos import (
+    CASH_LIMITS,
     LOTTERY_CODE_PATTERN,
     PAYMENT_MEANS_BY_POS,
     DepartmentTable,
@@ -248,6 +263,7 @@ from .pos import (
     PosPaymentMethod,
     ReceiptReference,
     VatDepartment,
+    cash_limit,
     check_pos_alignment,
     link_receipt,
     payment_means_for,
@@ -334,27 +350,46 @@ from .transport import (
     SANDBOX_ACCESS,
     SANDBOX_STATUSES,
     ArchiveStore,
+    Diagnosis,
+    Environment,
+    Evidence,
     FileArchive,
     GenericHubTransport,
     PecInvoice,
     PecMailboxRead,
     PecReceipt,
     PecTransport,
+    ProviderAccount,
     ProviderConfig,
     ProviderPreset,
+    ReceivedDocument,
+    ReceivedPage,
+    Recovery,
+    Rehearsal,
+    RequestEvent,
     Signer,
     SubmissionResult,
     Transport,
     TransportConfig,
     TransportStatus,
+    Trial,
+    VerifiedWebhook,
     available_providers,
     available_transports,
+    check_provider,
     get_transport,
+    invoices_in,
     preset_for,
     providers_for_country,
     providers_of_kind,
     register_transport,
+    rehearse,
+    renderer_for_provider,
+    resolve_environment,
+    specimen_invoice,
     transport_for_provider,
+    trial_for,
+    verify_webhook,
 )
 from .transport.sdicoop import (
     SdiCoopFault,
@@ -365,7 +400,7 @@ from .transport.sdicoop import (
     sdicoop_response,
 )
 
-__version__ = "0.12.1"
+__version__ = "0.13.0"
 
 __all__ = [
     "business_types",
@@ -409,6 +444,7 @@ __all__ = [
     "PosPaymentMethod", "PaymentMeansMapping", "PAYMENT_MEANS_BY_POS",
     "payment_means_for", "VatDepartment", "DepartmentTable", "ReceiptReference",
     "link_receipt", "check_pos_alignment", "validate_lottery_code",
+    "CASH_LIMITS", "cash_limit",
     # il documento commerciale e la sua copia stampabile
     "CommercialDocument", "ReceiptPayment", "receipt_lines", "print_receipt",
     "ReceiptKind", "returned_quantities", "receipt_to_dict", "receipt_from_dict",
@@ -436,7 +472,8 @@ __all__ = [
     "provider_reference", "all_provider_references", "provider_kind_reference",
     "renderer_reference", "all_renderer_references", "locale_reference",
     # setup guides + localized labels
-    "SetupStep", "setup_guide", "all_setup_guides", "credential_fields",
+    "SetupStep", "setup_guide", "all_setup_guides", "credential_fields", "sandbox_fields",
+    "environment_choices", "trial_credential_fields",
     "translate", "available_locales", "normalize_locale", "locale_for_country",
     "LOCALES", "DEFAULT_LOCALE",
     "ConservationProvider", "WebhookConservationProvider", "build_conservation_package",
@@ -480,6 +517,17 @@ __all__ = [
     "invoice_to_dict", "invoice_from_dict", "invoice_to_json", "invoice_from_json",
     "EInvoiceError", "ValidationError", "ProviderConfigError", "ProviderError",
     "TransportError", "RenderError", "IllegalTransition", "SigningUnavailable",
+    # environments and what a provider answers (0.13)
+    "Environment", "resolve_environment", "SandboxUnavailable", "ProductionBlocked",
+    "EInvoiceWarning", "SandboxNotApplied",
+    "Diagnosis", "check_provider", "Recovery", "RequestEvent",
+    # a trial with any provider, that cannot become a real document (0.13)
+    "Trial", "trial_for", "ProviderAccount", "rehearse", "Rehearsal", "specimen_invoice",
+    "renderer_for_provider",
+    "CredentialsRejected", "RateLimited", "ProviderUnreachable", "DocumentRejected", "OutcomeUnknown",
+    # what arrives, and the proofs of what was sent (0.13)
+    "ReceivedDocument", "ReceivedPage", "invoices_in", "Evidence", "NotSupported",
+    "verify_webhook", "VerifiedWebhook", "WebhookRejected",
     "__version__",
 ]
 
@@ -561,6 +609,7 @@ from .payments import (  # noqa: E402
     late_interest_note,
     late_payment_rate,
     open_items,
+    rates_known_until,
     reconcile,
 )
 from .vat_ledger import (  # noqa: E402
@@ -609,6 +658,7 @@ __all__ += [
     "InstallmentStatus", "InvoiceBalance", "invoice_balance", "OpenItem", "Allocation",
     "Reconciliation", "open_items", "declared_documents", "reconcile",
     "InterestBasis", "InterestPeriod", "LateInterest", "late_interest", "late_payment_rate",
+    "rates_known_until",
     "late_interest_note", "interest_rates_reference", "ECB_REFERENCE_RATES",
     "LATE_PAYMENT_SPREAD", "LEGAL_INTEREST_RATES", "RATE_SOURCES", "RECOVERY_COSTS_FLAT",
     "PAYMENTS_VERIFIED_AS_OF",
@@ -713,4 +763,23 @@ __all__ += [
     "parse_facturae_xml", "parse_facturae_batch", "compare_facturae_totals",
     "sign_facturae", "verify_xades", "XadesVerification",
     "VerifactuRenderer", "VerifactuTransport", "record_for_invoice",
+]
+
+# ── ricambi e distribuzione: codici, raggruppamento dei DDT, termini (0.13.0) ──
+# Blocco a sé, in coda: più lavori paralleli toccano questo file.
+from .deadlines import (  # noqa: E402
+    deferred_invoice_deadline,
+    immediate_invoice_deadline,
+    takings_transmission_deadline,
+    triangular_invoice_deadline,
+)
+from .documents import DeferredGroup, group_for_deferred  # noqa: E402
+from .i18n import NUMBER_MARKS, number_marks  # noqa: E402
+from .models import ArticleCode, percent_discounts  # noqa: E402
+
+__all__ += [
+    "ArticleCode", "percent_discounts", "DeferredGroup", "group_for_deferred",
+    "deferred_invoice_deadline", "immediate_invoice_deadline", "triangular_invoice_deadline",
+    "takings_transmission_deadline",
+    "NUMBER_MARKS", "number_marks",
 ]

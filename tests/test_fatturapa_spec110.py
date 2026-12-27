@@ -431,6 +431,32 @@ def test_a_stored_text_citing_the_dpr_633_on_a_2027_document_is_flagged():
     assert "Esente art. 37 D.Lgs. 10/2026" in advisories[0].message
 
 
+@pytest.mark.parametrize(("text", "named", "now"), [
+    ("Operazione effettuata ai sensi dell'art. 1, commi da 54 a 89, L. 190/2014",
+     "L. 190/2014", "D.Lgs. 117/2026, artt. 232-243"),
+    ("Art. 1 commi 54-89 legge 23 dicembre 2014, n. 190", "L. 190/2014", "D.Lgs. 117/2026"),
+    ("Non imponibile art. 41 DL 331/1993", "DL 331/93", "D.Lgs. 10/2026"),
+    ("Regime del margine art. 36 D.L. 41/95", "DL 41/95", "D.Lgs. 10/2026"),
+])
+def test_the_other_repealed_laws_are_flagged_with_their_replacement(text, named, now):
+    """Il testo dei forfettari sta su ogni loro fattura: dal 2027 la L. 190/2014
+    è abrogata per quei commi (D.Lgs. 117/2026, artt. 376 e 377)."""
+    flagged = _exempt(date(2027, 1, 4), exemption_reason=text)
+    message = next(a.message for a in flagged.check() if a.code == "legal_reference_repealed")
+    assert named in message and now in message
+    assert "legal_reference_repealed" not in _codes(_exempt(date(2026, 12, 31),
+                                                            exemption_reason=text))
+
+
+@pytest.mark.parametrize("text", [
+    "Regime forfetario, artt. 232-243 D.Lgs. 117/2026 (ex art. 1 c. 54-89 L. 190/2014)",
+    "Art. 86 D.Lgs. 117/2017",
+])
+def test_the_new_reference_and_the_third_sector_code_are_left_alone(text):
+    assert "legal_reference_repealed" not in _codes(_exempt(date(2027, 1, 4),
+                                                            exemption_reason=text))
+
+
 @pytest.mark.parametrize("invoice", [
     _exempt(date(2026, 12, 31), exemption_reason="Esente art. 10 n. 20 DPR 633/72"),
     _exempt(date(2027, 1, 4)),

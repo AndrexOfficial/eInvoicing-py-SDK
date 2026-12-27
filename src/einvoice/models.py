@@ -12,10 +12,23 @@ add VAT, so :class:`LineItem` carries a net ``unit_price``; use
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import copy
+import re
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
+from ._fields import member, optional_member
+from ._messages import shown_code
+from .deadlines import (
+    deferred_invoice_deadline,
+    deferred_invoice_law,
+    immediate_invoice_deadline,
+    immediate_invoice_law,
+    triangular_invoice_deadline,
+    triangular_invoice_law,
+)
 from .enums import (
     DocumentType,
     Freight,
@@ -28,12 +41,13 @@ from .enums import (
     WithholdingType,
 )
 from .errors import ValidationError
-from .money import D, q2, q6
+from .money import CENTS, D, q2, q6
 from .rates import ProductCategory, rate_for
 from .variations import VariationReason
 
 __all__ = [
-    "Address", "Party", "LineItem", "VatSummary", "AllowanceCharge", "Advisory",
+    "Address", "Party", "LineItem", "ArticleCode", "VatSummary", "AllowanceCharge", "Advisory",
+    "percent_discounts",
     "WithholdingTax", "SocialSecurityFund", "DocumentReference", "Attachment",
     "BankAccount", "Payment", "Invoice", "DocumentType", "TransmissionFormat",
     "VatNature", "VatExigibility", "PaymentMeans", "WithholdingType",
@@ -113,6 +127,29 @@ _VAT_PREFIXED_SCHEMES = frozenset(
 _SELF_PREFIXED_TAX_IDS = frozenset({"CH"})
 
 
+_CURRENCY = re.compile("[A-Z]{3}")
+
+
+def _checked_rate(rate: Any, where: str) -> Decimal:
+    """A VAT rate from 0 to 100, as every format wants it."""
+    value = D(rate)
+    if not 0 <= value <= 100:
+        raise ValidationError(f"{where}: aliquota IVA {value} fuori da 0–100")
+    return value
+
+
+def _require_day(value: object, what: str) -> None:
+    """Refuses what is not a plain ``date``.
+
+    To Python a ``datetime`` is one, and it went out as ``2026-12-26T10:30:00``
+    where SdI and Peppol want the day alone (an invoice refused with 00200). It
+    is not cut to its day here: at 23:30 UTC in Italy it is already tomorrow, and
+    the date of an invoice is the caller's to say.
+    """
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValidationError(f"{what}: serve un datetime.date, non {type(value).__name__}")
+
+
 def _vies_prefix(country_code: str) -> str:
     """The VAT-number prefix for VIES/UBL ``CompanyID`` — Greece uses "EL"."""
     return "EL" if country_code == "GR" else country_code
@@ -120,6 +157,8 @@ def _vies_prefix(country_code: str) -> str:
 
 @dataclass
 class Address:
+    """Un indirizzo: via, CAP, comune, provincia, paese (ISO 3166-1, due lettere)."""
+
     street: str
     postcode: str
     city: str
@@ -129,6 +168,13 @@ class Address:
 
 @dataclass
 class Party:
+    """Chi emette o chi riceve un documento.
+
+    Un'azienda ha ``name``, una persona fisica ``first_name`` e ``last_name``.
+    ``vat_number`` si scrive con o senza il prefisso del paese; ``sdi_code`` e ``pec``
+    sono il recapito SdI di chi riceve, ``endpoint_id`` quello Peppol.
+    """
+
     name: str | None = None
     address: Address | None = None
     vat_number: str | None = None
@@ -163,6 +209,13 @@ class Party:
         from .taxid import normalize_tax_id
 
         return normalize_tax_id(self.country_code, self.vat_number)
+
+    def normalized_tax_code(self) -> str:
+        """:attr:`tax_code` as a file carries it: capitals, no spaces, ASCII digits.
+        Dots and slashes stay: a German Steuernummer is written with them."""
+        from .taxid import ascii_code
+
+        return "".join(ascii_code(self.tax_code or "").split()).upper()
 
     def peppol_endpoint(self) -> tuple[str | None, str | None]:
         """``(scheme, id)`` for the UBL ``EndpointID``.
@@ -212,7 +265,7 @@ class Party:
         none, because a wrong scheme makes a right number unfindable.
         """
         digits = "".join((self.registration_number or "").split())
-        if not digits.isdigit():
+        if not (digits.isascii() and digits.isdigit()):
             return None
         if self.country_code == "NL":
             return {8: "0106", 20: "0190"}.get(len(digits))
@@ -231,7 +284,7 @@ class Party:
         block — or an ``AttributeError`` from deep inside XML generation.
         """
         if self.address is None:
-            raise ValidationError(f"{self.display_name()}: indirizzo mancante")
+            raise ValidationError("Indirizzo mancante in una delle parti del documento")
         return self.address
 
     def validate(self, *, role: str, require_tax_id: bool = True,
@@ -240,9 +293,10 @@ class Party:
         caller says otherwise, a fiscal identifier.
 
         ``identification_only=True`` is the buyer of a *simplified* invoice
-        (art. 21-bis DPR 633/72): the law asks for a VAT number or a codice
-        fiscale and nothing else, which is the whole point of the document —
-        a customer at the till gives a number, not a registered office.
+        (art. 21-bis DPR 633/72, from 2027 art. 73 D.Lgs. 10/2026): the law asks
+        for a VAT number or a codice fiscale and nothing else, which is the
+        whole point of the document — a customer at the till gives a number,
+        not a registered office.
 
         ``require_tax_id=False`` is for the BUYER of a seller whose country
         does not ask for one. A consumer has no VAT number, and outside Italy
@@ -271,15 +325,55 @@ class AllowanceCharge:
     is_charge: bool = False           # False = sconto, True = maggiorazione
     vat_rate: Decimal | None = None   # rate bucket it applies to
     reason: str | None = None
+    #: The percentage a **line** discount was agreed at: ``Decimal("5")`` is 5%.
+    #: It never computes anything: what is owed is :attr:`amount`. It says where
+    #: the amount comes from, on the PDF and in the file, as long as the two
+    #: agree (:meth:`LineItem.discount_percentages`). :func:`percent_discounts`
+    #: fills both. On a document-level discount it is only kept.
+    percent: Decimal | None = None
 
     def __post_init__(self) -> None:
         self.amount = D(self.amount)
         if self.vat_rate is not None:
             self.vat_rate = D(self.vat_rate)
+        if self.percent is not None:
+            self.percent = D(self.percent)
 
     @property
     def signed(self) -> Decimal:
         return self.amount if self.is_charge else -self.amount
+
+
+def percent_discounts(unit_price: Decimal | int | str, quantity: Decimal | int | str,
+                      *percentages: Decimal | int | str,
+                      reason: str | None = None) -> list[AllowanceCharge]:
+    """Gli sconti in percentuale di una riga, già in euro, per ``discounts``.
+
+    Uno dopo l'altro, come si leggono nei listini: «50+10» lascia il 45% del
+    prezzo, non il 40%. ``percent_discounts("214.00", 3, 50, 10)`` sono 321,00 e
+    32,10 su 642,00, e la riga vale 288,90.
+
+    L'arrotondamento è uno solo, al centesimo e per eccesso da 0,005, sul netto
+    della riga: ogni sconto è la differenza fra il netto prima e dopo di lui.
+    Arrotondare ogni passaggio per conto suo sposta la riga di un centesimo.
+
+    Uno sconto a zero è una casella vuota del listino, e si salta. ``reason`` è
+    il motivo, uguale per tutti: la percentuale non serve ripeterla lì.
+    """
+    gross = D(unit_price) * D(quantity)
+    kept, before = Decimal("1"), q2(gross)
+    out: list[AllowanceCharge] = []
+    for value in percentages:
+        percent = D(value)
+        if not Decimal("0") <= percent <= Decimal("100"):
+            raise ValidationError(f"Sconto del {percent}%: una percentuale va da 0 a 100")
+        if percent == 0:
+            continue
+        kept *= Decimal("1") - percent / Decimal("100")
+        after = q2(gross * kept)
+        out.append(AllowanceCharge(before - after, reason=reason, percent=percent))
+        before = after
+    return out
 
 
 @dataclass
@@ -334,17 +428,113 @@ class ManagementData:
         return [(self.kind, value) for value in values] or [(self.kind, self.kind)]
 
 
+@dataclass(frozen=True)
+class ArticleCode:
+    """Un codice articolo: di che tipo è, e il valore (FatturaPA ``CodiceArticolo``).
+
+    ``kind`` è ``CodiceTipo``, testo libero di al massimo 35 caratteri ASCII: le
+    specifiche portano come esempi TARIC, CPV, EAN. I tipi che il pacchetto
+    riconosce, e per cui UBL e CII hanno un campo preciso, sono in
+    ``docs/DOCUMENTS.md``: ``EAN`` (o ``GTIN``), ``PRODUTTORE``, ``OE``,
+    ``CLIENTE``. Ogni altro tipo resta com'è e in FatturaPA si scrive com'è.
+
+    Un codice senza valore non è un codice: si rifiuta qui, dove si sa ancora
+    da quale articolo arriva, e non al momento di scrivere il file.
+    """
+
+    #: ``CodiceTipo``: «EAN», «PRODUTTORE», «OE», «INTERNO»…
+    kind: str
+    #: ``CodiceValore``: al massimo 35 caratteri.
+    value: str
+
+    def __post_init__(self) -> None:
+        for name in ("kind", "value"):
+            text = getattr(self, name)
+            if not isinstance(text, str) or not text.strip():
+                raise ValidationError(
+                    f"Codice articolo di tipo {shown_code(self.kind)}: servono il tipo e "
+                    "il valore, come testo")
+            object.__setattr__(self, name, text.strip())
+
+
+class _LineMixin:
+    """What a line knows about itself, whichever document it is on.
+
+    Only methods, like :class:`_TotalsMixin`: the fields are declared by each
+    line class, whose positional order is public API.
+    """
+
+    quantity: Decimal
+    unit_price: Any                   # Decimal; None on a DDT line without prices
+    discounts: list[AllowanceCharge]
+    article_code: str | None
+    article_code_type: str
+    article_codes: list[ArticleCode]
+
+    def all_article_codes(self) -> list[ArticleCode]:
+        """Every code of the line, the main one (:attr:`article_code`) first.
+
+        A code repeated with the same type and value counts once: a host that
+        fills both the main code and the list from the same table must not
+        write it twice.
+        """
+        codes: list[ArticleCode] = []
+        if self.article_code and self.article_code.strip():
+            codes.append(ArticleCode(self.article_code_type or "INTERNO", self.article_code))
+        codes.extend(self.article_codes)
+        return list(dict.fromkeys(codes))
+
+    def main_article_code(self) -> str | None:
+        """The value of the first code: what recognises the article when a line
+        has to be matched with the one it was copied from (a credit note, a
+        return)."""
+        codes = self.all_article_codes()
+        return codes[0].value if codes else None
+
+    def discount_percentages(self) -> list[Decimal | None]:
+        """For each discount its percentage, when its amount bears it out.
+
+        Percentages follow one another («50+10»): each applies to what the ones
+        before it left. One that is more than a cent away from its amount is
+        ``None`` here, and is neither printed nor written: beside an amount that
+        says something else it would be a second, different price.
+        """
+        if self.unit_price is None:
+            return [None] * len(self.discounts)
+        out: list[Decimal | None] = []
+        base = self.unit_price * self.quantity
+        for discount in self.discounts:
+            percent = discount.percent
+            if percent is not None and abs(
+                    base * percent / Decimal("100") - discount.amount) > CENTS:
+                percent = None
+            out.append(percent)
+            base += discount.signed
+        return out
+
+
 @dataclass
-class LineItem:
+class LineItem(_LineMixin):
+    """Una riga: ``quantity`` per ``unit_price`` netto, all'aliquota ``vat_rate``.
+
+    Con aliquota zero la fattura italiana vuole anche ``nature``. Uno storno è una riga
+    con il prezzo negativo.
+    """
+
     description: str
     quantity: Decimal
     unit_price: Decimal               # NET (imponibile)
     vat_rate: Decimal                 # percentage
+    #: As the document says it, «PZ» or «KG»: free text in FatturaPA, translated into
+    #: its UN/ECE code in UBL and CII (:mod:`einvoice.units`). A code is fine too.
     unit_of_measure: str | None = None
     nature: VatNature | None = None   # required by IT when vat_rate == 0
     discounts: list[AllowanceCharge] = field(default_factory=list)  # ScontoMaggiorazione di linea
-    article_code: str | None = None   # CodiceArticolo/CodiceValore
-    article_code_type: str = "INTERNO"  # CodiceArticolo/CodiceTipo
+    #: The main code of the article (``CodiceArticolo/CodiceValore``) and its type
+    #: (``CodiceTipo``). An article with more than one code (the internal SKU, the
+    #: manufacturer's, the EAN) puts the others in :attr:`article_codes`.
+    article_code: str | None = None
+    article_code_type: str = "INTERNO"
     period_start: date | None = None
     period_end: date | None = None
     exemption_reason: str | None = None  # testo UBL/RiferimentoNormativo (fallback: nature)
@@ -356,11 +546,16 @@ class LineItem:
     category: ProductCategory | None = None
     #: FatturaPA ``AltriDatiGestionali`` of this line (see :class:`ManagementData`).
     management_data: list[ManagementData] = field(default_factory=list)
+    #: The codes beside :attr:`article_code`: FatturaPA ``CodiceArticolo`` repeats
+    #: (0..N), one block per code. :meth:`all_article_codes` lists them all.
+    article_codes: list[ArticleCode] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.quantity = D(self.quantity)
         self.unit_price = D(self.unit_price)
         self.vat_rate = D(self.vat_rate)
+        self.nature = optional_member(VatNature, self.nature, "Natura IVA della riga")
+        self.category = optional_member(ProductCategory, self.category, "Categoria della riga")
 
     @property
     def total(self) -> Decimal:
@@ -372,9 +567,19 @@ class LineItem:
     @classmethod
     def from_gross(cls, description, quantity, gross_unit_price, vat_rate,
                    unit_of_measure=None, nature=None) -> LineItem:
-        rate = D(vat_rate)
+        rate = _checked_rate(vat_rate, "Prezzo ivato")
         net = q6(D(gross_unit_price) / (Decimal("1") + rate / Decimal("100")))
         return cls(description, D(quantity), net, rate, unit_of_measure, nature)
+
+    def with_changes(self, **changes: Any) -> LineItem:
+        """An independent copy of the line with ``changes`` applied.
+
+        The way to derive a line from another (another quantity, another rate).
+        A constructor that lists the fields one by one forgets the next field
+        that is added: it is how a bill split among friends lost the type of an
+        article code, and a quote lost it on its way to the DDT.
+        """
+        return replace(copy.deepcopy(self), **changes)
 
 
 @dataclass
@@ -389,6 +594,7 @@ class WithholdingTax:
     def __post_init__(self) -> None:
         self.amount = D(self.amount)
         self.rate = D(self.rate)
+        self.kind = member(WithholdingType, self.kind, "Tipo di ritenuta")
 
 
 @dataclass
@@ -413,6 +619,7 @@ class SocialSecurityFund:
         if self.taxable is not None:
             self.taxable = D(self.taxable)
         self.vat_rate = D(self.vat_rate)
+        self.nature = optional_member(VatNature, self.nature, "Natura IVA della cassa")
 
 
 @dataclass
@@ -476,6 +683,9 @@ class TransportDetails:
     delivery_address: Address | None = None
 
     def __post_init__(self) -> None:
+        self.reason = member(TransportReason, self.reason, "Causale del trasporto")
+        self.by = member(TransportBy, self.by, "Trasporto a cura di")
+        self.freight = optional_member(Freight, self.freight, "Porto")
         if self.gross_weight is not None:
             self.gross_weight = D(self.gross_weight)
         if self.net_weight is not None:
@@ -511,14 +721,29 @@ class TransportDetails:
 
 @dataclass
 class Attachment:
+    """Un file allegato al documento, con il suo contenuto in byte."""
+
+    #: The name the document gives the file. In a received invoice the sender
+    #: chose it: to save the content use :attr:`safe_filename`.
     filename: str
     content: bytes
     mime: str = "application/octet-stream"
     description: str | None = None
 
+    @property
+    def safe_filename(self) -> str:
+        """:attr:`filename` as a name a file can be saved under: the last part of
+        a path, without control characters or the names Windows reserves. Two
+        attachments may still share it."""
+        from .naming import storable_name
+
+        return storable_name(self.filename)
+
 
 @dataclass
 class BankAccount:
+    """Il conto su cui si paga. L'IBAN si può scrivere con gli spazi."""
+
     iban: str
     bank_name: str | None = None
     holder: str | None = None
@@ -527,11 +752,24 @@ class BankAccount:
 
 @dataclass
 class Payment:
+    """Una rata: come si paga, quanto, entro quando.
+
+    ``amount`` assente vale per tutto il dovuto. ``condition`` è il codice
+    CondizioniPagamento: TP01 a rate, TP02 completo, TP03 anticipo.
+    """
+
     means: PaymentMeans = PaymentMeans.BANK_TRANSFER
     amount: Decimal | None = None
     due_date: date | None = None
     account: BankAccount | None = None
     condition: str = "TP02"           # CondizioniPagamento
+
+    def __post_init__(self) -> None:
+        # None resta None: check_pos_alignment lo segnala.
+        means: Any = optional_member(PaymentMeans, self.means, "Modalità di pagamento")
+        self.means = means
+        if self.amount is not None:
+            self.amount = D(self.amount)
 
 
 @dataclass(frozen=True)
@@ -551,6 +789,8 @@ class Advisory:
 
 @dataclass
 class VatSummary:
+    """Imponibile e imposta di un'aliquota, o di una natura."""
+
     vat_rate: Decimal
     taxable: Decimal
     tax: Decimal
@@ -604,23 +844,23 @@ class _TotalsMixin:
             bucket(fund.vat_rate, fund.nature)[0] += fund.amount
         # Apply document-level allowances/charges to their rate bucket
         # (default to the first/most-common rate when unspecified).
+        first_at: dict[str, str] = {}
+        for key in order:
+            first_at.setdefault(key.split("|", 1)[0], key)
         for ac in self.allowances_charges:
             # No lines at all is a draft, or a document `check()` is looking at
             # precisely because it is broken: it must still add up to a number.
             rate = ac.vat_rate if ac.vat_rate is not None else (
                 self.lines[0].vat_rate if self.lines else Decimal("0"))
-            prefix = f"{rate:.2f}|"
-            key = next((k for k in order if k.startswith(prefix)), None)
-            if key is None:
+            if f"{rate:.2f}" not in first_at:
                 # A document charge at a rate no line uses still has to be
                 # taxed and totalled. Skipping it — which is what this did —
                 # made the amount vanish from the totals while still being
                 # rendered into the XML: an invoice that under-bills and does
                 # not add up. Give it its own riepilogo instead.
-                key = key_for(rate, None)
-                buckets[key] = [Decimal("0"), None, None]
-                order.append(key)
-            buckets[key][0] += ac.signed
+                bucket(rate, None)
+                first_at[f"{rate:.2f}"] = key_for(rate, None)
+            buckets[first_at[f"{rate:.2f}"]][0] += ac.signed
         out: list[VatSummary] = []
         for key in order:
             rate = D(key.split("|", 1)[0])
@@ -702,6 +942,14 @@ class _TotalsMixin:
 
 @dataclass
 class Invoice(_TotalsMixin):
+    """Una fattura, una nota di credito o di debito, un'autofattura: lo dice
+    ``document_type``.
+
+    I prezzi sono netti e i totali si calcolano dalle righe: :meth:`vat_summary`,
+    :meth:`total_document`, :meth:`total_payable`. :meth:`validate` si ferma su ciò che
+    rende il documento non emettibile; :meth:`check` elenca gli avvisi che non lo fermano.
+    """
+
     number: str
     date: date
     seller: Party
@@ -742,6 +990,20 @@ class Invoice(_TotalsMixin):
     #: consideration, the date the buyer entered the insolvency procedure, or
     #: the date the enforcement proved fruitless.
     variation_event_date: _Date | None = None
+
+    def __post_init__(self) -> None:
+        self.document_type = member(DocumentType, self.document_type, "Tipo di documento")
+        self.transmission_format = member(TransmissionFormat, self.transmission_format,
+                                          "Formato di trasmissione")
+        self.exigibility = optional_member(VatExigibility, self.exigibility,
+                                           "Esigibilità dell'IVA")
+        self.variation = optional_member(VariationReason, self.variation, "Motivo di variazione")
+        if isinstance(self.currency, str):
+            self.currency = self.currency.strip().upper()
+        if self.stamp_duty is not None:
+            self.stamp_duty = D(self.stamp_duty)
+        if self.rounding is not None:
+            self.rounding = D(self.rounding)
 
     # ── who issues it ─────────────────────────────────────────────────
 
@@ -807,6 +1069,7 @@ class Invoice(_TotalsMixin):
             raise ValidationError("La fattura deve avere almeno una riga")
         if not self.number:
             raise ValidationError("Numero documento mancante")
+        self._check_days_and_rates()
         for ref in self.references:
             for line_no in ref.line_numbers:
                 # A reference to a line that does not exist is not a style
@@ -819,6 +1082,25 @@ class Invoice(_TotalsMixin):
         if self.transport is not None:
             self.transport.validate()
         profile.validate_invoice(self)
+
+    def _check_days_and_rates(self) -> None:
+        if not _CURRENCY.fullmatch(str(self.currency)):
+            raise ValidationError("Valuta: serve un codice ISO 4217 di tre lettere maiuscole")
+        _require_day(self.date, "Data del documento")
+        days = [("Scadenza del pagamento", p.due_date) for p in self.payments]
+        days += [(f"Data del riferimento '{r.kind}'", r.date) for r in self.references]
+        for number, line in enumerate(self.lines, start=1):
+            _checked_rate(line.vat_rate, f"Riga {number}")
+            days += [(f"Riga {number}: periodo", line.period_start),
+                     (f"Riga {number}: periodo", line.period_end)]
+        for what, day in days:
+            if day is not None:
+                _require_day(day, what)
+        for ac in self.allowances_charges:
+            if ac.vat_rate is not None:
+                _checked_rate(ac.vat_rate, "Sconto o maggiorazione di documento")
+        for fund in self.funds:
+            _checked_rate(fund.vat_rate, "Cassa previdenziale")
 
     def check(self) -> list[Advisory]:
         """Non-fatal findings: things worth a human look before sending.
@@ -834,6 +1116,11 @@ class Invoice(_TotalsMixin):
         """
         from .countries import EU_COUNTRIES, profile_for
 
+        try:
+            self.total_document()
+        except ValidationError as exc:
+            # Two amounts within the scale may multiply past it.
+            return [Advisory("amounts", f"I totali non si calcolano: {exc}")]
         out: list[Advisory] = []
         seller_country = self.seller.country_code
         buyer_country = self.buyer.country_code
@@ -897,6 +1184,9 @@ class Invoice(_TotalsMixin):
 
         out.extend(self._correction_advisories())
         out.extend(self._deferred_advisories())
+        out.extend(self._immediate_advisories())
+        out.extend(self._discount_advisories())
+        out.extend(self._unit_advisories())
         # The rate is the issuer's country's: a TD18 applies the Italian one.
         out.extend(self._category_advisories(self.issuer().country_code))
         return out
@@ -904,12 +1194,18 @@ class Invoice(_TotalsMixin):
     def _deferred_advisories(self) -> list[Advisory]:
         """Findings for a deferred invoice (TD24/TD25) built on delivery notes.
 
-        Art. 21 c.4 lett. a) DPR 633/72: the deliveries of one calendar month to
+        Art. 72 c.4 lett. a) of the testo unico IVA (D.Lgs. 10/2026; up to 2026
+        art. 21 c.4 lett. a) DPR 633/72): the deliveries of one calendar month to
         one customer, each documented by a DDT, may be billed with ONE invoice
         issued by the 15th of the following month. Both halves of that sentence
         go wrong in practice — DDTs of two months folded into one invoice, and
         an invoice dated after the deadline — and SdI checks neither, so the
         first to notice is an audit.
+
+        A TD25 follows lett. b) instead: the goods go from the seller's own
+        supplier straight to the customer, and the invoice may wait for the END
+        of the following month. Up to 0.12.1 it was measured against the 15th,
+        and a TD25 of the 20th was reported late when it was not.
 
         Only DDT references with a date count: without the date there is
         nothing to measure (and FatturaPA refuses the reference anyway).
@@ -927,17 +1223,19 @@ class Invoice(_TotalsMixin):
             out.append(Advisory(
                 "deferred_mixed_months",
                 f"Fattura differita che raggruppa DDT di mesi diversi ({listed}): "
-                "l'art. 21 c.4 lett. a DPR 633/72 consente una sola fattura per le "
+                f"l'{deferred_invoice_law(self.date)} consente una sola fattura per le "
                 "consegne dello stesso mese solare. Emetterne una per mese.",
             ))
-        year, month = months[0]
-        deadline = date(year + 1, 1, 15) if month == 12 else date(year, month + 1, 15)
+        triangular = self.document_type is DocumentType.DEFERRED_INVOICE_TRIANGULAR
+        deadline = (triangular_invoice_deadline if triangular
+                    else deferred_invoice_deadline)(dated[0])
+        law = (triangular_invoice_law if triangular else deferred_invoice_law)(self.date)
         if self.date > deadline:
             out.append(Advisory(
                 "deferred_late",
                 f"Fattura differita datata {self.date:%d/%m/%Y}: per le consegne di "
-                f"{month:02d}/{year} il termine di emissione era il "
-                f"{deadline:%d/%m/%Y} (art. 21 c.4 lett. a DPR 633/72).",
+                f"{dated[0]:%m/%Y} il termine di emissione era il "
+                f"{deadline:%d/%m/%Y} ({law}).",
             ))
         if self.date < dated[-1]:
             out.append(Advisory(
@@ -947,6 +1245,78 @@ class Invoice(_TotalsMixin):
                 "documenta, non le precede.",
             ))
         return out
+
+    def _immediate_advisories(self) -> list[Advisory]:
+        """An ordinary invoice (TD01) for goods delivered more than twelve days before.
+
+        The classic slip of who bills DDTs at the end of the month: the right
+        deadline, the wrong type. As a TD24 the invoice is on time, as a TD01 it
+        is late, and SdI delivers both. The delivery is the DDT's date; goods on
+        approval or in deposit are sold later than they are delivered, which is
+        why this is a question and not a verdict.
+        """
+        if (self.document_type is not DocumentType.INVOICE
+                or self.issuer().country_code != "IT"):
+            return []
+        dated = sorted((r.date, r.doc_id) for r in self.references if r.kind == "ddt" and r.date)
+        if not dated:
+            return []
+        delivered, number = dated[0]
+        deadline = immediate_invoice_deadline(delivered)
+        if self.date <= deadline:
+            return []
+        return [Advisory(
+            "immediate_late",
+            f"Fattura immediata (TD01) datata {self.date:%d/%m/%Y} per la consegna del DDT "
+            f"{number} del {delivered:%d/%m/%Y}: il termine dei dodici giorni era il "
+            f"{deadline:%d/%m/%Y} ({immediate_invoice_law(self.date)}). Se fattura le consegne "
+            "di un mese è una fattura differita (TD24); se la merce era in conto visione o in "
+            "deposito, verificare la data della vendita.",
+        )]
+
+    def _discount_advisories(self) -> list[Advisory]:
+        """A line discount whose percentage and amount say two different things."""
+        return [
+            Advisory(
+                "discount_percent",
+                f"Riga {number}: lo sconto di {discount.amount} non è il {discount.percent}% "
+                "indicato. Vale l'importo; la percentuale non viene scritta né stampata.",
+            )
+            for number, line in enumerate(self.lines, start=1)
+            for discount, percent in zip(line.discounts, line.discount_percentages(), strict=True)
+            if discount.percent is not None and percent is None
+        ]
+
+    def _unit_advisories(self) -> list[Advisory]:
+        """Units of measure without a UN/ECE code, one finding per unit.
+
+        Only on a document that travels as UBL or CII, which is what the country of
+        either party exchanges: in FatturaPA and in KSeF the unit is free text, and
+        «BANCALE EPAL» is as good as any other. A document the buyer issues (TD17)
+        never reaches the seller, so the seller's country does not count.
+        """
+        from .countries import profile_for
+        from .units import UNKNOWN_UNIT, unit_code
+
+        issuer = self.issuer().country_code
+        readers = {issuer} if self.issued_by_buyer else {issuer, self.buyer.country_code}
+        if not any(profile_for(c).default_standard in ("ubl", "cii") for c in readers):
+            return []
+        unknown: dict[str, list[int]] = {}
+        for number, line in enumerate(self.lines, start=1):
+            if unit_code(line.unit_of_measure, issuer) is None:
+                unknown.setdefault((line.unit_of_measure or "").strip(), []).append(number)
+        return [
+            Advisory(
+                "unit_code",
+                f"{'Riga' if len(numbers) == 1 else 'Righe'} {', '.join(map(str, numbers))}: "
+                f"l'unità di misura «{unit}» non ha un codice UN/ECE. In UBL e in CII esce come "
+                f"{UNKNOWN_UNIT} («definita fra le parti») con il testo fra gli attributi della "
+                "riga: per farla leggere al gestionale di chi riceve serve un codice ufficiale, "
+                "per esempio H87 per i pezzi.",
+            )
+            for unit, numbers in unknown.items()
+        ]
 
     def _category_advisories(self, seller_country: str) -> list[Advisory]:
         """Lines whose rate disagrees with what the country charges for that
@@ -959,7 +1329,7 @@ class Invoice(_TotalsMixin):
         worth asking, never a verdict.
         """
         out: list[Advisory] = []
-        for line in self.lines:
+        for number, line in enumerate(self.lines, start=1):
             if line.category is None:
                 continue
             expected = rate_for(seller_country, line.category)
@@ -967,7 +1337,7 @@ class Invoice(_TotalsMixin):
                 continue
             out.append(Advisory(
                 "rate_category",
-                f"Riga '{line.description}': aliquota {line.vat_rate}% per "
+                f"Riga {number}: aliquota {line.vat_rate}% per "
                 f"'{line.category.value}', ma {seller_country} applica di norma "
                 f"{expected}% a questa categoria. Verificare — le eccezioni "
                 "nazionali esistono, ma di solito è un errore di aliquota.",

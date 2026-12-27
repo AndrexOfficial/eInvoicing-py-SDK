@@ -22,12 +22,13 @@ TD16-TD19 sta in due registri e pesa sia a debito sia a credito. Per questo
 (:class:`VatMovement`, ognuno con la sua data e la riga della comunicazione
 LIPE in cui finisce), e :func:`settle` somma solo i movimenti.
 
-Le regole e le loro fonti, verificate l'8 dicembre 2026
+Le regole e le loro fonti, verificate il 26 dicembre 2026
 (:data:`LEDGER_VERIFIED_AS_OF`), con gli indirizzi in ``docs/LEDGER.md``:
 
 * liquidazione mensile entro il 16, detrazione dei documenti ricevuti e
   annotati entro il 15 del mese dopo l'operazione nel mese dell'operazione,
-  salvo il cambio d'anno: art. 1 c.1 DPR 100/1998;
+  salvo il cambio d'anno: art. 1 c.1 DPR 100/1998; vale anche per i trimestrali
+  (circolare 14/E del 17 giugno 2019, § 3.4);
 * versamento non dovuto fino a **100 euro**, che si somma al periodo dopo e va
   comunque versato entro il 16 dicembre (mensili) o il 16 novembre
   (trimestrali): art. 1 c.4 DPR 100/1998 e art. 7 c.1 lett. a DPR 542/1999 come
@@ -46,10 +47,14 @@ Le regole e le loro fonti, verificate l'8 dicembre 2026
   DL 331/1993; corrispettivi poi fatturati scorporati dal giorno: FAQ n. 45
   dell'Agenzia sulla fatturazione elettronica e risposta n. 7 del 2019.
 
-Dal **1° gennaio 2027** il testo unico IVA (D.Lgs. 19 gennaio 2026 n. 10)
-abroga il DPR 633/72 e la L. 405/1990 e riporta le stesse regole in articoli
-nuovi (registri artt. 86-88, versamenti art. 109, acconto art. 111, scissione
-art. 65, cassa art. 132): i numeri cambiano, le regole usate qui no.
+Dal **1° gennaio 2027** le stesse regole stanno in tre testi unici. Il testo
+unico IVA (D.Lgs. 19 gennaio 2026 n. 10) abroga il DPR 633/72, la L. 405/1990 e i
+commi del D.Lgs. 127/2015 sui corrispettivi: effettuazione ed esigibilità art. 24,
+detrazione art. 56, inversione contabile art. 64, scissione art. 65, corrispettivi
+telematici art. 82, registri artt. 86-88, scorporo art. 109, acconto art. 111,
+IVA per cassa art. 132. La LIPE passa all'art. 51 del D.Lgs. 141/2026, i termini
+di versamento agli artt. 8 e 11 del D.Lgs. 33/2025. Il DPR 100/1998 e il DPR
+542/1999 restano. I numeri cambiano, le regole usate qui no.
 
 Ciò che la legge lascia al contribuente (mensile o trimestrale, metodo
 dell'acconto, quanto credito dell'anno prima usare, percentuale di
@@ -59,13 +64,17 @@ from __future__ import annotations
 
 import calendar
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from enum import Enum
 
+from ._fields import member
 from .commerce import Takings
+from .deadlines import fifteenth_of_next_month
 from .enums import DocumentType, VatNature
 from .errors import ValidationError
 from .i18n import translate
@@ -108,7 +117,7 @@ __all__ = [
 ]
 
 #: Quando le regole di questo modulo sono state rilette sulle fonti.
-LEDGER_VERIFIED_AS_OF = date(2026, 12, 8)
+LEDGER_VERIFIED_AS_OF = date(2026, 12, 26)
 
 #: Sotto questa soglia (inclusa) il versamento periodico non si fa e si somma
 #: al periodo successivo (art. 1 c.4 DPR 100/1998; art. 7 c.1 lett. a DPR
@@ -247,9 +256,11 @@ class VatPeriod:
         (istruzioni LIPE): ``q4_with_annual_return=False``.
 
         Nominale: un termine che cade di sabato o in un festivo slitta al primo
-        giorno lavorativo, e quelli fra l'1 e il 20 agosto al 20 agosto (art. 37
-        c.11-bis DL 223/2006, richiamato nella circolare 9/E del 2024). Il
-        calendario dei festivi lo conosce chi incorpora il pacchetto.
+        giorno lavorativo (art. 18 c.1 D.Lgs. 241/1997; dal 2027 art. 8 c.1 D.Lgs.
+        33/2025), e quelli fra l'1 e il 20 agosto al 20 agosto (art. 37 c.11-bis
+        DL 223/2006, richiamato nella circolare 9/E del 2024; dal 2027 art. 11
+        D.Lgs. 33/2025). Il calendario dei festivi lo conosce chi incorpora il
+        pacchetto.
         """
         if self.frequency is Frequency.MONTHLY:
             nxt = self.next()
@@ -269,7 +280,8 @@ class Register(str, Enum):
     SALES = "sales"
     #: Registro dei corrispettivi (art. 24; dal 2027 art. 87). Con il
     #: registratore telematico la trasmissione sostituisce l'annotazione (art. 2
-    #: c.1 D.Lgs. 127/2015), ma la liquidazione resta fatta su quei numeri.
+    #: c.1 D.Lgs. 127/2015; dal 2027 art. 82 c.1 D.Lgs. 10/2026), ma la
+    #: liquidazione resta fatta su quei numeri.
     TAKINGS = "takings"
     #: Registro degli acquisti (art. 25; dal 2027 art. 88).
     PURCHASES = "purchases"
@@ -281,7 +293,8 @@ class Register(str, Enum):
 class Chargeability(str, Enum):
     """Come l'imposta di un documento arriva alla liquidazione."""
 
-    #: Nel periodo dell'operazione (art. 6 c.5 primo periodo DPR 633/72).
+    #: Nel periodo dell'operazione (art. 6 c.5 primo periodo DPR 633/72; dal
+    #: 2027 art. 24 c.5 D.Lgs. 10/2026).
     IMMEDIATE = "immediate"
     #: IVA per cassa: all'incasso, in proporzione, o dopo un anno (art.
     #: 32-bis DL 83/2012).
@@ -407,6 +420,9 @@ class VatMovement:
     vat_rate: Decimal | None = None
     nature: VatNature | None = None
     reason: str = ""
+    #: Solo per la detrazione di una fattura ricevuta: il giorno dell'operazione,
+    #: da cui si conta il termine per detrarre nel mese prima.
+    operation: date | None = None
 
 
 # ── ciò che il chiamante sa e il documento no ─────────────────────────────
@@ -423,12 +439,15 @@ class Sale:
     * ``no_time_limit``: il cessionario è stato assoggettato a una procedura
       concorsuale prima dell'anno: per l'IVA per cassa il limite annuale non si
       applica (art. 32-bis c.1 DL 83/2012).
+    * ``protocol``: il numero che la fattura ha già nel registro, per chi lo ha
+      stampato. Senza, lo assegna :func:`build_ledger`.
     """
 
     invoice: Invoice
     collections: Sequence[Collection] = ()
     operation_date: date | None = None
     no_time_limit: bool = False
+    protocol: int | None = None
 
 
 @dataclass
@@ -446,6 +465,10 @@ class Purchase:
       quello che il pacchetto ricava (vedi :func:`build_ledger`). Il diritto si
       può esercitare anche dopo, fino alla dichiarazione del secondo anno
       successivo (art. 19 c.1 DPR 633/72): è una scelta, quindi un parametro.
+    * ``protocol``: il numero che la fattura ha già nel registro.
+    * ``operation_date``: il giorno dell'operazione quando non è la data della
+      fattura. Per una differita TD24 si prende da sé l'ultimo DDT che cita, e la
+      detrazione può andare nel mese delle consegne (art. 1 c.1 DPR 100/1998).
     """
 
     invoice: Invoice
@@ -456,6 +479,7 @@ class Purchase:
     payments: Sequence[Collection] = ()
     deduct_on: date | None = None
     protocol: int | None = None
+    operation_date: date | None = None
 
 
 @dataclass
@@ -600,11 +624,22 @@ class VatLedger:
 def _tax_id(party: Party) -> str | None:
     if party.vat_number:
         return f"{party.country_code}{party.normalized_vat()}"
-    return party.tax_code
+    return party.normalized_tax_code() or None
 
 
 def _key(invoice: Invoice) -> tuple[str, str, date, str | None]:
     return (invoice.document_type.value, invoice.number, invoice.date, _tax_id(invoice.seller))
+
+
+def _passed_twice(invoices: Iterable[Invoice], where: str) -> list[Advisory]:
+    """Lo stesso documento più volte nello stesso elenco: l'imposta conterebbe doppia."""
+    times = Counter((*_key(invoice), invoice.seller.display_name()) for invoice in invoices
+                    if invoice.document_type not in _INTEGRATIONS)
+    return [Advisory(
+        "ledger_duplicate_document",
+        f"Il documento {number} del {day:%d/%m/%Y} compare {count} volte fra {where}: "
+        "passarlo una volta sola, o i registri e la liquidazione lo contano più volte.")
+        for (_, number, day, *_seller), count in times.items() if count > 1]
 
 
 def _cites(note: Invoice, invoice: Invoice) -> bool:
@@ -612,16 +647,16 @@ def _cites(note: Invoice, invoice: Invoice) -> bool:
                and (ref.date is None or ref.date == invoice.date) for ref in note.references)
 
 
-def _operation_date(sale: Sale) -> date:
-    if sale.operation_date is not None:
-        return sale.operation_date
-    invoice = sale.invoice
+def _operation_date(document: Sale | Purchase) -> date:
+    if document.operation_date is not None:
+        return document.operation_date
+    invoice = document.invoice
     if invoice.document_type is DocumentType.DEFERRED_INVOICE:
         ddts = [r.date for r in invoice.references if r.kind == "ddt" and r.date]
         if ddts:
             # Le consegne di una differita sono di un solo mese: la fattura
             # si annota «con riferimento allo stesso mese di effettuazione».
-            return max(ddts)
+            return min(max(ddts), invoice.date)
     return invoice.date
 
 
@@ -641,14 +676,33 @@ def _default_deduction(operation: date, available: date) -> date:
     «ricevuto e annotato entro il 15 del mese successivo a quello di
     effettuazione dell'operazione» si detrae già nel mese dell'operazione,
     «fatta eccezione per i documenti di acquisto relativi ad operazioni
-    effettuate nell'anno precedente» (art. 1 c.1 DPR 100/1998; per i trimestrali
-    c.1-bis). Il più presto che la legge consente.
+    effettuate nell'anno precedente» (art. 1 c.1 DPR 100/1998; anche per i
+    trimestrali, circolare 14/E del 2019, § 3.4). Il più presto che la legge
+    consente.
     """
-    nxt = date(operation.year + 1, 1, 15) if operation.month == 12 else date(
-        operation.year, operation.month + 1, 15)
-    if available <= nxt and available.year == operation.year:
-        return operation
-    return available
+    return operation if _in_time(operation, available) else available
+
+
+def _in_time(operation: date, available: date) -> bool:
+    """Ricevuto e annotato in tempo per detrarre nel mese dell'operazione."""
+    return available <= fifteenth_of_next_month(operation) and available.year == operation.year
+
+
+def _refuse_unlawful_deduction(purchase: Purchase, operation: date, recorded: date) -> None:
+    """Una ``deduct_on`` che nessuna liquidazione ammette. Quelle che dipendono
+    dalla cadenza le segnala :func:`settle`, che la conosce."""
+    chosen, number = purchase.deduct_on, purchase.invoice.number
+    if chosen is None:
+        return
+    if chosen < operation:
+        raise ValidationError(
+            f"Acquisto {number}: detrazione il {chosen:%d/%m/%Y}, prima "
+            f"dell'operazione ({operation:%d/%m/%Y})")
+    if chosen.year < purchase.received.year:
+        raise ValidationError(
+            f"Acquisto {number}: detrazione il {chosen:%d/%m/%Y}, ma il documento è stato ricevuto "
+            f"nel {purchase.received.year}. Un'operazione dell'anno prima si detrae da quando è "
+            f"annotata, il {recorded:%d/%m/%Y} (art. 1 c.1 DPR 100/1998)")
 
 
 def _lines(invoice: Invoice, sign: Decimal) -> list[RegisterLine]:
@@ -754,7 +808,8 @@ def _staged(*, on: Sequence[tuple[date, dict[tuple[Decimal, VatNature | None], D
 def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
                  received: Iterable[Invoice | Purchase] = (),
                  takings: Iterable[TakingsDay] = (),
-                 cash_accounting: bool = False) -> VatLedger:
+                 cash_accounting: bool = False,
+                 first_protocol: Mapping[Register | str, int] | None = None) -> VatLedger:
     """I registri IVA e i movimenti di liquidazione dei documenti dati.
 
     * ``issued``: le fatture emesse (anche come :class:`Sale`, per gli incassi):
@@ -769,6 +824,10 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
       32-bis DL 83/2012). Decide come si leggono le fatture emesse con
       ``EsigibilitaIVA`` D (per cassa, con il limite di un anno, invece che
       differite senza limite) e rinvia la detrazione degli acquisti al pagamento.
+    * ``first_protocol``: da che numero parte ogni registro, per chi ne stampa un
+      mese per volta: ``{Register.SALES: 213}``. Vale per l'anno del primo
+      documento, gli anni dopo ripartono da 1; un registro non nominato parte da 1.
+      I corrispettivi di due anni passati insieme continuano la numerazione.
 
     Le integrazioni TD16-TD19 vanno **in tutti e due i registri** (art. 17 c.5
     DPR 633/72, art. 47 DL 331/1993): l'imposta a debito nelle vendite e la
@@ -779,22 +838,26 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
 
     Non solleva sui documenti sospetti: li annota in ``advisories``.
     """
+    first = _first_numbers(first_protocol or {})
     advisories: list[Advisory] = []
     movements: list[VatMovement] = []
     sales_drafts: list[tuple[date, int, dict[str, object]]] = []
     purchase_drafts: list[tuple[date, int, dict[str, object]]] = []
     sales = [s if isinstance(s, Sale) else Sale(s) for s in issued]
     purchases = [p if isinstance(p, Purchase) else Purchase(p, received=p.date) for p in received]
+    advisories.extend(_passed_twice((s.invoice for s in sales), "gli emessi"))
+    advisories.extend(_passed_twice((p.invoice for p in purchases), "i ricevuti"))
 
     def move(on: date, row: LedgerRow, amount: Decimal, register: Register, document: str,
              recorded: date, rate: Decimal | None = None, nature: VatNature | None = None,
-             reason: str = "") -> None:
+             reason: str = "", operation: date | None = None) -> None:
         if amount:
             movements.append(VatMovement(on, row, q2(amount), register, document, recorded,
-                                         rate, nature, reason))
+                                         rate, nature, reason, operation))
 
     # ── integrazioni: una volta sola, nei due registri ────────────────
     integrations: dict[tuple[str, str, date, str | None], tuple[Purchase, date]] = {}
+    sale_protocols = {_key(s.invoice): s.protocol for s in sales}
     for p in purchases:
         if p.invoice.document_type in _INTEGRATIONS:
             integrations.setdefault(_key(p.invoice), (p, p.invoice.date))
@@ -819,7 +882,8 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
             "register": Register.SALES, "number": inv.number, "issued": inv.date, "recorded": vat_day,
             "document_type": inv.document_type, "counterparty": inv.seller.display_name(),
             "counterparty_id": _tax_id(inv.seller), "lines": tuple(debit_lines),
-            "chargeability": Chargeability.REVERSE_CHARGE, "note": "integrazione"}))
+            "chargeability": Chargeability.REVERSE_CHARGE, "note": "integrazione",
+            "protocol": sale_protocols.get(_key(inv))}))
         purchase_drafts.append((recorded, len(purchase_drafts), {
             "register": Register.PURCHASES, "number": inv.number, "issued": inv.date, "recorded": recorded,
             "document_type": inv.document_type, "counterparty": inv.seller.display_name(),
@@ -885,7 +949,7 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
             "chargeability": chargeability,
             "in_settlement": chargeability is not Chargeability.SPLIT_PAYMENT,
             "note": "scissione dei pagamenti" if chargeability is Chargeability.SPLIT_PAYMENT
-            else None}))
+            else None, "protocol": s.protocol}))
         for ln in lines:
             if ln.nature not in _OUTSIDE_VOLUME:
                 move(operation, LedgerRow.VP2, ln.taxable, Register.SALES, inv.number, operation,
@@ -919,16 +983,16 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
             cap = _add_year(_operation_date(s))
         documents = []
         paid = [(c.on, c.amount) for c in s.collections]
-        for member in [s, *linked[key]]:
-            doc = member.invoice
+        for part in [s, *linked[key]]:
+            doc = part.invoice
             sign = Decimal("-1") if doc.document_type.is_credit_note else Decimal("1")
             buckets: dict[tuple[Decimal, VatNature | None], Decimal] = {}
             for summary in doc.vat_summary():
                 k = (summary.vat_rate, summary.nature)
                 buckets[k] = buckets.get(k, _ZERO) + sign * summary.tax
-            documents.append((_operation_date(member), buckets, sign * amount_due(doc)))
-            if member is not s:
-                paid.extend((c.on, c.amount) for c in member.collections)
+            documents.append((_operation_date(part), buckets, sign * amount_due(doc)))
+            if part is not s:
+                paid.extend((c.on, c.amount) for c in part.collections)
         if linked[key]:
             advisories.append(Advisory(
                 "ledger_deferred_notes_netted",
@@ -956,10 +1020,8 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
             raise ValidationError(
                 f"Acquisto {inv.number}: annotato il {recorded:%d/%m/%Y}, prima di riceverlo "
                 f"({p.received:%d/%m/%Y})")
-        if p.deduct_on is not None and p.deduct_on < inv.date:
-            raise ValidationError(
-                f"Acquisto {inv.number}: detrazione il {p.deduct_on:%d/%m/%Y}, prima "
-                f"dell'operazione ({inv.date:%d/%m/%Y})")
+        operation = _operation_date(p)
+        _refuse_unlawful_deduction(p, operation, recorded)
         sign = Decimal("-1") if kind.is_credit_note else Decimal("1")
         lines = _purchase_lines(p, sign)
         exigibility = inv.resolved_exigibility()
@@ -1005,7 +1067,7 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
         elif kind.is_credit_note:
             deduct = recorded
         else:
-            deduct = _default_deduction(inv.date, recorded)
+            deduct = _default_deduction(operation, recorded)
         # Un documento la cui detrazione torna al mese dell'operazione è annotato
         # con riferimento a quel mese: lì va anche il suo imponibile (VP3). Una
         # detrazione rinviata, invece, non sposta l'annotazione, e per chi è in IVA
@@ -1020,12 +1082,12 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
         if chargeability is Chargeability.SPLIT_PAYMENT:
             continue
         if chargeability is Chargeability.CASH_ACCOUNTING and p.deduct_on is None:
-            cap = _add_year(inv.date)
+            cap = _add_year(operation)
             deductible: dict[tuple[Decimal, VatNature | None], Decimal] = {}
             for ln in lines:
                 k = (ln.vat_rate, ln.nature)
                 deductible[k] = deductible.get(k, _ZERO) + ln.deductible
-            staged = _staged(on=[(inv.date, deductible, amount_due(inv))],
+            staged = _staged(on=[(operation, deductible, amount_due(inv))],
                              paid=[(c.on, c.amount) for c in p.payments], cap=cap)
             for day, (rate, nature), delta, reason in staged:
                 move(max(day, recorded), LedgerRow.VP5, delta, Register.PURCHASES, inv.number,
@@ -1033,13 +1095,13 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
             continue
         for ln in lines:
             move(deduct, LedgerRow.VP5, ln.deductible, Register.PURCHASES, inv.number, recorded,
-                 ln.vat_rate, ln.nature)
+                 ln.vat_rate, ln.nature, operation=None if kind.is_credit_note else operation)
 
     # ── corrispettivi ─────────────────────────────────────────────────
     takings_entries: list[RegisterEntry] = []
     takings_list = sorted(takings, key=lambda t: t.on)
     by_day: dict[date, TakingsDay] = {}
-    for n, td in enumerate(takings_list, start=1):
+    for n, td in enumerate(takings_list, start=first[Register.TAKINGS]):
         if td.on in by_day:
             raise ValidationError(f"Corrispettivi del {td.on:%d/%m/%Y} passati due volte")
         by_day[td.on] = td
@@ -1071,7 +1133,8 @@ def build_ledger(*, issued: Iterable[Invoice | Sale] = (),
                     "quel giorno: va scorporato (takings_days(…, invoiced=[…])), o lo stesso "
                     "incasso conta due volte."))
 
-    return VatLedger(_numbered(sales_drafts), tuple(takings_entries), _numbered(purchase_drafts),
+    return VatLedger(_numbered(sales_drafts, first[Register.SALES]), tuple(takings_entries),
+                     _numbered(purchase_drafts, first[Register.PURCHASES]),
                      tuple(sorted(movements, key=lambda m: (m.on, m.register.value))),
                      cash_accounting, tuple(advisories))
 
@@ -1092,7 +1155,9 @@ def _cited_receipts(invoice: Invoice) -> list[tuple[str | None, Decimal | None, 
     out: list[tuple[str | None, Decimal | None, date]] = []
     for number, day_text in _CITED_RECEIPT.findall(invoice.causale or ""):
         d, m, y = (int(x) for x in day_text.split("/"))
-        out.append((number, None, date(y, m, d)))
+        # Testo libero: una data che non esiste non indica nessuno scontrino.
+        with suppress(ValueError):
+            out.append((number, None, date(y, m, d)))
     for line in invoice.lines:
         for item in getattr(line, "management_data", None) or ():
             if item.kind in _RECEIPT_KINDS and item.date is not None:
@@ -1109,11 +1174,24 @@ def _same_receipt(number: str, label: str | None, progressive: Decimal | None) -
     return progressive is not None and bool(digits) and int(digits[-1]) == progressive
 
 
-def _numbered(drafts: list[tuple[date, int, dict[str, object]]]) -> tuple[RegisterEntry, ...]:
+def _first_numbers(given: Mapping[Register | str, int]) -> dict[Register, int]:
+    """Da che numero parte ogni registro."""
+    first = dict.fromkeys(Register, 1)
+    for name, number in given.items():
+        register = member(Register, name, "Registro IVA in first_protocol")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValidationError(f"Registro {register.value}: il primo protocollo è un intero da 1 in su, "
+                                  f"non {number!r}")
+        first[register] = number
+    return first
+
+
+def _numbered(drafts: list[tuple[date, int, dict[str, object]]], first: int) -> tuple[RegisterEntry, ...]:
     """Le righe in ordine di annotazione, col progressivo che riparte ogni anno."""
     out: list[RegisterEntry] = []
-    counters: dict[int, int] = {}
-    for day, _, values in sorted(drafts, key=lambda d: (d[0], d[1])):
+    ordered = sorted(drafts, key=lambda d: (d[0], d[1]))
+    counters = {ordered[0][0].year: first - 1} if ordered else {}
+    for day, _, values in ordered:
         counters[day.year] = counters.get(day.year, 0) + 1
         given = values.pop("protocol", None)
         protocol = given if isinstance(given, int) else counters[day.year]
@@ -1437,6 +1515,7 @@ def settle(ledger: VatLedger, period: VatPeriod, *, previous: VatSettlement | No
             annual_credit = credit
         else:
             carried_credit = credit
+    advisories.extend(_early_deductions(moves, period))
     if previous is None and period.index > 1:
         advisories.append(Advisory(
             "settlement_without_previous",
@@ -1445,6 +1524,20 @@ def settle(ledger: VatLedger, period: VatPeriod, *, previous: VatSettlement | No
     return VatSettlement(period, vp2, vp3, vp4, vp5, vp7, vp8, vp9, vp10, vp11, vp12, vp13,
                          draft.advance_method, q2(payable), q2(carried_debit), q2(carried_credit),
                          q2(annual_credit), annual, draft.payment_due, moves, tuple(advisories))
+
+
+def _early_deductions(moves: Iterable[VatMovement], period: VatPeriod) -> list[Advisory]:
+    """Le fatture detratte nel periodo ma annotate dopo, senza le condizioni di legge."""
+    early = dict.fromkeys(
+        (m.document, m.recorded) for m in moves
+        if m.operation is not None and m.recorded > period.end
+        and not (period.contains(m.operation) and _in_time(m.operation, m.recorded)))
+    return [Advisory(
+        "settlement_early_deduction",
+        f"Acquisto {number}: detratto in {period.label} ma annotato il {recorded:%d/%m/%Y}. Si torna al "
+        "mese dell'operazione solo con un documento ricevuto e annotato entro il 15 del mese dopo, nello "
+        "stesso anno (art. 1 c.1 DPR 100/1998). Fra un anno e l'altro la detrazione passa dalla "
+        "dichiarazione annuale.") for number, recorded in early]
 
 
 def settle_year(ledger: VatLedger, year: int, frequency: Frequency = Frequency.MONTHLY, *,

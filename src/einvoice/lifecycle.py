@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
 from .enums import InvoiceState, NotificationType
-from .errors import IllegalTransition
+from .errors import IllegalTransition, ValidationError
 
 # Allowed transitions. Kept deliberately permissive on the "outcome" edges
 # (SENT can go to any SDI outcome) and strict on the build-up edges.
@@ -48,6 +48,17 @@ _NOTIF_STATE: dict[NotificationType, InvoiceState] = {
     NotificationType.RECEIPT: InvoiceState.SENT,
 }
 
+#: Dove porta uno stato letto dal fornitore (``TransportStatus.status``). ``None``:
+#: il documento è partito e non c'è altro da sapere.
+_STATUS_STATE: dict[str, InvoiceState | None] = {
+    "exported": None, "submitted": None, "pending": None, "unknown": None,
+    "delivered": InvoiceState.DELIVERED,
+    "accepted": InvoiceState.ACCEPTED,
+    "rejected": InvoiceState.REJECTED,
+    "not_delivered": InvoiceState.NOT_DELIVERED,
+    "error": InvoiceState.FAILED,
+}
+
 
 @dataclass
 class Notification:
@@ -59,6 +70,9 @@ class Notification:
     message: str | None = None
     at: datetime | None = None
     raw: dict = field(default_factory=dict)
+    #: Di quale fattura parla: il valore che ``transmit`` ha restituito in
+    #: ``SubmissionResult.provider_id``. ``None`` = la notifica non lo porta.
+    provider_id: str | None = None
 
     def target_state(self) -> InvoiceState:
         if self.type in (NotificationType.OUTCOME, NotificationType.CUSTOMER_OUTCOME):
@@ -68,6 +82,8 @@ class Notification:
 
 @dataclass
 class LifecycleEvent:
+    """Un passaggio nella vita di una fattura: lo stato, quando, chi l'ha causato."""
+
     state: InvoiceState
     at: datetime
     detail: str | None = None
@@ -141,6 +157,29 @@ class Lifecycle:
         if not seen:
             self.events.append(LifecycleEvent(
                 self.state, notification.at or datetime.now(UTC), note, actor, ignored=True))
+        return self
+
+    def apply_status(self, status: str, detail: str | None = None, *,
+                     actor: str | None = None) -> Lifecycle:
+        """Avanza con lo stato letto dal fornitore, per chi non riceve notifiche.
+
+        ``status`` è quello di ``SubmissionResult`` e di ``TransportStatus``::
+
+            answer = await transport.fetch_status(provider_id)
+            lifecycle.apply_status(answer.status, answer.message)
+
+        Una risposta che non dice niente di nuovo, o che porterebbe indietro, non
+        sposta il documento e non lascia righe nel percorso: un lavoro periodico
+        riceve la stessa risposta molte volte.
+
+        :raises ValidationError: una parola che non è fra gli stati del pacchetto.
+        """
+        if status not in _STATUS_STATE:
+            raise ValidationError(f"Stato di un invio non riconosciuto: {status!r}. Gli stati sono "
+                                  f"{', '.join(_STATUS_STATE)}")
+        target = _STATUS_STATE[status]
+        if target is not None and self.can(target):
+            self.transition(target, detail or status, actor=actor)
         return self
 
     @property

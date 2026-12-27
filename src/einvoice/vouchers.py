@@ -60,6 +60,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
+from ._fields import member
 from .enums import DocumentType, VatNature
 from .errors import ValidationError
 from .i18n import locale_for_country, translate
@@ -135,7 +136,7 @@ class Voucher:
     currency: str = "EUR"
 
     def __post_init__(self) -> None:
-        self.kind = VoucherKind(self.kind)
+        self.kind = member(VoucherKind, self.kind, "Tipo di buono")
         self.face_value = D(self.face_value)
         if self.vat_rate is not None:
             self.vat_rate = D(self.vat_rate)
@@ -146,22 +147,22 @@ class Voucher:
         if not (self.code or "").strip():
             raise ValidationError("Buono: codice mancante")
         if self.face_value <= 0 or self.face_value != q2(self.face_value):
-            raise ValidationError(f"Buono {self.code}: valore {self.face_value} non valido")
+            raise ValidationError(f"Buono: valore {self.face_value} non valido")
         if self.price is not None and not Decimal("0") <= self.price <= self.face_value:
             raise ValidationError(
-                f"Buono {self.code}: prezzo {self.price} fuori da [0, {self.face_value}]")
+                f"Buono: prezzo {self.price} fuori da [0, {self.face_value}]")
         if self.kind is VoucherKind.SINGLE_PURPOSE and self.vat_rate is None:
             raise ValidationError(
-                f"Buono monouso {self.code}: serve l'aliquota di ciò che compra: è ciò che "
+                "Buono monouso: serve l'aliquota di ciò che compra: è ciò che "
                 "lo rende monouso (art. 6-ter c.1 DPR 633/72)")
         if self.kind is VoucherKind.SINGLE_PURPOSE and self.vat_rate == 0 and self.nature is None:
-            raise ValidationError(f"Buono monouso {self.code}: aliquota zero senza natura")
+            raise ValidationError("Buono monouso: aliquota zero senza natura")
         if self.kind is VoucherKind.MULTI_PURPOSE and self.vat_rate is not None:
             raise ValidationError(
-                f"Buono multiuso {self.code}: non ha un'aliquota, l'IVA si sceglie al "
+                "Buono multiuso: non ha un'aliquota, l'IVA si sceglie al "
                 "riscatto, su ciò che compra (art. 6-quater c.3)")
         if self.expires_on is not None and self.expires_on < self.issued_on:
-            raise ValidationError(f"Buono {self.code}: scadenza anteriore all'emissione")
+            raise ValidationError("Buono: scadenza anteriore all'emissione")
 
     def is_expired(self, on: _date) -> bool:
         """Scaduto il giorno dopo ``expires_on``: l'ultimo giorno vale."""
@@ -173,7 +174,7 @@ class Voucher:
         if on is not None and self.is_expired(on):
             out.append(Advisory(
                 "voucher_expired",
-                f"Buono {self.code} scaduto il {self.expires_on:%d/%m/%Y}. Accettarlo è una "
+                f"Buono scaduto il {self.expires_on:%d/%m/%Y}. Accettarlo è una "
                 "scelta commerciale; se non viene usato, la norma non prevede un documento: "
                 "per il monouso l'IVA è stata applicata alla vendita, per il multiuso non è "
                 "mai nata. Parlarne con il commercialista."))
@@ -181,7 +182,7 @@ class Voucher:
                 and self.price < self.face_value):
             out.append(Advisory(
                 "voucher_discounted_multi_purpose",
-                f"Buono multiuso {self.code} venduto a {self.price} per un valore di "
+                f"Buono multiuso venduto a {self.price} per un valore di "
                 f"{self.face_value}: la base imponibile al riscatto è il corrispettivo pagato "
                 "per il buono (art. 13 c.5-bis DPR 633/72), mentre il registratore mette il "
                 "buono nello sconto a pagare senza toccare l'imponibile. Verificare come "
@@ -198,7 +199,7 @@ def voucher_line(voucher: Voucher, *, locale: str = "it") -> LineItem:
     voucher.validate()
     if voucher.kind is not VoucherKind.SINGLE_PURPOSE:
         raise ValidationError(
-            f"Buono multiuso {voucher.code}: la vendita non è un'operazione IVA "
+            "Buono multiuso: la vendita non è un'operazione IVA "
             "(art. 6-quater c.2), non ha una riga da battere")
     text = (voucher.description or "").strip() or translate("voucher.line", locale,
                                                              code=voucher.code)
@@ -238,7 +239,7 @@ def voucher_invoice(voucher: Voucher, *, seller: Party, buyer: Party, number: st
     voucher.validate()
     if voucher.kind is not VoucherKind.SINGLE_PURPOSE:
         raise ValidationError(
-            f"Buono multiuso {voucher.code}: la vendita non è un'operazione IVA "
+            "Buono multiuso: la vendita non è un'operazione IVA "
             "(art. 6-quater c.2): nessuna fattura con IVA, l'IVA si applica al riscatto")
     if int(quantity) != quantity or quantity < 1:
         raise ValidationError(f"Buoni: quantità {quantity} non valida")
@@ -282,14 +283,14 @@ def redeem_voucher(voucher: Voucher, amount: Decimal | int | str | None = None, 
     voucher.validate()
     if on is not None and on < voucher.issued_on:
         raise ValidationError(
-            f"Buono {voucher.code}: riscatto del {on:%d/%m/%Y} prima dell'emissione")
+            f"Buono: riscatto del {on:%d/%m/%Y} prima dell'emissione")
     left = voucher_balance(voucher, already_redeemed)
     used = left if amount is None else q2(D(amount))
     if used <= 0:
-        raise ValidationError(f"Buono {voucher.code}: niente da riscattare")
+        raise ValidationError("Buono: niente da riscattare")
     if used > left:
         raise ValidationError(
-            f"Buono {voucher.code}: {used} supera ciò che resta del buono ({left})")
+            f"Buono: {used} supera ciò che resta del buono ({left})")
     return ReceiptPayment(voucher.kind.payment_method, used,
                           vat_rate=voucher.vat_rate, reference=voucher.code)
 

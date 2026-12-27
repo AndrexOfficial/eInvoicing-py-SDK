@@ -357,7 +357,7 @@ def _ksef() -> Workflow:
         reference="Ministerstwo Finansów, documentazione pubblica di KSeF",
         notes="Modello a convalida: la fattura esiste quando KSeF le assegna il "
               "numero. Il cliente la riceve nel sistema e non risponde. KSeF accetta "
-              "solo il formato nazionale FA, che questo pacchetto non produce.",
+              "solo il formato nazionale FA(3): lo scrive il renderer 'ksef'.",
     )
 
 
@@ -510,7 +510,7 @@ def _face() -> Workflow:
                    "not_delivered": "rejected", "duplicate": "rejected",
                    "unknown_recipient": "rejected"},
         reference="Gobierno de España, documentazione pubblica di FACe (estados de la factura)",
-        notes="FACe accetta solo Facturae, che questo pacchetto non produce. "
+        notes="Vuole una Facturae firmata: la scrive il renderer 'facturae' e la firma einvoice.xades. "
               "L'ufficio destinatario è individuato dai codici DIR3.",
     )
 
@@ -644,6 +644,11 @@ _BY_NETWORK: dict[str, tuple[str, str]] = {
 }
 
 
+#: I formati che una rete sola accetta: il documento dice da sé dove va, anche quando il
+#: paese non si sa o avrebbe un'altra strada.
+_ONLY_THERE = {"facturae": "face", "ksef": "ksef"}
+
+
 def workflow_for(country_code: str | None, *, b2g: bool = False,
                  standard: str | None = None) -> Workflow:
     """Il percorso che fa una fattura emessa in ``country_code``.
@@ -651,7 +656,7 @@ def workflow_for(country_code: str | None, *, b2g: bool = False,
     ``b2g`` sceglie il canale verso la pubblica amministrazione, dove il paese
     ne ha uno diverso. ``standard`` è il formato del documento: un venditore
     italiano che manda un UBL non sta usando SdI ma Peppol, ed è il formato a
-    dirlo.
+    dirlo. Un Facturae va a FACe e un FA(3) a KSeF, da qualunque paese.
 
     Un paese senza profilo usa Peppol, che è ciò che farebbe davvero.
     """
@@ -667,7 +672,7 @@ def workflow_for(country_code: str | None, *, b2g: bool = False,
         # Un FatturaPA va a SdI chiunque lo emetta (un rappresentante fiscale,
         # un'autofattura con cedente estero).
         key = "sdi.pa" if b2g else "sdi.b2b"
-    return WORKFLOWS[key]
+    return WORKFLOWS[_ONLY_THERE.get(standard, key)]
 
 
 def workflows_by_country() -> dict[str, dict[str, str]]:

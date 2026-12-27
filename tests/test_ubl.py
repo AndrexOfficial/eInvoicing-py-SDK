@@ -30,6 +30,19 @@ def test_ubl_root_and_customization():
     assert root.findtext("cbc:DocumentCurrencyCode", namespaces=NS) == "EUR"
 
 
+def test_ubl_process_and_coded_notes():
+    """In Francia BT-23 è il «cadre de facturation» (BR-FR-08) e tre note hanno un codice (BR-FR-05)."""
+    invoice = _invoice()
+    invoice.causale = "Prestation de juin"
+    root = ET.fromstring(build_ubl_xml(invoice, process="B1", notes={"PMT": "40 euros", "AAB": "Sans escompte"}))
+    assert root.findtext("cbc:ProfileID", namespaces=NS) == "B1"
+    assert [note.text for note in root.findall("cbc:Note", NS)] == [
+        "Prestation de juin", "#PMT#40 euros", "#AAB#Sans escompte"]
+    root = ET.fromstring(build_ubl_xml(_invoice()))
+    assert root.findtext("cbc:ProfileID", namespaces=NS) == "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0"
+    assert root.find("cbc:Note", NS) is None
+
+
 def test_ubl_parties_and_vat():
     root = ET.fromstring(build_ubl_xml(_invoice()))
     supplier = root.find("cac:AccountingSupplierParty/cac:Party", NS)
@@ -74,6 +87,16 @@ def test_buyer_reference_always_present():
     root = ET.fromstring(build_ubl_xml(inv))
     assert root.find("cbc:BuyerReference", NS) is None
     assert root.findtext("cac:OrderReference/cbc:ID", namespaces=NS) == "ORD-9"
+
+
+def test_the_number_takes_the_place_of_the_buyer_reference_only_on_peppol():
+    """In Francia BT-10 è il codice del servizio che riceve: il numero della fattura ne farebbe cercare uno che
+    non c'è."""
+    inv = _invoice()
+    assert ET.fromstring(build_ubl_xml(inv, process="B1")).find("cbc:BuyerReference", NS) is None
+    inv.buyer_reference = "SERVICE-1"
+    root = ET.fromstring(build_ubl_xml(inv, process="B1"))
+    assert root.findtext("cbc:BuyerReference", namespaces=NS) == "SERVICE-1"
 
 
 def test_credit_note_root_and_lines():

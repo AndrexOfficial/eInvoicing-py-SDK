@@ -56,6 +56,19 @@ t1.payable         # 243.41, entro il 16 maggio
 
 ## I tre registri
 
+**Il protocollo.** Il numero progressivo riparte ogni anno e segue i documenti
+passati alla funzione. Chi stampa un mese per volta dice da che numero si continua:
+
+```python
+novembre = build_ledger(issued=fatture_di_novembre, received=acquisti_di_novembre,
+                        first_protocol={Register.SALES: 213, Register.PURCHASES: 98})
+novembre.sales[-1].protocol + 1      # da qui parte dicembre: salvarlo con la stampa
+```
+
+`Sale(…, protocol=…)` e `Purchase(…, protocol=…)` tengono invece il numero che la
+fattura ha già. I corrispettivi di due anni passati insieme continuano la numerazione:
+si passa un anno per volta.
+
 **Fatture emesse** (art. 23 DPR 633/72; dal 2027 art. 86 del testo unico).
 Fatture, parcelle, acconti, differite, autoconsumo, e le **note di credito con
 importi negativi**: è l'«annotazione in rettifica» nel registro delle vendite
@@ -68,9 +81,10 @@ pacchetto legge dai riferimenti (`Sale(operation_date=…)` lo cambia).
 
 **Corrispettivi** (art. 24; dal 2027 art. 87). Il lordo di ogni giorno per
 aliquota, al netto di resi e annulli. Con il registratore telematico la
-trasmissione **sostituisce** l'annotazione (art. 2 c.1 D.Lgs. 127/2015), ma la
-liquidazione resta fatta su quei numeri: il registro qui è il riepilogo su cui
-si calcola. Se una vendita battuta allo scontrino viene poi fatturata, il suo
+trasmissione **sostituisce** l'annotazione (art. 2 c.1 D.Lgs. 127/2015; dal 2027
+art. 82 c.1 del testo unico), ma la liquidazione resta fatta su quei numeri: il
+registro qui è il riepilogo su cui si calcola. La trasmissione ha un termine di
+dodici giorni dall'operazione (`takings_transmission_deadline`). Se una vendita battuta allo scontrino viene poi fatturata, il suo
 lordo **si toglie dal giorno** e l'incasso entra con la fattura: «l'ammontare
 dei corrispettivi oggetto di fatturazione andrà scorporato dal totale dei
 corrispettivi giornalieri» (FAQ n. 45 dell'Agenzia sulla fatturazione
@@ -93,6 +107,7 @@ Purchase(fattura, received=date(2026, 4, 10))                      # detraibile 
 Purchase(auto, received=…, deductible_percent=40)                 # art. 19-bis1
 Purchase(mista, received=…, line_deductible={2: 0, 3: 50})         # riga per riga
 Purchase(fattura, received=…, deduct_on=date(2026, 9, 30))        # detrazione rinviata
+Purchase(fattura, received=…, operation_date=date(2026, 9, 28))   # operazione prima della data in fattura
 ```
 
 Con percentuali diverse per riga, imponibile e imposta di ogni aliquota si
@@ -168,18 +183,36 @@ meglio un buco dichiarato che un numero sbagliato in una dichiarazione. Una
 TD25 è contata alla data del documento con `ledger_td25_month`: la sua imposta
 è esigibile nel mese dopo la cessione (art. 6 c.5), che il documento non dice.
 
+**Documenti passati due volte.** La stessa fattura due volte fra gli emessi, o due
+volte fra i ricevuti (arrivata da due canali, per esempio), raddoppia l'imposta:
+`ledger_duplicate_document` dice quale. Il confronto è su tipo, numero, data e
+cedente; i registri non vengono corretti da soli.
+
 ## Quando si detrae un acquisto
 
 «Entro il medesimo termine … può essere esercitato il diritto alla detrazione
 dell'imposta relativa ai documenti di acquisto ricevuti e annotati entro il 15
 del mese successivo a quello di effettuazione dell'operazione, fatta eccezione
 per i documenti di acquisto relativi ad operazioni effettuate nell'anno
-precedente» (art. 1 c.1 DPR 100/1998; per i trimestrali c.1-bis). Il pacchetto
-prende **il periodo più vicino che la legge consente**:
+precedente» (art. 1 c.1 DPR 100/1998). Vale anche per chi liquida a trimestre
+(circolare 14/E del 17/06/2019, § 3.4). Il pacchetto prende **il periodo più vicino
+che la legge consente**:
 
 - fattura del 20 marzo ricevuta il 10 aprile → detrazione in marzo;
 - ricevuta il 16 aprile → in aprile;
-- fattura del 20 dicembre ricevuta il 10 gennaio → in gennaio, mai a dicembre.
+- differita del 10 novembre per consegne di ottobre, ricevuta il 12 e annotata il 14
+  → in ottobre;
+- fattura del 20 dicembre ricevuta il 10 gennaio → in gennaio, mai a dicembre;
+- differita del 10 gennaio per consegne di dicembre → in gennaio.
+
+Conta il giorno dell'**operazione**, che non è sempre la data della fattura. Per una
+differita TD24 è quello delle consegne, e il pacchetto lo legge dai DDT citati nel file;
+negli altri casi lo dice `Purchase(operation_date=…)`.
+
+Una `deduct_on` prima dell'operazione, o nell'anno prima di quello in cui il documento è
+arrivato, è un `ValidationError`. Una detrazione portata a un periodo prima
+dell'annotazione senza le condizioni di legge è segnalata nella liquidazione
+(`settlement_early_deduction`): lì si sa se si liquida a mese o a trimestre.
 
 Quando la detrazione torna al mese dell'operazione, anche l'imponibile (VP3) è
 riferito a quel mese, come l'annotazione. Il diritto si può esercitare più
@@ -278,9 +311,16 @@ con i limiti della contabilità semplificata richiamati dall'art. 14 c.11 L.
 `period.payment_due()` dà la scadenza **nominale**: il 16 del mese dopo, il 16
 del secondo mese dopo il trimestre, il 16 marzo per il quarto (16 febbraio per i
 trimestrali per legge). Un termine di sabato o festivo slitta al primo giorno
-lavorativo, e quelli dall'1 al 20 agosto vanno al 20 (art. 37 c.11-bis DL
-223/2006, richiamato dalla circolare 9/E del 2024, nota 21): il calendario dei
-festivi lo conosce chi incorpora il pacchetto.
+lavorativo (art. 18 c.1 D.Lgs. 241/1997; dal 2027 art. 8 c.1 D.Lgs. 33/2025), e
+quelli dall'1 al 20 agosto vanno al 20 senza maggiorazioni (art. 37 c.11-bis DL
+223/2006, richiamato dalla circolare 9/E del 2024, nota 21; dal 2027 art. 11 D.Lgs.
+33/2025). Il calendario dei festivi lo conosce chi incorpora il pacchetto.
+
+La **comunicazione LIPE** si presenta entro l'ultimo giorno del secondo mese dopo ogni
+trimestre. Fanno eccezione il secondo trimestre, entro il 30 settembre, e il quarto,
+che si può comunicare con la dichiarazione annuale se la si presenta entro febbraio
+(art. 21-bis DL 78/2010; dal 2027 art. 51 D.Lgs. 141/2026). Se il termine cade di sabato
+o in un festivo passa al primo giorno feriale dopo (istruzioni del modello).
 
 ## L'acconto di dicembre
 
@@ -336,21 +376,36 @@ compensazioni che il pacchetto non conosce.
   importi; il tracciato XML della comunicazione e il frontespizio non sono qui.
 - **La dichiarazione annuale.**
 
-## Dal 2027: il testo unico IVA
+## Dal 2027: i testi unici
 
-Il D.Lgs. 19 gennaio 2026 n. 10 (Gazzetta Ufficiale n. 24 del 30/01/2026,
-supplemento ordinario n. 4/L) raccoglie le norme dell'IVA in un testo unico che
-si applica dal **1° gennaio 2027** e abroga il DPR 633/72, la L. 405/1990 e gli
-altri testi da cui vengono queste regole. Le regole usate qui sono riportate
-negli articoli nuovi senza cambiare: registri artt. 86, 87 e 88, effettuazione
-ed esigibilità art. 24, detrazione art. 56, scissione art. 65, scorporo dei
-corrispettivi art. 109 c.2, acconto art. 111 (88%, 103,29 euro, metodo
-analitico), IVA per cassa art. 132. I regolamenti sulle liquidazioni (DPR
-100/1998, DPR 542/1999) restano.
+Dal **1° gennaio 2027** le regole usate qui cambiano numero, non contenuto.
+
+| Regola | Fino al 2026 | Dal 2027 |
+|---|---|---|
+| Effettuazione ed esigibilità | art. 6 DPR 633/72 | art. 24 D.Lgs. 10/2026 |
+| Detrazione | art. 19 DPR 633/72 | art. 56 D.Lgs. 10/2026 |
+| Detraibilità limitata (auto, telefoni…) | art. 19-bis1 DPR 633/72 | art. 58 D.Lgs. 10/2026 |
+| Inversione contabile | art. 17 DPR 633/72 | art. 64 D.Lgs. 10/2026 |
+| Scissione dei pagamenti | art. 17-ter DPR 633/72 | art. 65 D.Lgs. 10/2026 |
+| Corrispettivi telematici | art. 2 D.Lgs. 127/2015 | art. 82 D.Lgs. 10/2026 |
+| Registri: fatture, corrispettivi, acquisti | artt. 23, 24, 25 DPR 633/72 | artt. 86, 87, 88 D.Lgs. 10/2026 |
+| Scorporo dei corrispettivi | art. 27 DPR 633/72 | art. 109 c.2 D.Lgs. 10/2026 |
+| Acconto di dicembre (88%, 103,29 euro, analitico) | art. 6 L. 405/1990 | art. 111 D.Lgs. 10/2026 |
+| IVA per cassa | art. 32-bis DL 83/2012 | art. 132 D.Lgs. 10/2026 |
+| Comunicazione LIPE | art. 21-bis DL 78/2010 | art. 51 D.Lgs. 141/2026 |
+| Termini di sabato o festivi | art. 18 D.Lgs. 241/1997 | art. 8 c.1 D.Lgs. 33/2025 |
+| Termini dall'1 al 20 agosto | art. 37 c.11-bis DL 223/2006 | art. 11 D.Lgs. 33/2025 |
+| Liquidazioni, soglia di 100 euro | art. 1 DPR 100/1998, art. 7 DPR 542/1999 | gli stessi: i due regolamenti restano |
+
+I tre testi unici sono quello dell'IVA (D.Lgs. 19 gennaio 2026 n. 10, GU n. 24 del
+30/01/2026, S.O. n. 4/L), quello degli adempimenti e dell'accertamento (D.Lgs. 5 agosto
+2026 n. 141) e quello dei versamenti e della riscossione (D.Lgs. 24 marzo 2025 n. 33).
+Cambiano anche prima di entrare in applicazione: il primo è già stato modificato dal
+D.Lgs. 18 novembre 2026 n. 227, in vigore dal 22 dicembre.
 
 ## Fonti
 
-Verificate l'**8 dicembre 2026** (`LEDGER_VERIFIED_AS_OF`):
+Verificate il **26 dicembre 2026** (`LEDGER_VERIFIED_AS_OF`):
 
 - Istruzioni della Comunicazione liquidazioni periodiche IVA, modello in vigore:
   https://www.agenziaentrate.gov.it/portale/documents/20143/5986193/IVA+period_2024.pdf
@@ -360,6 +415,8 @@ Verificate l'**8 dicembre 2026** (`LEDGER_VERIFIED_AS_OF`):
   https://www.normattiva.it/uri-res/N2Ls?urn:nir:presidente.repubblica:decreto:1998-03-23;100
 - DPR 542/1999, art. 7 (testo vigente dal 6/8/2024):
   https://www.normattiva.it/uri-res/N2Ls?urn:nir:presidente.repubblica:decreto:1999-10-14;542~art7
+- Circolare 14/E del 17 giugno 2019, § 3.4 (detrazione, anche per i trimestrali):
+  https://www.agenziaentrate.gov.it/portale/documents/20143/1547896/Circolare+n.+14_17062019.pdf/5ca1cc20-cd57-c9d3-8c71-9747c430d6f6
 - Circolare 9/E del 2 maggio 2024 (D.Lgs. 1/2024, art. 9, soglia di 100 euro):
   https://www.agenziaentrate.gov.it/portale/documents/20143/6101200/Circolare+n.+9_02_05_2024.pdf
 - L. 405/1990, art. 6, e DL 155/1993, art. 15 c.1 (nell'aggiornamento all'articolo):
@@ -383,7 +440,12 @@ Verificate l'**8 dicembre 2026** (`LEDGER_VERIFIED_AS_OF`):
 - Istruzioni della dichiarazione IVA 2026 (interessi trimestrali, acconto, L. 398/1991):
   https://www.agenziaentrate.gov.it/portale/documents/20143/9602686/IVA_ANNUALE_2026_istr.pdf
 - Testo unico IVA, D.Lgs. 10/2026 (GU n. 24 del 30/01/2026, S.O. n. 4/L):
-  https://www.gazzettaufficiale.it/eli/gu/2026/01/30/24/so/4/sg/pdf
+  https://www.gazzettaufficiale.it/eli/gu/2026/01/30/24/so/4/sg/pdf, testo aggiornato:
+  https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2026-01-19;10
+- D.Lgs. 141/2026, art. 51 (LIPE):
+  https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2026-08-05;141
+- D.Lgs. 33/2025, artt. 8 e 11 (termini di versamento):
+  https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2025-03-24;33
 
 Questa è guida al calcolo, non consulenza: le scelte che la legge lascia al
 contribuente restano parametri, e un commercialista le conosce meglio di un

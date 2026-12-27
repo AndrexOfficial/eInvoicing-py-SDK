@@ -10,6 +10,8 @@ from enum import Enum
 
 
 class TransmissionFormat(str, Enum):
+    """FormatoTrasmissione: verso un privato o verso la Pubblica Amministrazione."""
+
     PRIVATE = "FPR12"          # FatturaPA B2B/B2C
     PA = "FPA12"               # FatturaPA Pubblica Amministrazione
 

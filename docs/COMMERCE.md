@@ -44,8 +44,9 @@ in FatturaPA come in EN 16931, dove il prezzo negativo non lo è.
 
 ## La fattura semplificata (FSM10)
 
-È la fattura del banco (art. 21-bis DPR 633/72): fino a **400 euro** IVA
-inclusa, il cliente identificato dal **solo** codice fiscale o partita IVA.
+È la fattura del banco (art. 21-bis DPR 633/72, dal 2027 art. 73 del testo unico
+IVA): fino a **400 euro** IVA inclusa, il cliente identificato dal **solo** codice
+fiscale o partita IVA.
 
 ```python
 fattura = Invoice(number="FS-12", date=oggi, seller=locale,
@@ -112,10 +113,20 @@ reso = scontrino.return_document(number="0012-0005", date=oggi, lines={0: 1},
 annullo = scontrino.void_document(number="0012-0006", date=oggi)
 ```
 
-`already_returned` impedisce di rendere due volte la stessa bottiglia. Gli
+`already_returned` impedisce di rendere due volte la stessa bottiglia. Un articolo già
+reso si riconosce da descrizione, codice, aliquota e prezzo, con una tolleranza di tre
+centesimi a pezzo: un prezzo tornato da un arrotondamento è lo stesso articolo. Gli
 importi restano positivi: è `kind` a dire il verso (`signed_total()` è negativo
 per reso e annullo). In stampa il tipo sta sotto il titolo, col documento a cui
 si riferisce, in tutte le 31 lingue.
+
+I conti tornano al centesimo:
+
+- il reso vale ciò che il cliente ha pagato, al netto dello sconto di riga;
+- i resi un pezzo per volta sommano al prezzo della riga: 81,10 reso in tre volte fa
+  27,03 + 27,03 + 27,04;
+- l'annullo restituisce l'incasso **al netto del resto**: una vendita da 122,00 pagata
+  con 150,00 in contanti, annullata, lascia il cassetto come prima.
 
 `customer_tax_id` mette sullo scontrino il codice fiscale del cliente (lo
 «scontrino parlante»). In stampa un codice non viene mai tagliato: su carta

@@ -441,9 +441,9 @@ def test_mock_describes_workflows_and_codes(capsys):
     assert main(["mock", "--code", "404"]) == EXIT_OK
     assert "00404  Fattura duplicata" in capsys.readouterr().out
     assert main(["mock", "--code"]) == EXIT_OK
-    # One line per official code: 65 since specifiche 1.9.1 added 00327.
+    # One line per official code: 65 in the specifiche, 4 more towards the PA.
     from einvoice import SDI_ERRORS
-    assert len(capsys.readouterr().out.splitlines()) == len(SDI_ERRORS) == 65
+    assert len(capsys.readouterr().out.splitlines()) == len(SDI_ERRORS) == 69
     assert main(["mock", "--code", "99999"]) == EXIT_INVALID
 
 

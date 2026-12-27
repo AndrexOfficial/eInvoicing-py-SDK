@@ -238,22 +238,26 @@ def reference_metadata() -> dict[str, str]:
 # the package knows, so the package serves it.
 
 
-def provider_reference(key: str, locale: str | None = None) -> dict[str, Any]:
+def provider_reference(key: str, locale: str | None = None, *,
+                       named_environment: bool | str = False) -> dict[str, Any]:
     """One platform, with its localized setup guide.
 
     Thin by design — :func:`einvoice.onboarding.setup_guide` does the work; this
     exists so a host has a single import (``einvoice.reference``) for everything
-    its fiscal-setup screen needs.
+    its fiscal-setup screen needs. ``named_environment``: ``"test"`` for a host that
+    builds its transports with ``environment="test"``, ``True`` for one that uses
+    ``environment="sandbox"``.
 
     :raises ProviderConfigError: unknown platform key.
     """
     from .onboarding import setup_guide
 
-    return setup_guide(key, locale)
+    return setup_guide(key, locale, named_environment=named_environment)
 
 
 def all_provider_references(locale: str | None = None, *, country: str | None = None,
-                            kind: str | None = None) -> list[dict[str, Any]]:
+                            kind: str | None = None,
+                            named_environment: bool | str = False) -> list[dict[str, Any]]:
     """Every platform a picker could offer, optionally narrowed to a country.
 
     With ``country`` the ordering is the one
@@ -262,7 +266,7 @@ def all_provider_references(locale: str | None = None, *, country: str | None = 
     """
     from .onboarding import all_setup_guides
 
-    return all_setup_guides(locale, country=country, kind=kind)
+    return all_setup_guides(locale, country=country, kind=kind, named_environment=named_environment)
 
 
 def provider_kind_reference(locale: str | None = None) -> list[dict[str, Any]]:
@@ -419,6 +423,7 @@ def fiscal_device_catalogue(country: str | None = None) -> list[dict[str, Any]]:
             "kind": d.kind,
             "capabilities": list(d.capabilities),
             "driver_hint": d.driver_hint,
+            "register_maker": d.register_maker,
             "fiscal": d.fiscal,
             "docs_url": d.docs_url or None,
             "notes": d.notes or None,

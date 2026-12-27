@@ -318,11 +318,27 @@ def test_duplicates_need_memory_and_the_registry_is_it():
                     references=[DocumentReference("invoice", "7/2026", date(2026, 11, 1))])
     assert _codes(build_fattura_xml(note), filename="IT07643520567_00003.xml",
                   registry=registry) == []
-    # Uno scarto non resta in memoria: si corregge e si rimanda.
+
+
+@pytest.mark.parametrize("broken", [b"non-xml", None])
+def test_a_discarded_invoice_keeps_its_number_and_loses_its_file_name(broken):
+    """Si rimanda «con lo stesso numero di fattura, ma rinominando il file» (FAQ di
+    fatturapa.gov.it, «Errori frequenti», codice 00002, letta il 2026-12-26)."""
+    xml = build_fattura_xml(_invoice())
+    broken = broken or _mutate(xml, _set(f"{LINE}/PrezzoTotale", "99.00"))
     registry = SdiRegistry()
-    broken = _mutate(xml, _set(f"{LINE}/PrezzoTotale", "99.00"))
-    assert _codes(broken, filename=FILENAME, registry=registry) == ["00423"]
-    assert _codes(xml, filename=FILENAME, registry=registry) == []
+    assert _codes(broken, filename=FILENAME, registry=registry) in (["00423"], ["00200"])
+    assert _codes(xml, filename=FILENAME, registry=registry) == ["00002"]
+    assert _codes(xml, filename="IT07643520567_00002.xml", registry=registry) == []
+
+
+def test_looking_at_a_file_does_not_use_up_its_name():
+    xml = build_fattura_xml(_invoice())
+    registry = SdiRegistry()
+    for _ in range(2):
+        looked = check_sdi_file(xml, filename=FILENAME, registry=registry, received_on=RECEIVED, record=False)
+        assert looked.findings == []
+    assert not registry.filenames and not registry.documents
 
 
 def test_a_batch_with_the_same_number_twice():

@@ -54,11 +54,13 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from .countries import EU_COUNTRIES
+from .deadlines import fifteenth_of_next_month
 from .enums import DocumentType, VatNature
 from .models import AllowanceCharge, DocumentReference, Invoice, LineItem, Party
 from .money import D, q6
@@ -116,7 +118,7 @@ def _reference_id(value: str, what: str) -> str:
     text = (value or "").strip()
     if not text or len(text) > 20 or not all(" " <= ch <= "~" for ch in text):
         raise ValueError(
-            f"{what} '{value}': IdDocumento ammette 1–20 caratteri ASCII stampabili; "
+            f"{what}: IdDocumento ammette 1–20 caratteri ASCII stampabili; "
             "indicare reference_number")
     return text
 
@@ -198,7 +200,7 @@ def integration_for(
     def convert(amount: Decimal) -> Decimal:
         return q6(amount * factor) if factor is not None else amount
 
-    def italian(line: LineItem) -> tuple[Decimal, VatNature | None]:
+    def italian(position: int, line: LineItem) -> tuple[Decimal, VatNature | None]:
         if nature is not None:
             return Decimal("0"), nature
         if vat_rate is not None:
@@ -207,7 +209,7 @@ def integration_for(
             rate = D(rate_for("IT", line.category))
         else:
             raise ValueError(
-                f"Riga '{line.description}': aliquota italiana non nota. Indicare vat_rate, "
+                f"Riga {position}: aliquota italiana non nota. Indicare vat_rate, "
                 "la categoria della riga, oppure nature se non è imponibile")
         if rate <= 0:
             raise ValueError(f"aliquota {rate}: per un'operazione non imponibile o esente "
@@ -218,22 +220,18 @@ def integration_for(
         return rate, (line.nature if keep else None)
 
     lines: list[LineItem] = []
-    for line in received.lines:
-        rate, line_nature = italian(line)
-        lines.append(LineItem(
-            description=line.description,
-            quantity=line.quantity,
+    for position, line in enumerate(received.lines, start=1):
+        rate, line_nature = italian(position, line)
+        # The supplier's own notes on the line (AltriDatiGestionali) and its reason
+        # for not charging VAT stay on the supplier's invoice: here there is VAT.
+        lines.append(line.with_changes(
             unit_price=convert(line.unit_price),
             vat_rate=rate,
-            unit_of_measure=line.unit_of_measure,
             nature=line_nature,
-            discounts=[AllowanceCharge(convert(d.amount), d.is_charge, None, d.reason)
+            discounts=[replace(d, amount=convert(d.amount), vat_rate=None)
                        for d in line.discounts],
-            article_code=line.article_code,
-            article_code_type=line.article_code_type,
-            period_start=line.period_start,
-            period_end=line.period_end,
-            category=line.category,
+            exemption_reason=None,
+            management_data=[],
         ))
     allowances: list[AllowanceCharge] = []
     if received.allowances_charges:
@@ -243,7 +241,7 @@ def integration_for(
                 f"{code}: la fattura ricevuta ha sconti o maggiorazioni di documento e le "
                 "righe hanno più aliquote: ripartirli sulle righe")
         (rate, _nature), = buckets
-        allowances = [AllowanceCharge(convert(ac.amount), ac.is_charge, rate, ac.reason)
+        allowances = [replace(ac, amount=convert(ac.amount), vat_rate=rate)
                       for ac in received.allowances_charges]
 
     ref_id = _reference_id(reference_number or received.number, "Numero della fattura ricevuta")
@@ -311,12 +309,8 @@ def regularization_self_invoice(
     if not buyer.vat_number or (buyer.country_code or "").upper() != "IT":
         raise ValueError("TD20: il cessionario che regolarizza è italiano e con partita IVA "
                          "(SdI scarta con codice 00475)")
-    rows = [LineItem(ln.description, ln.quantity, ln.unit_price, Decimal("0"),
-                     ln.unit_of_measure, nature,
-                     discounts=[copy.copy(d) for d in ln.discounts],
-                     article_code=ln.article_code, article_code_type=ln.article_code_type,
-                     period_start=ln.period_start, period_end=ln.period_end,
-                     category=ln.category)
+    rows = [ln.with_changes(vat_rate=Decimal("0"), nature=nature, exemption_reason=None,
+                            management_data=[])
             for ln in lines]
     if not rows:
         raise ValueError("TD20 senza righe")
@@ -376,10 +370,7 @@ def integration_deadline(document: Invoice) -> date | None:
     """
     if document.document_type.value not in _FIFTEENTH_TYPES:
         return None
-    day = document.date
-    if day.month == 12:
-        return date(day.year + 1, 1, 15)
-    return date(day.year, day.month + 1, 15)
+    return fifteenth_of_next_month(document.date)
 
 
 def integration_advisories(invoice: Invoice) -> list[Advisory]:
@@ -390,7 +381,7 @@ def integration_advisories(invoice: Invoice) -> list[Advisory]:
     out: list[Advisory] = []
     if code == "TD16":
         for number, line in enumerate(invoice.lines, start=1):
-            where = f"Riga {number} '{line.description}'"
+            where = f"Riga {number}"
             if line.vat_rate > 0 and line.nature is not None \
                     and not line.nature.value.startswith("N6"):
                 out.append(Advisory(

@@ -8,9 +8,13 @@ Su una notifica di scarto il **codice d'errore** è il dato più utile dell'inte
 flusso: dice perché la fattura è stata rifiutata, e senza si ricomincia a
 tentativi.
 """
+import json
+from datetime import datetime, timedelta
+
 import pytest
 
 from einvoice import InvoiceState, Notification, NotificationType
+from einvoice._clock import italian_time
 from einvoice.errors import ValidationError
 from einvoice.notifications import (
     SDI_RECEIPT_TYPES,
@@ -44,6 +48,33 @@ def test_a_rejection_carries_the_codes_that_make_the_work_restart():
     assert receipt.type is NotificationType.REJECTED
     assert [e.code for e in receipt.errors] == ["00404", "00311"]
     assert receipt.errors[0].description == "Fattura duplicata"
+
+
+def test_a_rejection_with_two_errors_tells_both():
+    """Chi leggeva la notifica vedeva 00404 e non 00311: corretto il primo, il
+    secondo arrivava con lo scarto dopo."""
+    receipt = parse_sdi_receipt(SCARTO)
+    notification = receipt.to_notification()
+
+    assert notification.raw["errors"] == [
+        {"code": "00404", "description": "Fattura duplicata"},
+        {"code": "00311", "description": "CodiceDestinatario non valido"}]
+    assert notification.raw["root"] == "NotificaScarto"
+    assert "errors" not in receipt.raw, "la ricevuta letta non cambia"
+    json.dumps(notification.raw)                       # si salva com'è
+
+
+def test_the_hint_of_sdi_travels_with_its_error():
+    with_hint = SCARTO.replace("<Descrizione>Fattura duplicata</Descrizione>",
+                               "<Descrizione>Fattura duplicata</Descrizione>"
+                               "<Suggerimento>Verificare il numero</Suggerimento>")
+    first, second = parse_sdi_receipt(with_hint).to_notification().raw["errors"]
+    assert first["suggestion"] == "Verificare il numero" and "suggestion" not in second
+
+
+def test_a_delivery_has_an_empty_list_of_errors():
+    """Chi scorre ``raw["errors"]`` non deve chiedersi prima se la chiave c'è."""
+    assert parse_sdi_receipt(CONSEGNA).to_notification().raw["errors"] == []
 
 
 def test_the_receipt_becomes_a_lifecycle_notification():
@@ -221,3 +252,41 @@ def test_metadata_and_outcome_rejections_parse_without_moving_an_issued_invoice(
     lifecycle = Lifecycle(InvoiceState.DELIVERED)
     lifecycle.apply(receipt.to_notification())
     assert lifecycle.state is InvoiceState.DELIVERED
+
+
+# ── l'ora senza fuso ───────────────────────────────────────────────────────
+
+
+def _received(when: str) -> datetime | None:
+    return parse_sdi_receipt(
+        "<RicevutaConsegna><IdentificativoSdI>1</IdentificativoSdI>"
+        f"<DataOraRicezione>{when}</DataOraRicezione></RicevutaConsegna>").received_at
+
+
+@pytest.mark.parametrize("written, instant", [
+    ("2026-12-20T10:30:00", "2026-12-20T09:30:00+00:00"),        # ora solare
+    ("2026-07-20T10:30:00", "2026-07-20T08:30:00+00:00"),        # ora legale
+    ("2026-12-20-10:30", "2026-12-20T09:30:00+00:00"),           # la forma delle specifiche
+    ("2026-03-29T01:59:00", "2026-03-29T00:59:00+00:00"),        # la notte del cambio
+    ("2026-03-29T03:00:00", "2026-03-29T01:00:00+00:00"),
+    ("2026-10-25T03:00:00", "2026-10-25T02:00:00+00:00"),
+    ("2026-12-20T10:30:00Z", "2026-12-20T10:30:00+00:00"),       # chi il fuso lo dice
+    ("2026-12-20T10:30:00.000+01:00", "2026-12-20T09:30:00+00:00"),
+])
+def test_a_time_without_a_zone_is_italian(written, instant):
+    """Senza fuso l'istante valeva quello del server, e non si confrontava con gli altri."""
+    read = _received(written)
+    assert read is not None and read.utcoffset() is not None
+    assert read == datetime.fromisoformat(instant)
+
+
+def test_receipts_with_and_without_a_zone_have_an_order():
+    times = [_received(w) for w in ("2026-12-20T10:30:00", "2026-12-20T09:00:00Z", "2026-12-20-08:00")]
+    assert [t.hour for t in sorted(times)] == [8, 9, 10]
+
+
+def test_the_italian_clock_is_that_of_the_time_zone_archive():
+    zone = pytest.importorskip("zoneinfo").ZoneInfo("Europe/Rome")
+    for day in range(0, 366 * 6):
+        when = datetime(2024, 1, 1, 12) + timedelta(days=day)
+        assert italian_time(when).utcoffset() == when.replace(tzinfo=zone).utcoffset()

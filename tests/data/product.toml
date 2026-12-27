@@ -1,0 +1,20 @@
+# Il pyproject.toml di un progetto che usa il pacchetto, per tests/test_vendor.py e per la CI.
+[project]
+name = "a-product"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = [
+    "tzdata>=2026.2",
+    # Un commento può nominare "einvoice @ git+https://…" senza essere il requisito.
+    "einvoice[pdf] @ git+https://github.com/AndrexOfficial/eInvoicing-py-SDK.git@0.12.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]

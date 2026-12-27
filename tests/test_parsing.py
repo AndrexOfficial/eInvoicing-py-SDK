@@ -24,6 +24,7 @@ from einvoice import (
     Party,
     Payment,
     PaymentMeans,
+    TransmissionFormat,
     VatNature,
     compare_declared_totals,
     detect_standard,
@@ -116,6 +117,19 @@ def test_round_trip_preserves_identity_and_parties(standard):
     assert restored.buyer.vat_number == original.buyer.vat_number
     assert restored.seller.address.city == original.seller.address.city
     assert restored.buyer.address.postcode == original.buyer.address.postcode
+
+
+@pytest.mark.parametrize("office", ["ABC123", "ABCDEFG"])
+def test_round_trip_preserves_who_the_file_is_for(office):
+    """Un ente pubblico ha un codice di sei caratteri e il formato FPA12: letta senza il suo formato,
+    la fattura non passava più i controlli che ne guardano la lunghezza."""
+    public = len(office) == 6
+    original = _italian(transmission_format=TransmissionFormat.PA if public else TransmissionFormat.PRIVATE)
+    original.buyer.sdi_code = office
+    restored = parse_invoice(_rendered(original, "fatturapa"))
+    assert (restored.transmission_format, restored.recipient_code) == (original.transmission_format, office)
+    restored.validate()
+    assert (b"FPA12" if public else b"FPR12") in _rendered(restored, "fatturapa")
 
 
 @pytest.mark.parametrize("standard", STANDARDS)

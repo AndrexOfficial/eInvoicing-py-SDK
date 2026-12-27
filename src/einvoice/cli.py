@@ -13,7 +13,9 @@ transport would send.
     python -m einvoice countries IT
     python -m einvoice transports
     python -m einvoice providers aruba --setup --lang de
+    python -m einvoice check-provider aruba --environment sandbox
     python -m einvoice renderers --country FR --lang fr
+    python -m einvoice simulator --provider aruba --port 8080
 
 Exit codes: ``0`` success, ``1`` invalid input (validation, bad JSON, signing
 failure), ``2`` CLI usage error. That split matters in CI — a rejected invoice
@@ -27,6 +29,8 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from ._cli_providers import add_check_provider, add_providers
+from ._cli_providers import cmd_providers as cmd_providers
 from .countries import (
     COUNTRY_PROFILES,
     EU_OSS_THRESHOLD,
@@ -50,15 +54,15 @@ from .rates import (
     standard_rate,
 )
 from .serde import invoice_from_json, invoice_to_json
-from .transport import (
-    PROVIDER_KINDS,
-    PROVIDER_PRESETS,
-    available_providers,
-    available_transports,
-    preset_for,
-    providers_for_country,
-    providers_of_kind,
-)
+from .simulator.cli import add_arguments as add_simulator_arguments
+from .simulator.cli import run as cmd_simulator
+from .transport import available_transports
+from .transport.providers import PROVIDER_KINDS as PROVIDER_KINDS
+from .transport.providers import PROVIDER_PRESETS as PROVIDER_PRESETS
+from .transport.providers import available_providers as available_providers
+from .transport.providers import preset_for as preset_for
+from .transport.providers import providers_for_country as providers_for_country
+from .transport.providers import providers_of_kind as providers_of_kind
 
 EXIT_OK, EXIT_INVALID, EXIT_USAGE = 0, 1, 2
 
@@ -331,111 +335,8 @@ def cmd_rules(args) -> int:
     return EXIT_OK
 
 
-def cmd_providers(args) -> int:
-    """List the e-invoicing platforms with a ready-made preset."""
-    if args.setup and not args.key:
-        # A flag that silently does nothing is worse than one that refuses:
-        # `providers --setup` used to print the plain table, which looks like
-        # the guide simply has nothing to say about any of them.
-        print("providers: --setup richiede una piattaforma, es. "
-              "`einvoice providers aruba --setup`", file=sys.stderr)
-        return EXIT_USAGE
-    if args.key and args.setup:
-        return _print_setup_guide(args.key, args.lang)
-
-    if args.key:
-        preset = preset_for(args.key)
-        print(json.dumps({
-            "key": preset.key, "name": preset.name,
-            "countries": list(preset.countries), "kind": preset.kind,
-            "transport": preset.transport, "renderer": preset.renderer,
-            "supports": list(preset.supports),
-            "credentials": list(preset.credentials),
-            "needs_base_url": preset.needs_base_url,
-            "base_url": preset.base_url, "sandbox_url": preset.sandbox_url,
-            "endpoints_verified": preset.endpoints_verified,
-            "docs": preset.docs_url, "extra_defaults": preset.extra,
-            "setup_flags": list(preset.setup_flags),
-            "incompatible_national_format": preset.incompatible_national_format,
-            "notes": preset.notes,
-        }, indent=2, ensure_ascii=False))
-        return EXIT_OK
-
-    if args.kinds:
-        for kind, description in sorted(PROVIDER_KINDS.items()):
-            print(f"{kind:<20} {len(providers_of_kind(kind)):>3}  {description}")
-        return EXIT_OK
-
-    if args.country:
-        presets = providers_for_country(args.country, kind=args.kind)
-    elif args.kind:
-        presets = providers_of_kind(args.kind)
-    else:
-        presets = [PROVIDER_PRESETS[k] for k in available_providers()]
-
-    # Widths from the data, not guessed — one long key used to shear the table.
-    key_w = max((len(p.key) for p in presets), default=3) + 1
-    print(f"{'KEY':<{key_w}} {'MERCATI':<14} {'CATEGORIA':<20} {'FORMATO':<10} VERIF  NOME")
-    for preset in presets:
-        mark = "sì" if preset.endpoints_verified else "—"
-        markets = ",".join(preset.countries)
-        print(f"{preset.key:<{key_w}} {markets[:13]:<14} {preset.kind:<20} "
-              f"{preset.renderer:<10} {mark:<6} {preset.name}")
-    print(f"\n{len(presets)} piattaforme. 'verif' = endpoint implementati su contratto "
-          "pubblico e coperti dai test; altrimenti confermare i path sulla "
-          "documentazione del tuo account.")
-    return EXIT_OK
-
-
 def cmd_transports(_args) -> int:
     print("\n".join(available_transports()))
-    return EXIT_OK
-
-
-def _print_setup_guide(key: str, lang: str | None) -> int:
-    """The human-readable form of :func:`einvoice.onboarding.setup_guide`.
-
-    Printed rather than dumped as JSON because this is the one CLI output meant
-    to be *read* — it is the same text a host would put on its settings screen,
-    and seeing it here is how you check a new preset before shipping it.
-    """
-    from .onboarding import setup_guide
-
-    guide = setup_guide(key, lang)
-    labels = guide["labels"]
-    print(f"{guide['name']}  [{guide['key']}]")
-    print(f"{labels['category']}: {guide['kind_label']}")
-    print(f"{labels['markets']}: {', '.join(guide['countries'])}")
-    print(f"{labels['format']}: {guide['renderer_syntax']}  ({guide['renderer']})")
-    print(f"{labels['capabilities']}: {', '.join(c['label'] for c in guide['capabilities'])}")
-    if guide["verification_label"]:
-        print(f"{guide['verification_label']}")
-    if guide["docs_url"]:
-        print(f"{labels['documentation']}: {guide['docs_url']}")
-
-    # A manual channel collects nothing; an empty "Credentials" heading reads
-    # like the list failed to load.
-    if guide["credentials"]:
-        print(f"\n{labels['credentials']}")
-    for field in guide["credentials"]:
-        secret = " ***" if field["secret"] else ""
-        optional = f" ({field['optional_label']})" if field.get("optional_label") else ""
-        print(f"  · {field['key']}{secret} — {field['label']}{optional}")
-        if field["hint"]:
-            print(f"      {field['hint']}")
-        if field.get("placeholder"):
-            print(f"      → {field['placeholder']}")
-
-    print(f"\n{labels['steps']}")
-    for n, step in enumerate(guide["steps"], 1):
-        print(f"  {n}. {step['text']}")
-
-    if guide["caveats"]:
-        print(f"\n{labels['caveats']}")
-        for caveat in guide["caveats"]:
-            print(f"  ! {caveat['text']}")
-    if guide["notes"]:
-        print(f"\n[{guide['notes_language']}] {guide['notes']}")
     return EXIT_OK
 
 
@@ -777,17 +678,8 @@ def build_parser() -> argparse.ArgumentParser:
     rules.add_argument("country", help="codice ISO (es. IT, DE, CH)")
     rules.set_defaults(func=cmd_rules)
 
-    providers = sub.add_parser("providers", help="piattaforme di e-invoicing supportate")
-    providers.add_argument("key", nargs="?", help="dettaglio di una piattaforma")
-    providers.add_argument("--country", help="filtra per paese (es. IT, FR, CH)")
-    providers.add_argument("--kind", help="filtra per categoria (vedi --kinds)")
-    providers.add_argument("--setup", action="store_true",
-                           help="istruzioni di configurazione per quella piattaforma")
-    providers.add_argument("--lang", default=None, choices=available_locales(),
-                           help="lingua delle etichette (default: en)")
-    providers.add_argument("--kinds", action="store_true",
-                           help="elenca le categorie disponibili")
-    providers.set_defaults(func=cmd_providers)
+    add_providers(sub)
+    add_check_provider(sub)
 
     countries = sub.add_parser("countries", help="elenca o descrive i profili paese")
     countries.add_argument("code", nargs="?", help="codice ISO del paese (es. IT)")
@@ -852,6 +744,10 @@ def build_parser() -> argparse.ArgumentParser:
     mock.add_argument("--code", nargs="?", const="", default=None, metavar="CODICE",
                       help="spiega un codice di scarto SdI (senza codice: l'elenco)")
     mock.set_defaults(func=cmd_mock)
+
+    simulator = sub.add_parser(
+        "simulator", help="un fornitore simulato su 127.0.0.1, coi guasti a richiesta")
+    add_simulator_arguments(simulator).set_defaults(func=cmd_simulator)
     return parser
 
 

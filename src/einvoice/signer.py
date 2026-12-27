@@ -1,43 +1,49 @@
-"""CAdES-style ``.p7m`` signing of FatturaPA XML with a PKCS#12 certificate.
+"""CAdES signing of FatturaPA XML with a PKCS#12 certificate, and opening a ``.p7m``.
 
-SdI accepts FatturaPA either unsigned (via some intermediari) or signed
-CAdES-BES (``.p7m``, DER PKCS#7 SignedData with the XML embedded — *attached*
-signature) / XAdES-BES. This module produces the attached PKCS#7 SignedData
-with SHA-256 using the ``cryptography`` library's PKCS7 API and a PKCS#12
-(``.p12``/``.pfx``) certificate + private key.
+SdI admits two signatures: CAdES Baseline B (``.p7m``) and XAdES Baseline B
+(specifiche tecniche SdI 1.8.5 of 20/11/2026, §2.1). This module makes the
+first, with the XML inside the envelope: SHA-256, the certificate and its
+chain, and the signed attributes ETSI EN 319 122-1 asks for at level B-B
+(``content-type``, ``message-digest``, ``signing-time`` and
+``signing-certificate-v2``).
 
-Honest limitation
------------------
-``cryptography``'s :class:`PKCS7SignatureBuilder` emits standard CMS/PKCS#7
-SignedData with the ``contentType`` / ``messageDigest`` / ``signingTime`` /
-SMIME-capabilities authenticated attributes. **Full CAdES-BES per ETSI
-EN 319 122-1 additionally requires the ``signing-certificate-v2`` (ESS)
-signed attribute**, which the builder does not currently expose. In practice
-SdI's validator accepts well-formed attached PKCS#7/CMS signatures made with
-a *qualified* certificate, but for guaranteed ETSI compliance (and for
-conservazione a norma) use an accredited signing service/HSM — or let the
-conservazione/transmission provider (e.g. Aruba) re-sign. The certificate
-must be a **qualified electronic-signature certificate** (firma qualificata,
-eIDAS) issued to the person/entity signing the invoices; an ordinary TLS
-certificate is not legally valid for SdI.
+What a file cannot say on its own
+---------------------------------
+Towards the public administration the certificate must be a **qualified
+electronic-signature certificate** issued by a provider on the AgID list: an
+ordinary TLS certificate makes a well-formed envelope that SdI refuses (00104,
+00107). Many qualified certificates live in a smart card or in a remote signing
+service and never come as a ``.p12``: there, sign with that service and hand the
+signed file to the transport, or write a :class:`~einvoice.transport.Signer`.
+The level with a time stamp (B-T) and the long-term ones are not made here.
 
 ``cryptography`` is an optional dependency (``pip install einvoice[signing]``)
 and is imported lazily so the core package stays zero-dependency.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
-from .errors import SigningUnavailable
+from ._asn1 import children, octets, tlv
+from .errors import SigningUnavailable, ValidationError
 
 __all__ = [
     "sign_cades", "sign_filename", "P12Signer",
     "SigningCertificate", "inspect_p12",
     "is_p7m", "extract_p7m", "unwrap_signed_file",
 ]
+
+
+class _BrokenEnvelope(ValidationError, ValueError):
+    """A ``.p7m`` that cannot be opened. A :class:`ValueError` too, which is what
+    :func:`extract_p7m` raised up to 0.12.1."""
 
 
 def sign_filename(name: str) -> str:
@@ -67,81 +73,8 @@ def sign_filename(name: str) -> str:
 #: 1.2.840.113549.1.7.2 (signedData) e 1.2.840.113549.1.7.1 (data), codificati.
 _OID_SIGNED_DATA = bytes.fromhex("2a864886f70d010702")
 _OID_DATA = bytes.fromhex("2a864886f70d010701")
-#: Oltre questa profondità un file non è una busta di firma, è un attacco.
-_MAX_ASN1_DEPTH = 32
 #: Firme annidate (un .p7m firmato di nuovo) che si aprono una dentro l'altra.
 _MAX_NESTED_SIGNATURES = 4
-
-
-class _Tlv:
-    __slots__ = ("constructed", "end", "next", "start", "tag")
-
-    def __init__(self, tag: int, constructed: bool, start: int, end: int, nxt: int):
-        self.tag, self.constructed, self.start, self.end, self.next = tag, constructed, start, end, nxt
-
-
-def _tlv(buf: bytes, pos: int, limit: int, depth: int = 0) -> _Tlv:
-    """One BER element at ``pos``, without reading past ``limit``."""
-    if depth > _MAX_ASN1_DEPTH:
-        raise ValueError(".p7m: struttura ASN.1 troppo profonda")
-    if pos + 2 > limit:
-        raise ValueError(".p7m: file troncato")
-    first = buf[pos]
-    pos += 1
-    if first & 0x1F == 0x1F:  # numero di tag su più byte
-        while True:
-            if pos >= limit:
-                raise ValueError(".p7m: tag troncato")
-            more = buf[pos] & 0x80
-            pos += 1
-            if not more:
-                break
-    if pos >= limit:
-        raise ValueError(".p7m: lunghezza mancante")
-    first_len = buf[pos]
-    pos += 1
-    constructed = bool(first & 0x20)
-    if first_len == 0x80:  # lunghezza indefinita: fino ai due zeri di chiusura
-        if not constructed:
-            raise ValueError(".p7m: lunghezza indefinita su un elemento primitivo")
-        cursor = pos
-        while True:
-            if cursor + 2 > limit:
-                raise ValueError(".p7m: fine dei contenuti mancante")
-            if buf[cursor] == 0 and buf[cursor + 1] == 0:
-                return _Tlv(first, True, pos, cursor, cursor + 2)
-            cursor = _tlv(buf, cursor, limit, depth + 1).next
-    if first_len & 0x80:
-        count = first_len & 0x7F
-        if not 1 <= count <= 4 or pos + count > limit:
-            raise ValueError(".p7m: lunghezza non valida")
-        length = int.from_bytes(buf[pos:pos + count], "big")
-        pos += count
-    else:
-        length = first_len
-    end = pos + length
-    if end > limit:
-        raise ValueError(".p7m: un elemento dichiara più byte di quelli che ci sono")
-    return _Tlv(first, constructed, pos, end, end)
-
-
-def _children(buf: bytes, parent: _Tlv, depth: int) -> list[_Tlv]:
-    out: list[_Tlv] = []
-    cursor = parent.start
-    while cursor < parent.end:
-        child = _tlv(buf, cursor, parent.end, depth + 1)
-        out.append(child)
-        cursor = child.next
-    return out
-
-
-def _octets(buf: bytes, node: _Tlv, depth: int) -> bytes:
-    """Il contenuto di un OCTET STRING, anche spezzato in pezzi (BER)."""
-    if node.tag == 0x04:
-        return buf[node.start:node.end]
-    if node.tag == 0x24:
-        return b"".join(_octets(buf, c, depth + 1) for c in _children(buf, node, depth))
-    raise ValueError(".p7m: il contenuto firmato non è un OCTET STRING")
 
 
 def _as_der(data: bytes) -> bytes:
@@ -149,45 +82,39 @@ def _as_der(data: bytes) -> bytes:
     stripped = data.strip()
     if stripped[:1] == b"\x30":
         return data
-    import base64
-    import binascii
-
-    text = stripped
-    if text.startswith(b"-----BEGIN"):
-        lines = [ln for ln in text.splitlines() if ln and not ln.startswith(b"-----")]
-        text = b"".join(lines)
+    text = re.sub(rb"^-----[^\r\n]*", b"", stripped, flags=re.MULTILINE)
     try:
-        return base64.b64decode(b"".join(text.split()), validate=True)
+        return base64.b64decode(text.translate(None, b" \t\r\n\v\f"), validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError(".p7m: né una busta binaria né base64") from exc
 
 
 def _signed_content(der: bytes) -> bytes:
-    root = _tlv(der, 0, len(der))
+    root = tlv(der, 0, len(der))
     if root.tag != 0x30:
         raise ValueError(".p7m: la radice non è una SEQUENCE")
-    parts = _children(der, root, 0)
+    parts = children(der, root, 0)
     if len(parts) < 2 or parts[0].tag != 0x06 or der[parts[0].start:parts[0].end] != _OID_SIGNED_DATA:
         raise ValueError(".p7m: non è una busta PKCS#7 signedData")
     if parts[1].tag != 0xA0:
         raise ValueError(".p7m: manca il contenuto della busta")
-    signed_data = _children(der, parts[1], 1)
+    signed_data = children(der, parts[1], 1)
     if not signed_data or signed_data[0].tag != 0x30:
         raise ValueError(".p7m: SignedData non valido")
-    fields = _children(der, signed_data[0], 2)
+    fields = children(der, signed_data[0], 2)
     encap = next((f for f in fields[2:3] if f.tag == 0x30), None)
     if encap is None:
         raise ValueError(".p7m: manca encapContentInfo")
-    inner = _children(der, encap, 3)
+    inner = children(der, encap, 3)
     if not inner or inner[0].tag != 0x06:
         raise ValueError(".p7m: encapContentInfo senza tipo")
     explicit = next((c for c in inner[1:] if c.tag == 0xA0), None)
     if explicit is None:
         raise ValueError(".p7m: firma staccata, il documento non è dentro la busta")
-    payload = _children(der, explicit, 4)
+    payload = children(der, explicit, 4)
     if not payload:
         raise ValueError(".p7m: contenuto firmato vuoto")
-    return _octets(der, payload[0], 5)
+    return octets(der, payload[0], 5)
 
 
 def is_p7m(data: bytes) -> bool:
@@ -213,16 +140,19 @@ def extract_p7m(data: bytes) -> bytes:
     see the comment above this function for why, and do not present the
     result as "verified".
 
-    :raises ValueError: not a signedData envelope, a detached signature (the
-        document is not inside), or a malformed structure.
+    :raises ValidationError: (and :class:`ValueError`) not a signedData envelope,
+        a detached signature (the document is not inside), or a malformed structure.
     """
-    content = _signed_content(_as_der(data))
+    try:
+        content = _signed_content(_as_der(data))
+    except ValueError as exc:
+        raise _BrokenEnvelope(str(exc)) from exc
     for _ in range(_MAX_NESTED_SIGNATURES):
         try:
             content = _signed_content(_as_der(content))
         except ValueError:
             return content
-    raise ValueError(".p7m: troppe firme annidate")
+    raise _BrokenEnvelope(".p7m: troppe firme annidate")
 
 
 def unwrap_signed_file(filename: str, data: bytes) -> tuple[str, bytes]:
@@ -305,11 +235,9 @@ class SigningCertificate:
         return self.days_until_expiry(on=on) <= days
 
 
-def _as_date(value: datetime) -> date:
-    """Certificate validity is UTC; a local-time reading is off by a day."""
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).date()
+def _validity(cert: Any) -> tuple[datetime, datetime]:
+    """The first and the last instant of a certificate, in UTC."""
+    return cert.not_valid_before_utc, cert.not_valid_after_utc
 
 
 def inspect_p12(
@@ -337,12 +265,13 @@ def inspect_p12(
     :raises SigningUnavailable: the ``[signing]`` extra is not installed.
     """
     _, cert, _ = _load_p12(p12, passphrase)
+    first, last = _validity(cert)
     return SigningCertificate(
         subject=cert.subject.rfc4514_string(),
         issuer=cert.issuer.rfc4514_string(),
         serial_number=format(cert.serial_number, "x"),
-        valid_from=_as_date(getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before),
-        valid_until=_as_date(getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after),
+        valid_from=first.date(),
+        valid_until=last.date(),
     )
 
 
@@ -351,44 +280,34 @@ def sign_cades(
     p12: bytes | str | os.PathLike,
     passphrase: str | bytes | None = None,
 ) -> bytes:
-    """Sign FatturaPA XML → DER PKCS#7 SignedData with embedded content.
+    """Sign a FatturaPA XML: the bytes of the ``.xml.p7m`` file.
 
-    Produces an *attached* signature (the XML travels inside the envelope,
-    as SdI requires for ``.p7m``), SHA-256 digest, signer certificate and any
-    CA chain from the P12 included. ``PKCS7Options.Binary`` prevents any
-    S/MIME line-ending canonicalization so the XML bytes are embedded verbatim.
-
-    See the module docstring for the ETSI CAdES-BES caveat.
+    CAdES Baseline B with the XML inside, byte for byte, the signer's
+    certificate and the chain found in the archive.
 
     :param xml_bytes: the FatturaPA XML exactly as it will be transmitted.
     :param p12: PKCS#12 archive as bytes, or a filesystem path to it.
     :param passphrase: P12 passphrase (``None``/empty for unprotected archives).
-    :returns: DER-encoded PKCS#7 SignedData bytes (save as ``*.xml.p7m``).
+    :raises ValueError: nothing to sign, an archive that does not open, a key that
+        is neither RSA nor EC, a certificate outside its validity (SdI would
+        refuse the file with 00100, days later).
+    :raises SigningUnavailable: the ``[signing]`` extra is not installed.
     """
-    try:
-        from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.serialization import pkcs7
-    except ImportError as exc:  # pragma: no cover
-        raise SigningUnavailable(
-            "la firma CAdES richiede 'cryptography': pip install einvoice[signing]"
-        ) from exc
+    from ._cades import envelope
 
     if not xml_bytes:
         raise ValueError("xml_bytes vuoto: niente da firmare")
+    key, cert, chain = _load_p12(p12, passphrase)
+    now = datetime.now(UTC)
+    first, last = _validity(cert)
+    if not first <= now <= last:
+        raise ValueError(
+            f"certificato di firma {'scaduto' if now > last else 'non ancora valido'}: "
+            f"vale dal {first:%d/%m/%Y} al {last:%d/%m/%Y}")
+    from cryptography.hazmat.primitives.serialization import Encoding
 
-    key, cert, extra_certs = _load_p12(p12, passphrase)
-
-    builder = (
-        pkcs7.PKCS7SignatureBuilder()
-        .set_data(xml_bytes)
-        .add_signer(cert, key, hashes.SHA256())
-    )
-    for ca in extra_certs:
-        builder = builder.add_certificate(ca)
-    return builder.sign(
-        serialization.Encoding.DER,
-        [pkcs7.PKCS7Options.Binary],  # attached (content embedded), no MIME canonicalization
-    )
+    return envelope(xml_bytes, key, cert.public_bytes(Encoding.DER),
+                    [ca.public_bytes(Encoding.DER) for ca in chain], now)
 
 
 class P12Signer:

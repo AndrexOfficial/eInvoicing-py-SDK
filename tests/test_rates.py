@@ -130,6 +130,50 @@ def test_known_category_rates(code, category, expected):
     assert rate_for(code, category) == Decimal(expected)
 
 
+@pytest.mark.parametrize(("code", "category", "expected"), [
+    # Cambi entrati in vigore nel 2025 e nel 2026, letti in TEDB o nella legge.
+    ("DE", ProductCategory.RESTAURANT, "7"),
+    ("FI", ProductCategory.FOODSTUFFS, "13.5"),
+    ("FI", ProductCategory.NEWSPAPERS, "10"),
+    ("LT", ProductCategory.ACCOMMODATION, "12"),
+    ("LT", ProductCategory.BOOKS, "5"),
+    ("EE", ProductCategory.ACCOMMODATION, "13"),
+    ("SE", ProductCategory.FOODSTUFFS, "6"),
+    ("BE", ProductCategory.ACCOMMODATION, "12"),
+    ("IE", ProductCategory.RESTAURANT, "9"),
+    ("IE", ProductCategory.HAIRDRESSING, "9"),
+    ("IE", ProductCategory.ELECTRICITY, "9"),
+    ("IE", ProductCategory.ACCOMMODATION, "13.5"),
+    ("CY", ProductCategory.BOOKS, "3"),
+    ("HU", ProductCategory.ACCOMMODATION, "5"),
+    ("ES", ProductCategory.MEDICAL_EQUIPMENT, "10"),
+    ("PL", ProductCategory.WATER, "8"),
+    ("PT", ProductCategory.AGRICULTURAL_INPUTS, "6"),
+    ("LU", ProductCategory.CONSTRUCTION_RENOVATION, "3"),
+])
+def test_the_rates_that_changed_are_the_current_ones(code, category, expected):
+    assert rate_for(code, category) == Decimal(expected)
+
+
+@pytest.mark.parametrize(("code", "category"), [
+    ("NL", ProductCategory.ACCOMMODATION),          # 21% dal 1° gennaio 2026
+    ("FR", ProductCategory.ELECTRICITY),            # 20% dal 1° agosto 2025
+    ("RO", ProductCategory.PASSENGER_TRANSPORT),    # 21% dal 1° agosto 2025
+    ("LT", ProductCategory.DISTRICT_HEATING),       # 21% dal 1° gennaio 2026
+    ("GB", ProductCategory.CONSTRUCTION_RENOVATION),
+    ("LV", ProductCategory.FOODSTUFFS),             # solo alcuni al 12%
+    ("HU", ProductCategory.FOODSTUFFS),             # 27, 18 o 5 secondo il prodotto
+])
+def test_a_category_that_lost_its_reduced_rate_is_no_longer_mapped(code, category):
+    assert rate_for(code, category) is None
+
+
+def test_the_food_basics_rate_of_austria_is_known_without_moving_the_category():
+    """4,9% dal 1° luglio 2026 solo per l'allegato 3: il caso generale resta 10."""
+    assert Decimal("4.9") in [r.rate for r in rates_for("AT")]
+    assert rate_for("AT", ProductCategory.FOODSTUFFS) == Decimal("10")
+
+
 def test_zero_rating_is_a_rate_not_an_absence():
     """The UK and Ireland zero-rate a wide list. Zero-rated is taxable at 0% and
     preserves input-VAT deduction — reporting it as "unknown" would erase a

@@ -274,7 +274,7 @@ def test_environments_and_credentials():
     assert base(extra={"environment": "demo"}).base == KSEF_API_URLS["demo"]
     assert base(base_url=KSEF_API_URLS["test"], extra={"environment": "demo"}).base == \
         KSEF_API_URLS["demo"]
-    assert base(base_url="https://proxy.example/v2").base == "https://proxy.example/v2"
+    assert base(base_url="https://proxy.example/v2", sandbox=False).base == "https://proxy.example/v2"
     with pytest.raises(ProviderConfigError):
         KsefTransport(TransportConfig(name="ksef", company_id="5260001246"))
     with pytest.raises(ProviderConfigError):

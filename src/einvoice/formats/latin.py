@@ -21,13 +21,15 @@ The rule this module applies:
 * **Letters that cannot be written in Latin are refused**, never replaced.
   A customer called «Борщ» or a dish called «寿司» has no Latin-1 spelling this
   module can invent, and a question mark where a name was is how the previous
-  defect of this kind went unnoticed for months. The error names the field and
-  the characters, so the operator knows what to rewrite.
+  defect of this kind went unnoticed for months. The error names the field, the
+  alphabet and the letters; :func:`unwritable_characters` gives them to a form, in the
+  order of the text.
 """
 from __future__ import annotations
 
 import unicodedata
 
+from .._messages import alphabets
 from ..errors import ValidationError
 
 __all__ = ["to_latin", "unwritable_characters"]
@@ -132,7 +134,7 @@ def to_latin(value: str, *, field: str, max_len: int | None = None,
         alphabet = "ASCII" if ascii_only else "latino (Latin-1)"
         raise ValidationError(
             f"{field}: contiene caratteri che FatturaPA non ammette "
-            f"({''.join(refused[:12])!r}). Il formato accetta solo l'alfabeto "
+            f"({alphabets(refused)}). Il formato accetta solo l'alfabeto "
             f"{alphabet}: riscrivere il testo in caratteri latini."
         )
     text = " ".join("".join(out).split())

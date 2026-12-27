@@ -56,8 +56,11 @@ __all__ = [
 ]
 
 #: When these tables were last reviewed. Surfaced by the CLI so nobody mistakes
-#: a stale rate for a current one.
-RATES_VERIFIED_AS_OF = date(2026, 8, 24)
+#: a stale rate for a current one. The 27 EU states come from TEDB, the VAT
+#: database of the European Commission (``scripts/vat_rates.py`` compares the
+#: two), and from national law where TEDB is silent; Switzerland from the ESTV,
+#: the United Kingdom from gov.uk.
+RATES_VERIFIED_AS_OF = date(2026, 12, 26)
 
 
 class RateKind(str, Enum):
@@ -146,14 +149,17 @@ K = RateKind
 
 # ── the tables ─────────────────────────────────────────────────────────────
 # Ordered standard-rate first. A category appears under a country only where it
-# can be stated with confidence; the gaps are gaps on purpose.
+# can be stated with confidence; the gaps are gaps on purpose. ``REPAIR_SERVICES``
+# is the Annex III entry: bicycles, shoes, leather goods, clothing and linen. A
+# garage stays on the standard rate everywhere but in Ireland.
 
 COUNTRY_RATES: dict[str, tuple[VatRate, ...]] = {
     "IT": (
         _r("22", K.STANDARD),
         _r("10", K.REDUCED, P.ACCOMMODATION, P.RESTAURANT, P.PASSENGER_TRANSPORT,
            P.ELECTRICITY, P.CULTURAL_ADMISSION, P.PHARMACEUTICALS,
-           note="Aliquota ridotta ordinaria."),
+           note="Aliquota ridotta ordinaria. Anche carne, pesce, uova e molti "
+                "alimenti confezionati."),
         _r("5", K.REDUCED,
            note="Alcune prestazioni socio-sanitarie e assistenziali. Non "
                 "mappata a una categoria: le cure mediche vere e proprie sono "
@@ -161,23 +167,31 @@ COUNTRY_RATES: dict[str, tuple[VatRate, ...]] = {
                 "darebbe la risposta sbagliata a chi fattura prestazioni."),
         _r("4", K.SUPER_REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
            P.MEDICAL_EQUIPMENT,
-           note="Beni di prima necessità, editoria."),
+           note="Beni di prima necessità (pane, pasta, frutta, verdura, latte), "
+                "editoria."),
         _r("0", K.ZERO),
     ),
     "DE": (
         _r("19", K.STANDARD),
         _r("7", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
            P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.CULTURAL_ADMISSION,
-           P.AGRICULTURAL_INPUTS,
-           note="Ermäßigter Steuersatz."),
+           P.RESTAURANT,
+           note="Ermäßigter Steuersatz. Ristorazione dal 1° gennaio 2026, "
+                "bevande escluse (§ 12 Abs. 2 Nr. 15 UStG)."),
         _r("0", K.ZERO, note="Fotovoltaico residenziale dal 2023 (§12 Abs. 3 UStG)."),
     ),
     "FR": (
         _r("20", K.STANDARD),
         _r("10", K.REDUCED, P.RESTAURANT, P.ACCOMMODATION, P.PASSENGER_TRANSPORT,
-           P.CONSTRUCTION_RENOVATION, P.CULTURAL_ADMISSION),
+           P.CONSTRUCTION_RENOVATION, P.CULTURAL_ADMISSION,
+           note="Musei, mostre e siti: spettacoli, concerti e cinema sono al "
+                "5,5%. Anche i medicinali non rimborsabili."),
         _r("5.5", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.WATER,
-           P.MEDICAL_EQUIPMENT, P.SOCIAL_HOUSING, P.ELECTRICITY),
+           P.MEDICAL_EQUIPMENT, P.SOCIAL_HOUSING, P.DISTRICT_HEATING,
+           P.SPORTING_ADMISSION,
+           note="Anche i lavori di risparmio energetico nelle abitazioni. Sport: "
+                "solo l'ingresso agli eventi. L'abbonamento dell'elettricità è "
+                "al 20% dal 1° agosto 2025."),
         _r("2.1", K.SUPER_REDUCED, P.PHARMACEUTICALS, P.NEWSPAPERS,
            note="Médicaments remboursables, presse."),
         _r("0", K.ZERO),
@@ -185,25 +199,30 @@ COUNTRY_RATES: dict[str, tuple[VatRate, ...]] = {
     "ES": (
         _r("21", K.STANDARD),
         _r("10", K.REDUCED, P.FOODSTUFFS, P.PASSENGER_TRANSPORT, P.ACCOMMODATION,
-           P.RESTAURANT, P.CULTURAL_ADMISSION, P.WATER),
+           P.RESTAURANT, P.CULTURAL_ADMISSION, P.WATER, P.MEDICAL_EQUIPMENT),
         _r("4", K.SUPER_REDUCED, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.PHARMACEUTICALS, P.MEDICAL_EQUIPMENT,
-           note="Bienes de primera necesidad."),
+           P.PHARMACEUTICALS,
+           note="Bienes de primera necesidad: anche pane, latte, uova, frutta e "
+                "verdura, protesi e ausili per la disabilità."),
         _r("0", K.ZERO),
     ),
     "NL": (
-        _r("21", K.STANDARD),
+        _r("21", K.STANDARD, note="Alloggio compreso, dal 1° gennaio 2026."),
         _r("9", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.WATER, P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.CULTURAL_ADMISSION,
-           P.PHARMACEUTICALS, P.REPAIR_SERVICES, P.HAIRDRESSING),
+           P.WATER, P.PASSENGER_TRANSPORT, P.CULTURAL_ADMISSION,
+           P.PHARMACEUTICALS, P.REPAIR_SERVICES, P.HAIRDRESSING, P.RESTAURANT,
+           P.SPORTING_ADMISSION,
+           note="Ospitalità: solo i campeggi."),
         _r("0", K.ZERO),
     ),
     "BE": (
         _r("21", K.STANDARD),
-        _r("12", K.PARKING, P.RESTAURANT, P.SOCIAL_HOUSING),
+        _r("12", K.REDUCED, P.RESTAURANT, P.SOCIAL_HOUSING, P.ACCOMMODATION,
+           note="Alloggio dal 2026 (regio decreto n. 20, tabella B, IV). "
+                "Ristorazione senza le bevande."),
         _r("6", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.WATER, P.PHARMACEUTICALS, P.PASSENGER_TRANSPORT, P.ACCOMMODATION,
-           P.CULTURAL_ADMISSION, P.REPAIR_SERVICES),
+           P.WATER, P.PHARMACEUTICALS, P.PASSENGER_TRANSPORT,
+           P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION, P.REPAIR_SERVICES),
         # Belgium splits newspapers by publication frequency: dailies and
         # high-frequency periodicals are zero-rated, the rest sit at 6%. An
         # invoice does not carry that distinction, so NEWSPAPERS maps to the
@@ -216,35 +235,50 @@ COUNTRY_RATES: dict[str, tuple[VatRate, ...]] = {
     "AT": (
         _r("20", K.STANDARD),
         _r("13", K.REDUCED, P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION,
-           P.AGRICULTURAL_INPUTS),
+           P.AGRICULTURAL_INPUTS,
+           note="Sport: solo l'ingresso agli eventi. Anche i voli interni."),
         _r("10", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.ACCOMMODATION, P.PASSENGER_TRANSPORT, P.PHARMACEUTICALS, P.WATER),
+           P.ACCOMMODATION, P.PASSENGER_TRANSPORT, P.PHARMACEUTICALS, P.WATER,
+           P.RESTAURANT, P.REPAIR_SERVICES),
+        _r("4.9", K.SUPER_REDUCED,
+           note="Alimenti di base dell'allegato 3 alla UStG, dal 1° luglio 2026 "
+                "(§ 10 Abs. 1a). Gli altri alimenti restano al 10%."),
         _r("0", K.ZERO),
     ),
     "PT": (
         _r("23", K.STANDARD),
-        _r("13", K.REDUCED, P.RESTAURANT, P.AGRICULTURAL_INPUTS),
+        _r("13", K.REDUCED, P.RESTAURANT,
+           note="Anche l'acqua in bottiglia."),
         _r("6", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.PHARMACEUTICALS, P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.WATER),
+           P.PHARMACEUTICALS, P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.WATER,
+           P.AGRICULTURAL_INPUTS),
         _r("0", K.ZERO),
     ),
     "IE": (
         _r("23", K.STANDARD),
-        _r("13.5", K.REDUCED, P.CONSTRUCTION_RENOVATION, P.RESTAURANT,
-           P.ELECTRICITY, P.NATURAL_GAS, P.REPAIR_SERVICES),
-        _r("9", K.REDUCED, P.NEWSPAPERS, P.EBOOKS, P.SPORTING_ADMISSION,
-           P.ACCOMMODATION),
-        _r("4.8", K.SUPER_REDUCED, P.AGRICULTURAL_INPUTS,
-           note="Livestock rate."),
-        _r("0", K.ZERO, P.FOODSTUFFS, P.BOOKS, P.CHILDRENS_CLOTHING,
-           P.PHARMACEUTICALS, P.WATER,
-           note="Ireland zero-rates a notably wide list."),
+        _r("13.5", K.REDUCED, P.CONSTRUCTION_RENOVATION, P.ACCOMMODATION,
+           P.REPAIR_SERVICES, P.CULTURAL_ADMISSION,
+           note="Riparazioni di ogni bene mobile, veicoli compresi (VATCA 2010, "
+                "Sch. 3 par. 20). Anche i servizi agricoli."),
+        _r("9", K.REDUCED, P.RESTAURANT, P.HAIRDRESSING, P.SPORTING_ADMISSION,
+           P.ELECTRICITY, P.NATURAL_GAS,
+           note="Ristorazione e parrucchieri dal 1° luglio 2026; elettricità e "
+                "gas fino al 31 dicembre 2030 (VATCA 2010, s. 46). Sport: l'uso "
+                "degli impianti, l'ingresso agli eventi è esente. Anche i "
+                "periodici."),
+        _r("4.8", K.SUPER_REDUCED,
+           note="Livestock rate: solo il bestiame (VATCA 2010, s. 46)."),
+        _r("0", K.ZERO, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
+           P.CHILDRENS_CLOTHING, P.PHARMACEUTICALS, P.AGRICULTURAL_INPUTS,
+           note="Ireland zero-rates a notably wide list: concimi da 10 kg in su, "
+                "mangimi e sementi compresi (VATCA 2010, Sch. 2 par. 12)."),
     ),
     "GB": (
         _r("20", K.STANDARD),
-        _r("5", K.REDUCED, P.ELECTRICITY, P.NATURAL_GAS, P.SOCIAL_HOUSING,
-           P.CONSTRUCTION_RENOVATION,
-           note="Domestic fuel and power, certain residential works."),
+        _r("5", K.REDUCED, P.ELECTRICITY, P.NATURAL_GAS,
+           note="Domestic fuel and power. Anche alcuni lavori sulle abitazioni "
+                "(vuote da due anni, conversioni): le altre ristrutturazioni "
+                "sono al 20%."),
         _r("0", K.ZERO, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
            P.CHILDRENS_CLOTHING, P.WATER, P.PASSENGER_TRANSPORT,
            P.MEDICAL_EQUIPMENT,
@@ -262,9 +296,10 @@ COUNTRY_RATES: dict[str, tuple[VatRate, ...]] = {
     ),
     "SE": (
         _r("25", K.STANDARD),
-        _r("12", K.REDUCED, P.FOODSTUFFS, P.RESTAURANT, P.ACCOMMODATION),
-        _r("6", K.REDUCED, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.PASSENGER_TRANSPORT, P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION),
+        _r("12", K.REDUCED, P.RESTAURANT, P.ACCOMMODATION, P.REPAIR_SERVICES),
+        _r("6", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
+           P.PASSENGER_TRANSPORT, P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION,
+           note="Alimenti dal 1° aprile 2026, prima al 12%."),
         _r("0", K.ZERO),
     ),
     "DK": (
@@ -274,49 +309,63 @@ COUNTRY_RATES: dict[str, tuple[VatRate, ...]] = {
     ),
     "FI": (
         _r("25.5", K.STANDARD),
-        _r("14", K.REDUCED, P.FOODSTUFFS, P.RESTAURANT, P.AGRICULTURAL_INPUTS),
-        _r("10", K.REDUCED, P.BOOKS, P.EBOOKS, P.PHARMACEUTICALS,
-           P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.CULTURAL_ADMISSION,
-           P.SPORTING_ADMISSION),
-        _r("0", K.ZERO, P.NEWSPAPERS, note="Abbonamenti a quotidiani e periodici."),
+        _r("13.5", K.REDUCED, P.FOODSTUFFS, P.RESTAURANT, P.BOOKS, P.EBOOKS,
+           P.PHARMACEUTICALS, P.PASSENGER_TRANSPORT, P.ACCOMMODATION,
+           P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION,
+           note="14% fino al 31 dicembre 2025."),
+        _r("10", K.REDUCED, P.NEWSPAPERS),
+        _r("0", K.ZERO),
     ),
     "PL": (
         _r("23", K.STANDARD),
         _r("8", K.REDUCED, P.PHARMACEUTICALS, P.PASSENGER_TRANSPORT,
            P.ACCOMMODATION, P.RESTAURANT, P.CONSTRUCTION_RENOVATION,
-           P.CULTURAL_ADMISSION),
-        _r("5", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.WATER, P.AGRICULTURAL_INPUTS),
+           P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION, P.WATER,
+           P.AGRICULTURAL_INPUTS, P.NEWSPAPERS, P.REPAIR_SERVICES,
+           note="I periodici locali e regionali sono al 5%."),
+        _r("5", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS),
         _r("0", K.ZERO),
     ),
     "CZ": (
         _r("21", K.STANDARD),
         _r("12", K.REDUCED, P.FOODSTUFFS, P.PHARMACEUTICALS, P.ACCOMMODATION,
            P.PASSENGER_TRANSPORT, P.WATER, P.CONSTRUCTION_RENOVATION,
+           P.RESTAURANT, P.NEWSPAPERS, P.CULTURAL_ADMISSION,
+           P.SPORTING_ADMISSION, P.DISTRICT_HEATING,
            note="Unified reduced rate since 2024."),
-        _r("0", K.ZERO, P.BOOKS, note="Books zero-rated since 2024."),
+        _r("0", K.ZERO, P.BOOKS, P.EBOOKS, note="Books zero-rated since 2024."),
     ),
     "HU": (
-        _r("27", K.STANDARD, note="The highest standard rate in the EU."),
-        _r("18", K.REDUCED, P.FOODSTUFFS, P.ACCOMMODATION),
+        _r("27", K.STANDARD, note="The highest standard rate in the EU. Gli "
+                                  "alimenti senza un'aliquota propria stanno qui."),
+        _r("18", K.REDUCED,
+           note="Alcuni latticini e prodotti a base di cereali."),
         _r("5", K.REDUCED, P.PHARMACEUTICALS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
-           P.MEDICAL_EQUIPMENT, P.DISTRICT_HEATING),
-        _r("0", K.ZERO),
+           P.MEDICAL_EQUIPMENT, P.DISTRICT_HEATING, P.ACCOMMODATION, P.RESTAURANT,
+           note="Anche carne, pesce, latte e uova. I medicinali con ricetta "
+                "passano a zero dal 1° gennaio 2027."),
+        _r("0", K.ZERO, note="Quotidiani."),
     ),
     "RO": (
         _r("21", K.STANDARD),
         _r("11", K.REDUCED, P.FOODSTUFFS, P.PHARMACEUTICALS, P.BOOKS,
            P.NEWSPAPERS, P.ACCOMMODATION, P.RESTAURANT, P.WATER,
-           P.PASSENGER_TRANSPORT, P.CULTURAL_ADMISSION,
-           note="Reduced rates consolidated to a single band in 2025."),
+           P.CULTURAL_ADMISSION,
+           note="Reduced rates consolidated to a single band in 2025. Cultura: "
+                "musei, castelli, monumenti e giardini zoologici."),
         _r("0", K.ZERO),
     ),
     "GR": (
         _r("24", K.STANDARD),
         _r("13", K.REDUCED, P.FOODSTUFFS, P.WATER, P.ACCOMMODATION,
-           P.RESTAURANT, P.AGRICULTURAL_INPUTS),
+           P.RESTAURANT, P.AGRICULTURAL_INPUTS, P.SPORTING_ADMISSION,
+           note="Sport: solo le palestre. I concimi sono al 6%."),
         _r("6", K.REDUCED, P.PHARMACEUTICALS, P.BOOKS, P.NEWSPAPERS,
-           P.ELECTRICITY, P.NATURAL_GAS),
+           P.ELECTRICITY, P.NATURAL_GAS, P.DISTRICT_HEATING,
+           P.CULTURAL_ADMISSION,
+           note="Cinema, teatro e concerti."),
+        _r("4", K.SUPER_REDUCED,
+           note="Lavori che tolgono le barriere architettoniche."),
         _r("0", K.ZERO),
     ),
     "BG": (
@@ -327,73 +376,96 @@ COUNTRY_RATES: dict[str, tuple[VatRate, ...]] = {
     "HR": (
         _r("25", K.STANDARD),
         _r("13", K.REDUCED, P.ACCOMMODATION, P.NEWSPAPERS, P.ELECTRICITY,
-           P.WATER, P.RESTAURANT),
+           P.WATER, P.RESTAURANT,
+           note="I quotidiani con lo statuto di testata sono al 5%."),
         _r("5", K.REDUCED, P.FOODSTUFFS, P.BOOKS, P.PHARMACEUTICALS,
-           P.MEDICAL_EQUIPMENT),
+           P.MEDICAL_EQUIPMENT, P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION,
+           note="Sport: solo l'ingresso agli eventi. Gas e teleriscaldamento "
+                "fino al 31 marzo 2027."),
         _r("0", K.ZERO),
     ),
     "SI": (
         _r("22", K.STANDARD),
         _r("9.5", K.REDUCED, P.FOODSTUFFS, P.WATER, P.PHARMACEUTICALS,
            P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.RESTAURANT,
-           P.CULTURAL_ADMISSION),
+           P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION, P.HAIRDRESSING,
+           P.REPAIR_SERVICES),
         _r("5", K.REDUCED, P.BOOKS, P.EBOOKS, P.NEWSPAPERS),
         _r("0", K.ZERO),
     ),
     "SK": (
         _r("23", K.STANDARD),
         _r("19", K.REDUCED, P.ELECTRICITY, P.FOODSTUFFS,
-           note="Second band introduced in 2025."),
+           note="Second band introduced in 2025. Anche le bevande analcoliche "
+                "al ristorante."),
         _r("5", K.REDUCED, P.PHARMACEUTICALS, P.BOOKS, P.ACCOMMODATION,
-           P.SOCIAL_HOUSING, P.MEDICAL_EQUIPMENT),
+           P.SOCIAL_HOUSING, P.MEDICAL_EQUIPMENT, P.NEWSPAPERS, P.RESTAURANT,
+           P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION,
+           note="Anche carne, pesce, latte e pane."),
         _r("0", K.ZERO),
     ),
     "LT": (
         _r("21", K.STANDARD),
-        _r("9", K.REDUCED, P.ACCOMMODATION, P.PASSENGER_TRANSPORT, P.BOOKS,
-           P.NEWSPAPERS, P.DISTRICT_HEATING),
-        _r("5", K.REDUCED, P.PHARMACEUTICALS, P.MEDICAL_EQUIPMENT),
+        _r("12", K.REDUCED, P.ACCOMMODATION, P.PASSENGER_TRANSPORT,
+           P.CULTURAL_ADMISSION,
+           note="9% fino al 31 dicembre 2025."),
+        _r("5", K.REDUCED, P.PHARMACEUTICALS, P.MEDICAL_EQUIPMENT, P.BOOKS,
+           P.EBOOKS, P.NEWSPAPERS),
         _r("0", K.ZERO),
     ),
     "LV": (
         _r("21", K.STANDARD),
         _r("12", K.REDUCED, P.PHARMACEUTICALS, P.MEDICAL_EQUIPMENT,
-           P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.FOODSTUFFS),
-        _r("5", K.REDUCED, P.BOOKS, P.NEWSPAPERS, P.AGRICULTURAL_INPUTS),
+           P.PASSENGER_TRANSPORT, P.ACCOMMODATION, P.DISTRICT_HEATING,
+           note="Fra gli alimenti solo alcuni: pane fresco, latte, pollame, "
+                "uova, frutta e verdura."),
+        _r("5", K.REDUCED, P.BOOKS, P.NEWSPAPERS),
         _r("0", K.ZERO),
     ),
     "EE": (
         _r("24", K.STANDARD),
-        _r("22", K.REDUCED, note="Transitional band during the 2025-26 increase."),
-        _r("9", K.REDUCED, P.BOOKS, P.NEWSPAPERS, P.PHARMACEUTICALS,
-           P.ACCOMMODATION),
+        _r("13", K.REDUCED, P.ACCOMMODATION),
+        _r("9", K.REDUCED, P.BOOKS, P.EBOOKS, P.NEWSPAPERS, P.PHARMACEUTICALS,
+           P.MEDICAL_EQUIPMENT),
         _r("0", K.ZERO),
     ),
     "LU": (
         _r("17", K.STANDARD, note="The lowest standard rate in the EU."),
-        _r("14", K.PARKING, P.AGRICULTURAL_INPUTS),
-        _r("8", K.REDUCED, P.CONSTRUCTION_RENOVATION, P.HAIRDRESSING,
-           P.REPAIR_SERVICES, P.ELECTRICITY),
+        _r("14", K.PARKING,
+           note="Vini fermi, combustibili minerali, stampati pubblicitari, "
+                "gestione di titoli e crediti."),
+        _r("8", K.REDUCED, P.HAIRDRESSING, P.REPAIR_SERVICES, P.ELECTRICITY,
+           P.NATURAL_GAS, P.DISTRICT_HEATING),
         _r("3", K.SUPER_REDUCED, P.FOODSTUFFS, P.BOOKS, P.EBOOKS, P.NEWSPAPERS,
            P.PHARMACEUTICALS, P.PASSENGER_TRANSPORT, P.RESTAURANT,
-           P.CHILDRENS_CLOTHING),
+           P.CHILDRENS_CLOTHING, P.ACCOMMODATION, P.WATER,
+           P.CONSTRUCTION_RENOVATION, P.AGRICULTURAL_INPUTS,
+           P.CULTURAL_ADMISSION, P.SPORTING_ADMISSION,
+           note="Ristrutturazioni: solo l'abitazione principale, alle "
+                "condizioni di legge."),
         _r("0", K.ZERO),
     ),
     "CY": (
         _r("19", K.STANDARD),
-        _r("9", K.REDUCED, P.ACCOMMODATION, P.RESTAURANT, P.PASSENGER_TRANSPORT),
-        _r("5", K.REDUCED, P.FOODSTUFFS, P.PHARMACEUTICALS, P.BOOKS,
-           P.NEWSPAPERS, P.SOCIAL_HOUSING),
+        _r("9", K.REDUCED, P.ACCOMMODATION, P.RESTAURANT, P.PASSENGER_TRANSPORT,
+           note="Gli autobus urbani e rurali sono al 5%."),
+        _r("5", K.REDUCED, P.FOODSTUFFS, P.PHARMACEUTICALS, P.SOCIAL_HOUSING,
+           P.WATER, P.HAIRDRESSING, P.AGRICULTURAL_INPUTS, P.CULTURAL_ADMISSION,
+           P.SPORTING_ADMISSION,
+           note="Il teatro è al 3%."),
+        _r("3", K.SUPER_REDUCED, P.BOOKS, P.NEWSPAPERS, P.MEDICAL_EQUIPMENT),
         _r("0", K.ZERO),
     ),
     "MT": (
         _r("18", K.STANDARD),
-        _r("12", K.REDUCED,
-           note="Band introduced in 2024 for certain services. Not mapped to a "
-                "category: medical care itself is exempt, not reduced."),
-        _r("7", K.REDUCED, P.ACCOMMODATION, P.SPORTING_ADMISSION),
-        _r("5", K.REDUCED, P.BOOKS, P.NEWSPAPERS, P.MEDICAL_EQUIPMENT,
-           P.ELECTRICITY, P.CULTURAL_ADMISSION),
+        _r("12", K.PARKING,
+           note="Dal 2024: custodia di titoli, gestione del credito, noleggio di "
+                "barche da diporto, cura del corpo (VAT Act, allegato 8, "
+                "voci 12-15)."),
+        _r("7", K.REDUCED, P.ACCOMMODATION, P.SPORTING_ADMISSION,
+           note="Sport: l'uso degli impianti."),
+        _r("5", K.REDUCED, P.BOOKS, P.EBOOKS, P.NEWSPAPERS, P.MEDICAL_EQUIPMENT,
+           P.ELECTRICITY, P.CULTURAL_ADMISSION, P.REPAIR_SERVICES),
         _r("0", K.ZERO, P.FOODSTUFFS, P.PHARMACEUTICALS),
     ),
     # The United States has no national VAT — see NO_NATIONAL_VAT below. An

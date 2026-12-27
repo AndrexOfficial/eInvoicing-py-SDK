@@ -1,0 +1,1000 @@
+[
+ {
+  "cases": {
+   "abacus agyo apix aruba avalara basware cegid comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom esker exact fattura24 fattura_elettronica_api fattura_per_tutti fatturaelettronica_app fattureincloud fiscozen fonoa galaxygw generix inexchange infocert iopole libero_sifattura logiq maventa namirial nemhandel notartel opuscapita pagero passepartout pennylane qvalia register_it sage sap_business_network saphety seeburger seres smartbill sni sovos swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer zucchetti": [
+    "sandbox=True theirs key preset",
+    "sandbox=False theirs key preset"
+   ],
+   "abacus agyo apix aruba avalara basware cegid comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom esker exact fattura24 fattura_per_tutti fatturaelettronica_app fattureincloud fattureincloud_xml fiscozen fonoa galaxygw generix hub inexchange infocert iopole libero_sifattura logiq maventa namirial nemhandel notartel opuscapita pagero passepartout pennylane peppol qvalia register_it sage sap_business_network saphety sdi seeburger seres smartbill sni sovos swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer zucchetti": [
+    "sandbox=True theirs key config",
+    "sandbox=False theirs key config"
+   ],
+   "abacus agyo apix avalara basware cegid comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom esker exact fattura24 fattura_per_tutti fatturaelettronica_app fiscozen fonoa galaxygw generix hub inexchange infocert iopole libero_sifattura logiq maventa namirial nemhandel notartel opuscapita pagero passepartout pennylane peppol qvalia register_it sage sap_business_network saphety seeburger seres smartbill sni sovos swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer zucchetti": [
+    "sandbox=True theirs all config",
+    "sandbox=False theirs all config"
+   ],
+   "abacus agyo apix avalara basware cegid comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom esker exact fattura24 fattura_per_tutti fatturaelettronica_app fiscozen fonoa galaxygw generix inexchange infocert iopole libero_sifattura logiq maventa namirial nemhandel notartel opuscapita pagero passepartout pennylane qvalia register_it sage sap_business_network saphety seeburger seres smartbill sni sovos swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer zucchetti": [
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all preset"
+   ],
+   "aruba fattura_elettronica_api fattureincloud libero_sifattura notartel": [
+    "sandbox=True own key preset",
+    "sandbox=False own key preset"
+   ],
+   "aruba fattureincloud fattureincloud_xml sdi": [
+    "sandbox=True own key config",
+    "sandbox=False own key config"
+   ]
+  },
+  "send": {
+   "asked": [],
+   "outcome": "ProviderConfigError"
+  },
+  "status": {
+   "asked": [],
+   "outcome": "ProviderConfigError"
+  }
+ },
+ {
+  "cases": {
+   "abacus agyo apix avalara b2brouter basware bexio billit cegid chorus_pro comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom efactura_anaf esker exact fattura24 fattura_elettronica_api fattura_per_tutti fatturaelettronica_app fiscozen fonoa galaxygw generix hub inexchange infocert invoicetronic iopole libero_sifattura logiq maventa namirial nemhandel notartel openapi_it opuscapita pagero passepartout pennylane qvalia register_it sage sap_business_network saphety seeburger seres smartbill sni sovos storecove swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer": [
+    "sandbox=True own all config",
+    "sandbox=False own all config"
+   ],
+   "abacus agyo apix avalara b2brouter basware bexio billit cegid chorus_pro comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom efactura_anaf esker exact fattura24 fattura_per_tutti fatturaelettronica_app fonoa galaxygw generix inexchange iopole libero_sifattura logiq maventa namirial nemhandel opuscapita pagero passepartout pennylane qvalia register_it sage sap_business_network saphety seeburger seres smartbill sni sovos swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/invoices | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "abacus agyo apix avalara b2brouter basware bexio billit cegid chorus_pro comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom efactura_anaf esker exact fattura24 fattura_elettronica_api fattura_per_tutti fatturaelettronica_app fiscozen fonoa galaxygw generix hub inexchange infocert invoicetronic iopole libero_sifattura logiq maventa namirial nemhandel notartel openapi_it opuscapita pagero passepartout pennylane qvalia register_it sage sap_business_network saphety seeburger seres smartbill sni sovos storecove swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer": [
+    "sandbox=True own key config",
+    "sandbox=False own key config"
+   ],
+   "abacus agyo apix avalara b2brouter basware bexio billit cegid chorus_pro comarch coupa credemtel danea datev digipoort docaposte ebill_ch ecosio edicom efactura_anaf esker exact fattura24 fattura_per_tutti fatturaelettronica_app fonoa galaxygw generix inexchange iopole logiq maventa namirial nemhandel opuscapita pagero passepartout pennylane qvalia register_it sage sap_business_network saphety seeburger seres smartbill sni sovos swisscom_conextrade tickstar tradeshift tungsten unifiedpost vertex visma voxel wolters_kluwer": [
+    "sandbox=True own key preset",
+    "sandbox=False own key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/invoices | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "aruba": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://demoauth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "POST | https://demows.fatturazioneelettronica.aruba.it/services/invoice/upload | authorization: Bearer token | application/json | {dataFile}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "POST | https://demoauth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "GET | https://demows.fatturazioneelettronica.aruba.it/services/invoice/out/getByFilename?filename=42&includeFile=false&includePdf=false | authorization: Bearer token"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "aruba": [
+    "sandbox=True own all config",
+    "sandbox=True own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://demoauth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "POST | https://gateway.example.test/api/services/invoice/upload | authorization: Bearer token | application/json | {dataFile}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "POST | https://demoauth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "GET | https://gateway.example.test/api/services/invoice/out/getByFilename?filename=42&includeFile=false&includePdf=false | authorization: Bearer token"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "aruba": [
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://auth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "POST | https://ws.fatturazioneelettronica.aruba.it/services/invoice/upload | authorization: Bearer token | application/json | {dataFile}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "POST | https://auth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "GET | https://ws.fatturazioneelettronica.aruba.it/services/invoice/out/getByFilename?filename=42&includeFile=false&includePdf=false | authorization: Bearer token"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "aruba": [
+    "sandbox=False own all config",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://auth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "POST | https://gateway.example.test/api/services/invoice/upload | authorization: Bearer token | application/json | {dataFile}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "POST | https://auth.fatturazioneelettronica.aruba.it/auth/signin | application/x-www-form-urlencoded",
+    "GET | https://gateway.example.test/api/services/invoice/out/getByFilename?filename=42&includeFile=false&includePdf=false | authorization: Bearer token"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "b2brouter": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://app.b2brouter.net/api/invoices | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://app.b2brouter.net/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "b2brouter": [
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset",
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://app.b2brouter.net/api/invoices | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://app.b2brouter.net/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "bexio": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.bexio.com/2.0/invoices | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.bexio.com/2.0/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "bexio": [
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset",
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.bexio.com/2.0/invoices | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.bexio.com/2.0/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "billit": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.sandbox.billit.be/v1/invoices | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.sandbox.billit.be/v1/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "billit": [
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.sandbox.billit.be/v1/invoices | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.sandbox.billit.be/v1/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "billit": [
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.billit.be/v1/invoices | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.billit.be/v1/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "billit": [
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.billit.be/v1/invoices | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.billit.be/v1/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "chorus_pro": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://chorus-pro.gouv.fr/cpro/api/invoices | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://chorus-pro.gouv.fr/cpro/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "chorus_pro": [
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset",
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://chorus-pro.gouv.fr/cpro/api/invoices | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://chorus-pro.gouv.fr/cpro/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "efactura_anaf": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.anaf.ro/prod/FCTEL/rest/invoices | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.anaf.ro/prod/FCTEL/rest/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "efactura_anaf": [
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset",
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.anaf.ro/prod/FCTEL/rest/invoices | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.anaf.ro/prod/FCTEL/rest/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "fattura_elettronica_api": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://fattura-elettronica-api.it/ws2.0/test/fatture | authorization: Basic dXNlcjp3b3Jk | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://fattura-elettronica-api.it/ws2.0/test/invoices/42 | authorization: Basic dXNlcjp3b3Jk"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "fattura_elettronica_api": [
+    "sandbox=True theirs key config"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://fattura-elettronica-api.it/ws2.0/test/fatture | authorization: Basic Og== | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://fattura-elettronica-api.it/ws2.0/test/invoices/42 | authorization: Basic Og=="
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "fattura_elettronica_api": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/fatture | authorization: Basic dXNlcjp3b3Jk | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Basic dXNlcjp3b3Jk"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "fattura_elettronica_api": [
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://fattura-elettronica-api.it/ws2.0/prod/fatture | authorization: Basic dXNlcjp3b3Jk | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://fattura-elettronica-api.it/ws2.0/prod/invoices/42 | authorization: Basic dXNlcjp3b3Jk"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "fattura_elettronica_api": [
+    "sandbox=False theirs key config"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://fattura-elettronica-api.it/ws2.0/prod/fatture | authorization: Basic Og== | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://fattura-elettronica-api.it/ws2.0/prod/invoices/42 | authorization: Basic Og=="
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "fattureincloud sdi": [
+    "sandbox=True theirs all config",
+    "sandbox=False theirs all config"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api-v2.fattureincloud.it/c/7/issued_documents | authorization: Bearer key | application/json | {data}",
+    "POST | https://api-v2.fattureincloud.it/c/7/issued_documents/42/e_invoice/send | authorization: Bearer key | application/json | {data}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api-v2.fattureincloud.it/c/7/issued_documents/42 | authorization: Bearer key"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "fattureincloud": [
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all preset"
+   ],
+   "fattureincloud_xml": [
+    "sandbox=True theirs all config",
+    "sandbox=False theirs all config"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api-v2.fattureincloud.it/c/7/issued_documents/e_invoice/upload | authorization: Bearer key | application/json | {data}"
+   ],
+   "outcome": "ProviderError"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api-v2.fattureincloud.it/c/7/issued_documents/42 | authorization: Bearer key"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "fattureincloud sdi": [
+    "sandbox=True own all config",
+    "sandbox=False own all config"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/c/7/issued_documents | authorization: Bearer key | application/json | {data}",
+    "POST | https://gateway.example.test/api/c/7/issued_documents/42/e_invoice/send | authorization: Bearer key | application/json | {data}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/c/7/issued_documents/42 | authorization: Bearer key"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "fattureincloud": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ],
+   "fattureincloud_xml": [
+    "sandbox=True own all config",
+    "sandbox=False own all config"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/c/7/issued_documents/e_invoice/upload | authorization: Bearer key | application/json | {data}"
+   ],
+   "outcome": "ProviderError"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/c/7/issued_documents/42 | authorization: Bearer key"
+   ],
+   "outcome": "unknown"
+  }
+ },
+ {
+  "cases": {
+   "fiscozen": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/invoices | authorization: Bearer key | application/json | {companyId, filename, xml}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "fiscozen": [
+    "sandbox=True own key preset",
+    "sandbox=False own key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/invoices | authorization: Bearer key | application/json | {filename, xml}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "infocert": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/documents | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "infocert": [
+    "sandbox=True own key preset",
+    "sandbox=False own key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/documents | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "invoicetronic": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.invoicetronic.com/v1/send | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.invoicetronic.com/v1/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "invoicetronic": [
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset",
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.invoicetronic.com/v1/send | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.invoicetronic.com/v1/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "invoicetronic": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/send | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "invoicetronic": [
+    "sandbox=True own key preset",
+    "sandbox=False own key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/send | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "notartel": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/invoices | authorization: Basic dXNlcjp3b3Jk | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Basic dXNlcjp3b3Jk"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "openapi_it": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset",
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://test.sdi.openapi.it/invoices | authorization: Bearer key | application/xml"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://test.sdi.openapi.it/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "openapi_it": [
+    "sandbox=True own all preset",
+    "sandbox=True own key preset",
+    "sandbox=False own all preset",
+    "sandbox=False own key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/invoices | authorization: Bearer key | application/xml"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "openapi_it": [
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset",
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://sdi.openapi.it/invoices | authorization: Bearer key | application/xml"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://sdi.openapi.it/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "peppol": [
+    "sandbox=True own all config",
+    "sandbox=True own key config",
+    "sandbox=False own all config",
+    "sandbox=False own key config"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/messages/outbound | authorization: Bearer key | application/json | {documentTypeId, payload, processId, receiver, sender}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/messages/outbound/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "storecove": [
+    "sandbox=True theirs all config",
+    "sandbox=True theirs all preset",
+    "sandbox=False theirs all config",
+    "sandbox=False theirs all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.storecove.com/api/v2/document_submissions | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.storecove.com/api/v2/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "storecove": [
+    "sandbox=True theirs key config",
+    "sandbox=True theirs key preset",
+    "sandbox=False theirs key config",
+    "sandbox=False theirs key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://api.storecove.com/api/v2/document_submissions | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://api.storecove.com/api/v2/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "storecove": [
+    "sandbox=True own all preset",
+    "sandbox=False own all preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/document_submissions | authorization: Bearer key | application/json | {companyId, content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "storecove": [
+    "sandbox=True own key preset",
+    "sandbox=False own key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/document_submissions | authorization: Bearer key | application/json | {content, filename}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ },
+ {
+  "cases": {
+   "zucchetti": [
+    "sandbox=True own all config",
+    "sandbox=True own all preset",
+    "sandbox=True own key config",
+    "sandbox=True own key preset",
+    "sandbox=False own all config",
+    "sandbox=False own all preset",
+    "sandbox=False own key config",
+    "sandbox=False own key preset"
+   ]
+  },
+  "send": {
+   "asked": [
+    "POST | https://gateway.example.test/api/invoices/outbound | authorization: Bearer key | application/json | {company, documentType, fileContent, fileName}"
+   ],
+   "outcome": "submitted"
+  },
+  "status": {
+   "asked": [
+    "GET | https://gateway.example.test/api/invoices/outbound/42 | authorization: Bearer key"
+   ],
+   "outcome": "pending"
+  }
+ }
+]

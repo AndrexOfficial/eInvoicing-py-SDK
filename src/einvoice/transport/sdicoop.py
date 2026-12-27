@@ -47,28 +47,41 @@ import ssl
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from .._xml import parse_untrusted
-from ..errors import ProviderConfigError, ProviderError, ValidationError
+from ..errors import (
+    CredentialsRejected,
+    DocumentRejected,
+    OutcomeUnknown,
+    ProviderConfigError,
+    ProviderError,
+    ProviderUnreachable,
+    SandboxUnavailable,
+    ValidationError,
+)
 from ..formats.base import RenderedDocument
 from ..lifecycle import Notification
 from ..models import Invoice
+from ..naming import storable_name
 from ..notifications import SdiReceipt, parse_sdi_receipt
 from ..signer import unwrap_signed_file
-from ._http import _import_httpx, _outcome_unknown
-from ._sdi import SDICOOP_MAX_FILE_BYTES, check_sdi_filename
+from ._http import request
+from ._sdi import SDICOOP_MAX_FILE_BYTES, check_sdi_filename, receipt_notification
 from .base import (
     STATUS_ERROR,
     STATUS_SUBMITTED,
     STATUS_UNKNOWN,
+    Recovery,
     SubmissionResult,
     Transport,
     TransportConfig,
     TransportStatus,
 )
+from .environment import Environment
+from .inbound import ReceivedDocument
 
 __all__ = [
     "SdiCoopTransport",
@@ -125,6 +138,14 @@ SDICOOP_SEND_ERRORS = {
     "EI03": "utente non abilitato",
     "EI04": "tipo file non corretto",
 }
+#: Le stesse classi degli altri canali. Un codice che non è qui è un
+#: :class:`ProviderError`: si sa che SdI non ha preso il file, il perché no.
+_SEND_REFUSALS: dict[str, type[ProviderError]] = {
+    "EI01": DocumentRejected, "EI02": ProviderUnreachable,
+    "EI03": CredentialsRejected, "EI04": DocumentRejected,
+}
+#: ``extra["environment"]``: quale dei due è l'indirizzo dell'accordo.
+_STATED = {"test": Environment.SANDBOX, "production": Environment.PRODUCTION}
 #: ``esitoNotifica_Type`` in RicezioneTypes_v1.0.xsd.
 SDICOOP_OUTCOME_ANSWERS = {
     "ES00": "notifica non accettata",
@@ -185,7 +206,9 @@ class SdiCoopMessage:
         """What the lifecycle applies. ``None`` for an invoice received."""
         if self.operation == "RiceviFatture" or self.receipt is None:
             return None
-        return self.receipt.to_notification()
+        # Una decorrenza dei termini arriva anche su una fattura ricevuta.
+        sent = self.service != "RicezioneFatture"
+        return receipt_notification(self.receipt) if sent else self.receipt.to_notification()
 
 
 # ── SOAP and MTOM ──────────────────────────────────────────────────────────
@@ -387,6 +410,18 @@ def sdicoop_fault(reason: str) -> tuple[int, dict[str, str], bytes]:
 
 # ── the client ─────────────────────────────────────────────────────────────
 
+def _is_soap(response: Any) -> bool:
+    """Un ``Fault`` arriva con HTTP 500, ed è una risposta da leggere."""
+    return b"Envelope" in response.content
+
+
+def _maybe_taken(operation: str, why: str, raw: dict[str, Any]) -> OutcomeUnknown:
+    return OutcomeUnknown(
+        f"SdICoop {operation}: esito sconosciuto ({why}). SdI potrebbe aver ricevuto il file: attendere "
+        "le notifiche prima di ritrasmettere, e ritrasmettere solo con lo STESSO nome file (SdI scarta un "
+        "nome ripetuto, 00002).", raw={**raw, "operation": operation})
+
+
 class SdiCoopTransport(Transport):
     """Send files to SdI on SdIRiceviFile, over mutual TLS.
 
@@ -400,35 +435,63 @@ class SdiCoopTransport(Transport):
     ``ca_file``             CA bundle that signs SdI's server certificate (path)
     ``notifica_url``        SdIRiceviNotifica endpoint, for :meth:`send_customer_outcome`
     ``mtom``                ``True`` (default, §3.1.2) or ``False`` for inline base64
-    ``environment``         ``"test"`` or ``"production"``: which one ``base_url`` is,
-                            as the accordo says. Reported, never guessed.
+    ``environment``         ``"test"``: ``base_url`` e ``notifica_url`` sono gli
+                            indirizzi di prova dell'accordo. ``"production"``: sono
+                            quelli veri
     ======================  ============================================================
+
+    In prova l'indirizzo arriva con l'accreditamento: si passa come
+    ``sandbox_base_url``, oppure come ``base_url`` con
+    ``extra["environment"] = "test"``.
 
     There is no status to poll on SdICoop: SdI calls your TrasmissioneFatture
     endpoint. :meth:`fetch_status` says so instead of inventing one.
     """
 
     name = "sdicoop"
+    #: Lo stato non si chiede: lo portano le chiamate di SdI.
+    without = frozenset({"status"})
+    preset_transports = ("sdicoop",)
+    default_preset = "sdicoop"
+    production_urls = tuple(url.replace("http://", "https://") for url in WSDL_ADDRESSES.values())
+    simulator_defaults: ClassVar[dict[str, Any]] = {"client_cert": "simulator", "client_key": "simulator"}
 
     def __init__(self, config: TransportConfig):
         super().__init__(config)
-        if not config.base_url:
+        config = self.config
+        extra = config.extra
+        stated = str(extra.get("environment") or "").lower()
+        legacy = self._gate.legacy
+        if stated == "production" and self._gate.environment is Environment.SANDBOX and not legacy:
+            raise SandboxUnavailable(
+                "SdICoop: extra['environment']='production' dice che base_url è l'indirizzo vero, "
+                "e l'ambiente chiesto è una prova. Usare environment='production', oppure "
+                "sandbox_base_url con l'indirizzo di prova dell'accordo.", provider="sdicoop",
+                sandbox_status="private")
+        endpoint = self.route(config.base_url, simulated=self.production_urls[0])
+        if not endpoint:
             raise ProviderConfigError(
                 "SdICoop: 'base_url' = l'indirizzo di SdIRiceviFile del tuo accordo di servizio "
                 "(test o produzione). Non c'è un indirizzo predefinito: arriva con l'accreditamento.")
-        if not config.base_url.lower().startswith("https://"):
+        if not endpoint.lower().startswith("https://"):
             raise ProviderConfigError("SdICoop: l'indirizzo deve essere https:// (TLS 1.2, §3.1.2)")
-        extra = config.extra
         if not (extra.get("client_cert") and extra.get("client_key")):
             raise ProviderConfigError(
                 "SdICoop: 'client_cert' e 'client_key' (in extra) richiesti: il certificato "
                 "rilasciato dal Sistema di Accreditamento")
-        self.endpoint = config.base_url
+        self.endpoint = endpoint
+        if legacy:
+            # Lo dice l'accordo, con le sue parole: riportato, mai indovinato.
+            self.environment = stated if stated in _STATED else "unknown"
+            if stated in _STATED:
+                self._gate.settle(_STATED[stated])
 
-    @property
-    def environment(self) -> str:
-        env = str(self.config.extra.get("environment") or "").lower()
-        return env if env in ("test", "production") else "unknown"
+    @classmethod
+    def declared_sandbox_url(cls, config: TransportConfig) -> str | None:
+        declared = super().declared_sandbox_url(config)
+        if declared is None and str((config.extra or {}).get("environment") or "").lower() == "test":
+            return config.base_url
+        return declared
 
     def _tls(self) -> ssl.SSLContext:
         extra = self.config.extra
@@ -440,41 +503,49 @@ class SdiCoopTransport(Transport):
 
     async def _call(self, url: str, operation: str,
                     payload: list[tuple[str, bytes | str]]) -> ET.Element:
-        httpx = _import_httpx()
         body, headers = build_soap_request(operation, payload,
                                            mtom=bool(self.config.extra.get("mtom", True)))
         given = self.config.extra.get("http_client")
-        own = given is None
-        client: Any = given if given is not None else httpx.AsyncClient(
-            timeout=self.config.timeout, verify=self._tls(), follow_redirects=False)
+        wire = self.wire
+        # Il certificato serve a chi apre TLS davvero: un filo simulato non
+        # deve pretendere che i file esistano.
+        client: Any = self._gate.guard(given) if given is not None else wire.http(
+            timeout=self.config.timeout, verify=True if wire.simulated else self._tls())
         try:
-            resp = await client.post(url, content=body, headers=headers)
-        except httpx.HTTPError as exc:
-            if _outcome_unknown(httpx, exc):
-                raise ProviderError(
-                    f"SdICoop {operation}: esito sconosciuto ({type(exc).__name__}). SdI potrebbe "
-                    "aver ricevuto il file: attendere le notifiche prima di ritrasmettere, e "
-                    "ritrasmettere solo con lo STESSO nome file (SdI scarta un nome ripetuto, 00002).",
-                    status="unknown", raw={"operation": operation, "outcome": "unknown"},
-                ) from None
-            raise ProviderError(f"SdICoop {operation}: collegamento non riuscito "
-                                f"({type(exc).__name__}): niente è partito.",
-                                raw={"operation": operation}) from None
+            resp = await request("POST", url, content=body, headers=headers, client=client, keep=_is_soap)
+        except OutcomeUnknown as exc:
+            raise _maybe_taken(operation, str(exc), exc.raw) from None
+        except ProviderError as exc:
+            exc.raw["operation"] = operation
+            raise
         finally:
-            if own:
+            if given is None:
                 await client.aclose()
         try:
             payload_el = _soap_payload(resp.content, resp.headers.get("content-type", ""))
         except SdiCoopFault as exc:
-            raise ProviderError(f"SdICoop {operation}: risposta HTTP {resp.status_code} non "
-                                f"leggibile: {exc}", raw={"status_code": resp.status_code}) from None
+            raise _maybe_taken(operation, f"risposta HTTP {resp.status_code} non leggibile: {exc}",
+                               {"status_code": resp.status_code}) from None
         if payload_el.tag.rsplit("}", 1)[-1] == "Fault":
             fault = _text(payload_el, "faultstring") or "Fault"
             raise ProviderError(f"SdICoop {operation}: SOAP Fault: {fault}",
-                                raw={"status_code": resp.status_code, "fault": fault})
+                                raw={"status_code": resp.status_code, "fault": fault,
+                                     "operation": operation})
         return payload_el
 
     async def transmit(self, rendered: RenderedDocument, invoice: Invoice) -> SubmissionResult:
+        """Manda il file. ``sdi_id`` è l'``IdentificativoSdI``.
+
+        Un ``Errore`` di SdI è un'eccezione, col codice in ``code``: il file non
+        è stato preso. Senza ``environment=`` è un risultato ``error``, come nella
+        0.12, con ``raw["retryable"]`` che dice se si può rimandare.
+
+        :raises DocumentRejected: EI01 (file vuoto), EI04 (tipo non corretto).
+        :raises ProviderUnreachable: EI02, il servizio non è disponibile: si può
+            rimandare.
+        :raises CredentialsRejected: EI03, il canale non è abilitato.
+        :raises OutcomeUnknown: la risposta non è arrivata o non si legge.
+        """
         invoice.validate()
         filename = check_sdi_filename(rendered.filename)
         if not rendered.content:
@@ -489,17 +560,30 @@ class SdiCoopTransport(Transport):
         received = _text(answer, "DataOraRicezione")
         error = _text(answer, "Errore")
         raw: dict[str, Any] = {"IdentificativoSdI": sdi_id, "DataOraRicezione": received,
-                               "Errore": error, "environment": self.environment}
+                               "Errore": error, "environment": str(self.environment)}
+        if not error and not sdi_id:
+            raise _maybe_taken("RiceviFile", "la risposta non porta né IdentificativoSdI né Errore", raw)
         if error:
-            raw["retryable"] = error == "EI02"
-            return SubmissionResult(
-                transport=self.name, status=STATUS_ERROR, provider_id=filename, sdi_id=sdi_id,
-                filename=filename,
-                message=f"SdI ha rifiutato l'invio: {error} {SDICOOP_SEND_ERRORS.get(error, '')}".strip(),
-                raw=raw)
+            kind = _SEND_REFUSALS.get(error, ProviderError)
+            meaning = SDICOOP_SEND_ERRORS.get(error, "codice non documentato")
+            raw["retryable"] = kind.retryable
+            if self._gate.legacy:
+                return SubmissionResult(
+                    transport=self.name, status=STATUS_ERROR, provider_id=filename, sdi_id=sdi_id,
+                    filename=filename, message=f"SdI ha rifiutato l'invio: {error} {meaning}", raw=raw)
+            raise kind(f"SdICoop: SdI non ha preso il file: {error}, {meaning}.", code=error, raw=raw)
         return SubmissionResult(
             transport=self.name, status=STATUS_SUBMITTED, provider_id=filename, sdi_id=sdi_id,
             filename=filename, message=f"Ricevuto da SdI il {received}", raw=raw)
+
+    async def recover(self, rendered: RenderedDocument, invoice: Invoice, *,
+                      raw: dict | None = None) -> Recovery:
+        """SdI non ha un servizio di ricerca: lo dicono le sue ricevute."""
+        return Recovery.unknown(
+            f"SdICoop: se SdI ha ricevuto {rendered.filename}, le sue ricevute arrivano sul tuo endpoint "
+            "TrasmissioneFatture. Se dopo qualche ora non c'è niente, ritrasmettere lo stesso file con lo "
+            "stesso nome: SdI scarta un nome ripetuto (00002) e non ne crea una seconda.",
+            safe_to_resend=True)
 
     async def fetch_status(self, provider_id: str) -> TransportStatus:
         return TransportStatus(
@@ -513,7 +597,10 @@ class SdiCoopTransport(Transport):
         Returns ``{"esito": "ES01", "meaning": …, "scarto": SdiReceipt | None}``;
         ``ES00`` carries SdI's ``ScartoEsito`` (the ``SE`` message), read.
         """
-        url = self.config.extra.get("notifica_url")
+        extra = self.config.extra
+        url = self.route(extra.get("notifica_url"), field="notifica_url",
+                         declared=str(extra.get("environment") or "").lower() == "test",
+                         simulated=self.production_urls[1])
         if not url:
             raise ProviderConfigError("SdICoop: 'notifica_url' (in extra) richiesto: "
                                       "l'indirizzo di SdIRiceviNotifica del tuo accordo")
@@ -534,6 +621,29 @@ class SdiCoopTransport(Transport):
                     scarto = None
         return {"esito": esito, "meaning": SDICOOP_OUTCOME_ANSWERS.get(esito), "scarto": scarto,
                 "at": datetime.now().astimezone().isoformat()}
+
+    def parse_received(self, payload: dict) -> ReceivedDocument | None:
+        """An invoice SdI delivered to your RicezioneFatture endpoint, with its file:
+        ``{"body": bytes, "content_type": str}``. ``None`` if the call is a receipt.
+
+        Answer with :func:`sdicoop_response` only once it is stored: until then SdI
+        calls again. ``received_at`` is now: SdI's call is the delivery, and carries no
+        date.
+
+        :raises SdiCoopFault: not a call of SdI's.
+        """
+        body = payload.get("body")
+        if not body:
+            return None
+        message = parse_sdicoop_request(body, str(payload.get("content_type") or "text/xml"))
+        if message.operation != "RiceviFatture":
+            return None
+        told = message.receipt
+        return ReceivedDocument(
+            self.name, message.sdi_id, content=message.file, filename=storable_name(message.filename),
+            sdi_id=message.sdi_id, received_at=self._now(),
+            raw={"metadata": dict(told.raw) if told else None, "problem": message.problem},
+            environment=self._stamp())
 
     def parse_notification(self, payload: dict) -> Notification | None:
         """``{"body": bytes, "content_type": str}`` of a call on your endpoint."""

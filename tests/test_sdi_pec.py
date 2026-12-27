@@ -219,7 +219,7 @@ def smtp(tls):
 
 def _pec(port_smtp, tls, *, imap_port=None, **extra) -> PecTransport:
     return get_transport("pec", TransportConfig(
-        name="pec", username=USER, password=PASSWORD, timeout=5,
+        name="pec", username=USER, password=PASSWORD, timeout=5, environment="production",
         extra={"smtp_host": "localhost", "smtp_port": port_smtp, "ca_file": tls["ca_file"],
                "imap_host": "localhost", "imap_port": imap_port, **extra}))
 
@@ -346,7 +346,7 @@ def test_a_silent_port_says_the_host_may_block_outbound_mail(tls):
     silent.listen(1)
     try:
         transport = get_transport("pec", TransportConfig(
-            name="pec", username=USER, password=PASSWORD, timeout=0.5,
+            name="pec", username=USER, password=PASSWORD, timeout=0.5, environment="production",
             extra={"smtp_host": "127.0.0.1", "smtp_port": silent.getsockname()[1], "ca_file": tls["ca_file"]}))
         with pytest.raises(ProviderError, match="bloccano la posta in uscita"):
             asyncio.run(transport.transmit(_rendered(), _NoInvoice()))
@@ -357,7 +357,7 @@ def test_a_silent_port_says_the_host_may_block_outbound_mail(tls):
 def test_the_server_certificate_is_checked(smtp, tls):
     port, _ = smtp
     transport = get_transport("pec", TransportConfig(
-        name="pec", username=USER, password=PASSWORD, timeout=5,
+        name="pec", username=USER, password=PASSWORD, timeout=5, environment="production",
         extra={"smtp_host": "localhost", "smtp_port": port}))   # no ca_file: not trusted
 
     with pytest.raises(ProviderError):
@@ -367,17 +367,21 @@ def test_the_server_certificate_is_checked(smtp, tls):
 def test_plain_text_and_foreign_sdi_addresses_are_refused():
     with pytest.raises(ProviderConfigError):
         get_transport("pec", TransportConfig(name="pec", username=USER, password=PASSWORD,
+                                             environment="production",
                                              extra={"smtp_host": "h", "smtp_security": "plain"}))
     with pytest.raises(ProviderConfigError):
         get_transport("pec", TransportConfig(name="pec", username=USER, password=PASSWORD,
+                                             environment="production",
                                              extra={"smtp_host": "h", "sdi_address": "x@evil.example"}))
     with pytest.raises(ProviderConfigError):
-        get_transport("pec", TransportConfig(name="pec", username=USER, password=PASSWORD))
+        get_transport("pec", TransportConfig(name="pec", username=USER, password=PASSWORD,
+                                             environment="production"))
 
 
 def test_plain_imap_is_refused_too():
     with pytest.raises(ProviderConfigError):
         get_transport("pec", TransportConfig(name="pec", username=USER, password=PASSWORD,
+                                             environment="production",
                                              extra={"smtp_host": "h", "imap_security": "none"}))
 
 
@@ -495,7 +499,7 @@ def test_no_receipt_yet_is_pending(imap, tls):
 def test_a_wrong_imap_password_is_a_provider_error(imap, tls):
     port, _ = imap
     transport = get_transport("pec", TransportConfig(
-        name="pec", username=USER, password="altra", timeout=5,
+        name="pec", username=USER, password="altra", timeout=5, environment="production",
         extra={"smtp_host": "localhost", "imap_host": "localhost", "imap_port": port, "ca_file": tls["ca_file"]}))
 
     with pytest.raises(ProviderError) as caught:
@@ -507,7 +511,7 @@ def test_a_wrong_imap_password_is_a_provider_error(imap, tls):
 
 
 def test_the_preset_builds_the_transport_with_the_servers_in_extra():
-    transport = transport_for_provider("sdi_pec", username=USER, password=PASSWORD,
+    transport = transport_for_provider("sdi_pec", username=USER, password=PASSWORD, environment="production",
                                        smtp_host="smtps.pec.example", imap_host="imaps.pec.example")
 
     assert isinstance(transport, PecTransport)
@@ -526,6 +530,7 @@ def test_the_guide_asks_for_a_mailbox_not_for_a_base_url():
     assert steps[:2] == ["step.pec_mailbox", "step.pec_assigned_address"]
     assert "step.sandbox_none" in steps and "step.test_before_live" not in steps
     assert not {"step.ask_base_url", "step.known_base_url"} & set(steps)
-    caveats = {c.key for c in setup_caveats(preset_for("sdi_pec"))}
-    assert {"step.smtp_may_be_blocked", "step.sandbox_switch_inert"} <= caveats
-    assert "step.confirm_paths" not in caveats
+    for named, switch in ((False, "step.sandbox_switch_inert"), (True, "step.sandbox_switch_stops")):
+        caveats = {c.key for c in setup_caveats(preset_for("sdi_pec"), named_environment=named)}
+        assert {"step.smtp_may_be_blocked", switch} <= caveats
+        assert "step.confirm_paths" not in caveats

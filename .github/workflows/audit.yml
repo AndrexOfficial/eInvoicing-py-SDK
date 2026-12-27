@@ -1,0 +1,72 @@
+name: Controlli periodici
+
+# Ciò che invecchia senza che nessuno tocchi il codice: vulnerabilità note delle
+# dipendenze, date dei dati normativi, aliquote IVA.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths: ["pyproject.toml", ".github/workflows/audit.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vulnerabilities:
+    name: vulnerabilità note delle dipendenze
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # In un ambiente suo, così pip-audit non controlla sé stesso.
+      - run: |
+          python -m venv "$RUNNER_TEMP/extras"
+          "$RUNNER_TEMP/extras/bin/pip" install ".[all]"
+          pip install pip-audit
+      # Ogni avviso ignorato è in SECURITY.md con il motivo, e si toglie quando esce la correzione.
+      # GHSA-rr9w-vmjp-9cg9: una divisione in PIL.ImageMath, che né einvoice né reportlab usano.
+      # Al 26/12/2026 nessuna versione di Pillow la corregge.
+      - run: |
+          "$RUNNER_TEMP/extras/bin/pip" freeze --exclude einvoice > "$RUNNER_TEMP/installed.txt"
+          pip-audit --strict --no-deps --disable-pip --requirement "$RUNNER_TEMP/installed.txt" \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
+
+  reference-data:
+    name: dati normativi con una data recente
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - run: python scripts/reference_dates.py
+
+  # Chiede le aliquote di oggi alla banca dati pubblica della Commissione europea.
+  vat-rates:
+    name: aliquote IVA come in TEDB
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e . certifi
+      - run: SSL_CERT_FILE="$(python -m certifi)" python scripts/vat_rates.py --categories

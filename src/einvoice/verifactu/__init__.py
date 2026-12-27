@@ -184,16 +184,16 @@ def recipient_for(party: Party) -> Counterparty:
     name = party.display_name()
     country = (party.country_code or "").upper()
     if country == "ES":
-        nif = party.normalized_vat() or (party.tax_code or "").strip().upper()
+        nif = party.normalized_vat() or party.normalized_tax_code()
         if not nif:
-            raise ValidationError(f"VERI*FACTU: il destinatario '{name}' non ha un NIF")
+            raise ValidationError("VERI*FACTU: il destinatario non ha un NIF")
         return Counterparty(name=name, nif=nif)
     if party.vat_number and country in EU_COUNTRIES:
         return Counterparty(name=name, foreign=ForeignId(
             "02", party.tax_company_id() or party.normalized_vat(), country))
-    ident = party.normalized_vat() or (party.tax_code or "").strip()
+    ident = party.normalized_vat() or party.normalized_tax_code()
     if not ident:
-        raise ValidationError(f"VERI*FACTU: il destinatario '{name}' non ha un identificativo")
+        raise ValidationError("VERI*FACTU: il destinatario non ha un identificativo")
     return Counterparty(name=name, foreign=ForeignId("04", ident, country or None))
 
 
@@ -248,7 +248,7 @@ def record_for_invoice(
     require_invoice(invoice, "VERI*FACTU")
     invoice.validate()
     seller = invoice.seller
-    nif = seller.normalized_vat() or (seller.tax_code or "").strip().upper()
+    nif = seller.normalized_vat() or seller.normalized_tax_code()
     iid = InvoiceId(nif, number or invoice.number, invoice.date)
     dt = invoice.document_type
     if invoice_type is None:

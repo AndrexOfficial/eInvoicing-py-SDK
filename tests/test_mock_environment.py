@@ -198,6 +198,32 @@ def test_the_same_invoice_twice_is_a_duplicate_and_a_rejected_one_is_not_remembe
     assert env.simulate(_it()).state is InvoiceState.DELIVERED
 
 
+def test_a_discarded_file_is_sent_again_with_another_name():
+    env = _env()
+    assert env.simulate(_it(), scenario="rejected:00422").state is InvoiceState.REJECTED
+    same_name = env.simulate(_it())
+    assert [f.code for f in same_name.findings] == ["00002"]
+    assert env.simulate(_it(), progressivo_invio="00002").state is InvoiceState.DELIVERED
+
+
+def test_an_invoice_the_administration_refused_can_keep_its_number():
+    """Specifiche SdI 1.8.5, 5.1.1: non è un duplicato la fattura «per la quale» è arrivata
+    «una notifica di rifiuto da parte del destinatario». Prima del rifiuto lo è."""
+    env = _env()
+    renderer = renderer_for_country("IT")
+    first = env.submit(renderer.render(_pa()), scenario="refused")
+
+    def codes(progressive: str) -> list[str]:
+        document = renderer_for_country("IT", progressivo_invio=progressive).render(_pa())
+        return [finding.code for finding in env.check(document)]
+
+    assert codes("00002") == ["00404"]
+    env.advance(days=4)
+    assert env.events(first.provider_id)[-1].key == "NE-"
+    assert codes("00001") == ["00002"]
+    assert codes("00002") == []
+
+
 def test_checking_leaves_no_trace():
     env = _env()
     rendered = renderer_for_country("IT").render(_it())

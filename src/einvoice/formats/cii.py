@@ -30,24 +30,37 @@ a PDF needs a PDF toolkit and is a deliberate boundary — see the README.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
+from .._xml import serialize
+from ..errors import RenderError
 from ..models import Invoice, Party
 from ..money import D, fmt2, fmt_price, fmt_quantity, q2
 from ..naming import safe_filename
 from ..stamp_duty import STAMP_DUTY_REASON, en16931_stamp_duty_mark
 from .base import InvoiceRenderer, RenderedDocument, first_reference, require_invoice, xml_text
-from .en16931 import NATURE_ATTRIBUTE, vat_breakdown
+from .en16931 import (
+    CODICE_FISCALE_SCHEME,
+    allowance_reason_code,
+    billed,
+    item_attributes,
+    item_codes,
+    line_allowances,
+    line_unit,
+    vat_breakdown,
+)
+from .en16931 import NATURE_ATTRIBUTE as NATURE_ATTRIBUTE
 from .en16931 import tax_category as _tax_category
 
 RSM = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
 RAM = "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
 UDT = "urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100"
+QDT = "urn:un:unece:uncefact:data:standard:QualifiedDataType:100"
 
-_NS = {"rsm": RSM, "ram": RAM, "udt": UDT}
-for _prefix, _uri in _NS.items():
-    ET.register_namespace(_prefix, _uri)
+_NS = {"rsm": RSM, "ram": RAM, "udt": UDT, "qdt": QDT}
 
 #: Named Factur-X / ZUGFeRD profiles. ``en16931`` is the interoperable default:
 #: the lighter profiles drop line detail and the extended one adds fields no
@@ -63,42 +76,75 @@ FACTURX_PROFILES = {
 
 _DEFAULT_GUIDELINE = FACTURX_PROFILES["en16931"]
 
-#: Profiles that carry **no line items at all**. "BASIC WL" is literally
-#: "Basic Without Lines", and MINIMUM is smaller still — both describe the
-#: document only at header level. Emitting lines while declaring one of these
-#: produces a document that claims a profile it does not satisfy, which a
-#: validating receiver rejects.
-_HEADER_ONLY_GUIDELINES = frozenset({
-    FACTURX_PROFILES["minimum"],
-    FACTURX_PROFILES["basicwl"],
-})
+
+@dataclass(frozen=True)
+class _Room:
+    """What a profile has a place for, after its official schema (Factur-X 1.10.0).
+
+    The lighter profiles are not EN 16931 with some fields left empty: their
+    schemas do not have those fields, and a file that carries one is refused whole.
+    What is left out is listed in ``docs/PARSING.md``.
+    """
+
+    #: The lines. "BASIC WL" is literally "Basic Without Lines", and MINIMUM is
+    #: smaller still: both describe the document at header level.
+    lines: bool = True
+    #: The people to ask (BG-6, BG-9), the attachments (BG-24), holder and bank of
+    #: the account (BT-85, BT-86), the rounding (BT-114); on a line every code but
+    #: the GTIN, the attributes and the percentage of a discount.
+    details: bool = True
+    #: Whatever is not a party, the number of an order or a total. MINIMUM has none.
+    header: bool = True
+
+
+_ROOM = {
+    FACTURX_PROFILES["minimum"]: _Room(lines=False, details=False, header=False),
+    FACTURX_PROFILES["basicwl"]: _Room(lines=False, details=False),
+    FACTURX_PROFILES["basic"]: _Room(details=False),
+}
 
 #: ``udt:DateTimeString/@format`` 102 = CCYYMMDD, the only form EN 16931 uses.
 _DATE_FORMAT = "102"
 
 
 def _e(parent: ET.Element, qname: str, text=None, **attrib) -> ET.Element:
-    prefix, _, local = qname.partition(":")
-    el = ET.SubElement(parent, f"{{{_NS[prefix]}}}{local}",
-                       {k: xml_text(v) for k, v in attrib.items()})
+    el = ET.SubElement(parent, qname, {k: xml_text(v) for k, v in attrib.items()})
     if text is not None:
         el.text = xml_text(text)
     return el
 
 
-def _date(parent: ET.Element, qname: str, value) -> None:
-    """A CII date is always wrapped in a formatted ``udt:DateTimeString``."""
-    _e(_e(parent, qname), "udt:DateTimeString", value.strftime("%Y%m%d"),
-       format=_DATE_FORMAT)
+def _date(parent: ET.Element, qname: str, value, *, wrapper: str = "udt:DateTimeString") -> None:
+    """A CII date is always wrapped in a formatted ``DateTimeString``.
+
+    ``udt:`` everywhere but in ``FormattedIssueDateTime``, the date of a
+    referenced document, whose type is ``qdt:FormattedDateTimeType``. Written
+    with ``udt:`` there up to 0.12.1, it made every credit note that said the
+    date of its invoice invalid against the schema.
+    """
+    _e(_e(parent, qname), wrapper, value.strftime("%Y%m%d"), format=_DATE_FORMAT)
 
 
-def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str) -> None:
+def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str,
+                 room: _Room) -> None:
     """``ram:SellerTradeParty`` / ``ram:BuyerTradeParty``.
 
-    Schema order: ID, Name, SpecifiedLegalOrganization, PostalTradeAddress,
-    URIUniversalCommunication, SpecifiedTaxRegistration.
+    Schema order: ID, GlobalID, Name, SpecifiedLegalOrganization,
+    DefinedTradeContact, PostalTradeAddress, URIUniversalCommunication,
+    SpecifiedTaxRegistration.
+    MINIMUM has the country and the tax numbers of the seller, and of the buyer
+    the name and the registration number alone.
     """
     p = _e(parent, tag)
+    buyer = tag == "ram:BuyerTradeParty"
+    if buyer and room.header and party.tax_code:
+        # BT-46. EN 16931 gives a tax registration to the seller alone (BT-32):
+        # of the buyer it knows the VAT number, and every Factur-X profile
+        # refuses a buyer's "FC". The Italian codice fiscale has its own ICD.
+        if party.country_code == "IT":
+            _e(p, "ram:GlobalID", party.normalized_tax_code(), schemeID=CODICE_FISCALE_SCHEME)
+        else:
+            _e(p, "ram:ID", party.normalized_tax_code())
     _e(p, "ram:Name", party.display_name())
     if party.registration_number:
         org = _e(p, "ram:SpecifiedLegalOrganization")
@@ -107,8 +153,10 @@ def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str) ->
             _e(org, "ram:ID", "".join(party.registration_number.split()), schemeID=scheme)
         else:
             _e(org, "ram:ID", party.registration_number)
+    if not room.header and buyer:
+        return
     mail = party.email or party.pec
-    if mail or party.phone or party.contact_name:
+    if room.details and (mail or party.phone or party.contact_name):
         # BG-6 / BG-9. Schema order: DefinedTradeContact precedes the address,
         # and inside it the name, the telephone, then the email.
         contact = _e(p, "ram:DefinedTradeContact")
@@ -121,18 +169,19 @@ def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str) ->
             _e(_e(contact, "ram:EmailURIUniversalCommunication"), "ram:URIID", mail)
     addr_ = party.postal_address
     addr = _e(p, "ram:PostalTradeAddress")
-    _e(addr, "ram:PostcodeCode", addr_.postcode)
-    _e(addr, "ram:LineOne", addr_.street)
-    _e(addr, "ram:CityName", addr_.city)
+    if room.header:
+        _e(addr, "ram:PostcodeCode", addr_.postcode)
+        _e(addr, "ram:LineOne", addr_.street)
+        _e(addr, "ram:CityName", addr_.city)
     _e(addr, "ram:CountryID", addr_.country)
-    if addr_.province:
+    if room.header and addr_.province:
         _e(addr, "ram:CountrySubDivisionName", addr_.province)
-    scheme, endpoint = party.peppol_endpoint()
+    scheme, endpoint = party.peppol_endpoint() if room.header else (None, None)
     if scheme and endpoint:
         # BT-34/BT-49: the electronic address the document routes to.
         _e(_e(p, "ram:URIUniversalCommunication"), "ram:URIID", endpoint,
            schemeID=scheme)
-    elif party.email:
+    elif room.header and party.email:
         _e(_e(p, "ram:URIUniversalCommunication"), "ram:URIID", party.email,
            schemeID="EM")
     if party.vat_number:
@@ -141,9 +190,9 @@ def _trade_party(parent: ET.Element, tag: str, party: Party, tax_scheme: str) ->
         # registered for a tax the United States does not levy.
         _e(_e(p, "ram:SpecifiedTaxRegistration"), "ram:ID",
            party.tax_company_id(), schemeID="VA" if tax_scheme == "VAT" else "FC")
-    if party.tax_code:
+    if party.tax_code and not buyer:
         _e(_e(p, "ram:SpecifiedTaxRegistration"), "ram:ID",
-           party.tax_code, schemeID="FC")
+           party.normalized_tax_code(), schemeID="FC")
 
 
 def _trade_tax(parent: ET.Element, *, taxable, tax, category: str,
@@ -165,18 +214,25 @@ def _trade_tax(parent: ET.Element, *, taxable, tax, category: str,
 
 
 def _allowance_charge(parent: ET.Element, *, is_charge: bool, amount,
-                      reason: str | None, category: str, rate,
-                      tax_scheme: str, reason_code: str | None = None) -> None:
+                      reason: str | None, category: str | None = None, rate=None,
+                      tax_scheme: str = "VAT", reason_code: str | None = None,
+                      percent: str | None = None, base: Decimal | None = None) -> None:
     ac = _e(parent, "ram:SpecifiedTradeAllowanceCharge")
     # CII wraps the boolean one level deeper than UBL does: the flag is a
     # udt:Indicator child, not the element's own text.
     _e(_e(ac, "ram:ChargeIndicator"), "udt:Indicator",
        "true" if is_charge else "false")
+    if percent is not None and base is not None:
+        _e(ac, "ram:CalculationPercent", percent)
+        _e(ac, "ram:BasisAmount", fmt2(base))
     _e(ac, "ram:ActualAmount", fmt2(amount))
+    reason_code = reason_code or allowance_reason_code(is_charge, reason)
     if reason_code:                      # D16B: ReasonCode, then Reason
         _e(ac, "ram:ReasonCode", reason_code)
     if reason:
         _e(ac, "ram:Reason", reason)
+    if category is None:                 # on a line: its VAT is the line's
+        return
     cat = _e(ac, "ram:CategoryTradeTax")
     _e(cat, "ram:TypeCode", tax_scheme)
     _e(cat, "ram:CategoryCode", category)
@@ -184,146 +240,35 @@ def _allowance_charge(parent: ET.Element, *, is_charge: bool, amount,
         _e(cat, "ram:RateApplicablePercent", fmt2(rate))
 
 
-def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
-                  tax_scheme: str = "VAT") -> bytes:
-    """Render an :class:`~einvoice.models.Invoice` as EN 16931 CII (D16B)."""
-    require_invoice(invoice, "CII")
-    invoice.validate()
-    cur = invoice.currency
-    summary = invoice.vat_summary()
-
-    root = ET.Element(f"{{{RSM}}}CrossIndustryInvoice")
-
-    # ── context: which rule set this document claims to follow ──────────
-    ctx = _e(root, "rsm:ExchangedDocumentContext")
-    _e(_e(ctx, "ram:GuidelineSpecifiedDocumentContextParameter"), "ram:ID", guideline)
-
-    # ── the document header ─────────────────────────────────────────────
-    doc = _e(root, "rsm:ExchangedDocument")
-    _e(doc, "ram:ID", invoice.number)
-    _e(doc, "ram:TypeCode", invoice.document_type.uncl1001)
-    _date(doc, "ram:IssueDateTime", invoice.date)
-    if invoice.causale:
-        _e(_e(doc, "ram:IncludedNote"), "ram:Content", invoice.causale)
-
-    txn = _e(root, "rsm:SupplyChainTradeTransaction")
-
-    # ── lines ───────────────────────────────────────────────────────────
-    # Suppressed entirely for the header-only profiles; the totals below still
-    # describe the whole document, which is exactly what those profiles are for.
-    lines = [] if guideline in _HEADER_ONLY_GUIDELINES else invoice.lines
-    for i, ln in enumerate(lines, start=1):
-        item = _e(txn, "ram:IncludedSupplyChainTradeLineItem")
-        _e(_e(item, "ram:AssociatedDocumentLineDocument"), "ram:LineID", i)
-
-        product = _e(item, "ram:SpecifiedTradeProduct")
-        if ln.article_code:
-            _e(product, "ram:SellerAssignedID", ln.article_code)
-        _e(product, "ram:Name", ln.description)
-        # BG-32 item attributes (FatturaPA AltriDatiGestionali), after Name in
-        # the D16B sequence. Not in the BASIC profile, which has none.
-        if guideline != FACTURX_PROFILES["basic"]:
-            # The line's Natura first (AgID mapping, campo 2.2.1.14), then
-            # FatturaPA's AltriDatiGestionali, one attribute per reference.
-            attributes = [(NATURE_ATTRIBUTE, ln.nature.value)] if (
-                ln.vat_rate == 0 and ln.nature is not None) else []
-            attributes += [pair for data in ln.management_data for pair in data.as_attributes()]
-            for name, value in attributes:
-                characteristic = _e(product, "ram:ApplicableProductCharacteristic")
-                _e(characteristic, "ram:Description", name)
-                _e(characteristic, "ram:Value", value)
-
-        agreement = _e(item, "ram:SpecifiedLineTradeAgreement")
-        _e(_e(agreement, "ram:NetPriceProductTradePrice"), "ram:ChargeAmount",
-           fmt_price(ln.unit_price))
-
-        delivery = _e(item, "ram:SpecifiedLineTradeDelivery")
-        _e(delivery, "ram:BilledQuantity", fmt_quantity(ln.quantity, 4),
-           unitCode=(ln.unit_of_measure or "C62"))
-
-        settlement = _e(item, "ram:SpecifiedLineTradeSettlement")
-        tax = _e(settlement, "ram:ApplicableTradeTax")
-        _e(tax, "ram:TypeCode", tax_scheme)
-        _e(tax, "ram:CategoryCode", _tax_category(ln.vat_rate, ln.nature))
-        if ln.vat_rate is not None:
-            _e(tax, "ram:RateApplicablePercent", fmt2(ln.vat_rate))
-        if ln.period_start or ln.period_end:
-            period = _e(settlement, "ram:BillingSpecifiedPeriod")
-            if ln.period_start:
-                _date(period, "ram:StartDateTime", ln.period_start)
-            if ln.period_end:
-                _date(period, "ram:EndDateTime", ln.period_end)
-        for d in ln.discounts:
-            _allowance_charge(settlement, is_charge=d.is_charge, amount=d.amount,
-                              reason=d.reason,
-                              category=_tax_category(ln.vat_rate, ln.nature),
-                              rate=ln.vat_rate, tax_scheme=tax_scheme)
-        _e(_e(settlement, "ram:SpecifiedTradeSettlementLineMonetarySummation"),
-           "ram:LineTotalAmount", fmt2(ln.total))
-
-    # ── agreement: who, and against which order/contract ────────────────
-    agreement = _e(txn, "ram:ApplicableHeaderTradeAgreement")
-    order_ref = next((r for r in invoice.references if r.kind == "order"), None)
-    buyer_ref = invoice.buyer_reference or (None if order_ref else invoice.number)
-    if buyer_ref:
-        _e(agreement, "ram:BuyerReference", buyer_ref)
-    _trade_party(agreement, "ram:SellerTradeParty", invoice.seller, tax_scheme)
-    _trade_party(agreement, "ram:BuyerTradeParty", invoice.buyer, tax_scheme)
-    if order_ref is not None:
-        _e(_e(agreement, "ram:BuyerOrderReferencedDocument"),
-           "ram:IssuerAssignedID", order_ref.doc_id)
-    contract = first_reference(invoice, "contract")        # BT-12, 0..1
-    if contract is not None:
-        _e(_e(agreement, "ram:ContractReferencedDocument"),
-           "ram:IssuerAssignedID", contract.doc_id)
-    for att in invoice.attachments:
-        adr = _e(agreement, "ram:AdditionalReferencedDocument")
-        _e(adr, "ram:IssuerAssignedID", att.filename)
-        _e(adr, "ram:TypeCode", "916")          # related document
-        if att.description:
-            _e(adr, "ram:Name", att.description)
-        import base64
-
-        _e(adr, "ram:AttachmentBinaryObject",
-           base64.b64encode(att.content).decode("ascii"),
-           mimeCode=att.mime, filename=att.filename)
-
-    # ── delivery ────────────────────────────────────────────────────────
-    delivery = _e(txn, "ram:ApplicableHeaderTradeDelivery")
-    despatch = first_reference(invoice, "ddt")             # BT-16, 0..1
-    if despatch is not None:
-        dd = _e(delivery, "ram:DespatchAdviceReferencedDocument")
-        _e(dd, "ram:IssuerAssignedID", despatch.doc_id)
-
-    # ── settlement: money ───────────────────────────────────────────────
-    stl = _e(txn, "ram:ApplicableHeaderTradeSettlement")
-    _e(stl, "ram:PaymentReference", invoice.number)
-    _e(stl, "ram:InvoiceCurrencyCode", cur)
+def _settlement_details(stl: ET.Element, invoice: Invoice, *, room: _Room,
+                        mark: tuple[bool, str] | None, tax_scheme: str) -> None:
+    """What the settlement says between the currency and the totals: how it is
+    paid, the VAT breakdown, the discounts and charges, the terms."""
     for pay in invoice.payments:
+        # One code for the whole document (BT-81 is 0..1; CII-SR-467 refuses two):
+        # the first payment's, as in UBL. The instalments of one RiBa plan all go out.
+        if pay.means.uncl4461 != invoice.payments[0].means.uncl4461:
+            continue
         pm = _e(stl, "ram:SpecifiedTradeSettlementPaymentMeans")
         _e(pm, "ram:TypeCode", pay.means.uncl4461)
         if pay.account and pay.account.iban:
             acct = _e(pm, "ram:PayeePartyCreditorFinancialAccount")
             _e(acct, "ram:IBANID", pay.account.iban)
-            if pay.account.holder:
+            if pay.account.holder and room.details:
                 _e(acct, "ram:AccountName", pay.account.holder)
-            if pay.account.bic or pay.account.bank_name:
-                bank = _e(pm, "ram:PayeeSpecifiedCreditorFinancialInstitution")
-                if pay.account.bic:
-                    _e(bank, "ram:BICID", pay.account.bic)
-                if pay.account.bank_name:
-                    _e(bank, "ram:Name", pay.account.bank_name)
+            if pay.account.bic and room.details:
+                # The BIC alone: EN 16931 has no name for the bank, and the schema
+                # refused the one written here up to 0.12.1.
+                _e(_e(pm, "ram:PayeeSpecifiedCreditorFinancialInstitution"), "ram:BICID",
+                   pay.account.bic)
 
-    # The bollo virtuale is not a charge to the buyer: the CIUS-IT marks it with
-    # a charge of zero (BR-IT-DC-480), an allowance coded 95 on a credit note.
-    # Up to 0.12.0 it was a 2.00 charge in "O", in every total. See ubl.py.
-    mark = en16931_stamp_duty_mark(invoice)
     # One breakdown per exempt category, with the AgID reason and code (see
     # formats/en16931.py), and a "Z" of zero for the bollo mark (BR-Z-01).
     for b in vat_breakdown(invoice, zero_rated_mark=mark is not None):
         _trade_tax(stl, taxable=b.taxable, tax=b.tax, category=b.category, rate=b.rate,
                    reason=b.reason, reason_code=b.code, tax_scheme=tax_scheme)
 
+    summary = invoice.vat_summary()
     for ac in invoice.allowances_charges:
         rate = ac.vat_rate if ac.vat_rate is not None else invoice.lines[0].vat_rate
         bucket = next((v for v in summary if v.vat_rate == D(rate)), None)
@@ -349,6 +294,163 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
         if due:
             _date(terms, "ram:DueDateDateTime", due)
 
+
+def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
+                  tax_scheme: str = "VAT", process: str | None = None,
+                  notes: Mapping[str, str] | None = None) -> bytes:
+    """Render an :class:`~einvoice.models.Invoice` as EN 16931 CII (D16B).
+
+    ``process`` is BT-23, in France the «cadre de facturation» (``"B1"``).
+    ``notes`` are the notes that carry a subject code (BT-21) with their text:
+    ``{"PMT": "…"}``.
+
+    Under a lighter Factur-X profile only what that profile has a place for is
+    written (:class:`_Room`). A rounding has none in BASIC and BASIC WL, and
+    without it the amount due would not follow from the other totals (BR-CO-16):
+    there the document is refused, because no file could tell the right figure.
+    """
+    require_invoice(invoice, "CII")
+    invoice.validate()
+    cur = invoice.currency
+    room = _ROOM.get(guideline, _Room())
+    rounding = D(invoice.rounding) if invoice.rounding else None
+    if rounding is not None and room.header and not room.details:
+        raise RenderError(
+            "I profili Factur-X BASIC e BASIC WL non hanno l'arrotondamento "
+            f"({fmt2(rounding)} {cur}), e senza il totale da pagare non torna. "
+            "Usare il profilo en16931.")
+
+    root = ET.Element("rsm:CrossIndustryInvoice")
+
+    # ── context: which rule set this document claims to follow ──────────
+    ctx = _e(root, "rsm:ExchangedDocumentContext")
+    if process:
+        _e(_e(ctx, "ram:BusinessProcessSpecifiedDocumentContextParameter"), "ram:ID", process)
+    _e(_e(ctx, "ram:GuidelineSpecifiedDocumentContextParameter"), "ram:ID", guideline)
+
+    # ── the document header ─────────────────────────────────────────────
+    doc = _e(root, "rsm:ExchangedDocument")
+    _e(doc, "ram:ID", invoice.number)
+    _e(doc, "ram:TypeCode", invoice.document_type.uncl1001)
+    _date(doc, "ram:IssueDateTime", invoice.date)
+    if invoice.causale and room.header:
+        _e(_e(doc, "ram:IncludedNote"), "ram:Content", invoice.causale)
+    for code, text in (notes or {}).items() if room.header else ():
+        note = _e(doc, "ram:IncludedNote")
+        _e(note, "ram:Content", text)
+        _e(note, "ram:SubjectCode", code)
+
+    txn = _e(root, "rsm:SupplyChainTradeTransaction")
+
+    # ── lines ───────────────────────────────────────────────────────────
+    # Suppressed entirely for the header-only profiles; the totals below still
+    # describe the whole document, which is exactly what those profiles are for.
+    issuer_country = invoice.issuer().country_code
+    for i, ln in enumerate(invoice.lines if room.lines else [], start=1):
+        item = _e(txn, "ram:IncludedSupplyChainTradeLineItem")
+        _e(_e(item, "ram:AssociatedDocumentLineDocument"), "ram:LineID", i)
+
+        product = _e(item, "ram:SpecifiedTradeProduct")
+        # BT-157, BT-155, BT-156 before the name (formats/en16931.py). The BASIC
+        # profile has room for the GTIN only: its schema refuses the others.
+        codes = item_codes(ln)
+        unit, unit_words = line_unit(ln, issuer_country)
+        if codes.standard:
+            icd, standard_id = codes.standard
+            _e(product, "ram:GlobalID", standard_id, schemeID=icd)
+        if codes.seller and room.details:
+            _e(product, "ram:SellerAssignedID", codes.seller)
+        if codes.buyer and room.details:
+            _e(product, "ram:BuyerAssignedID", codes.buyer)
+        _e(product, "ram:Name", ln.description)
+        if room.details:                       # BG-32, after Name in the D16B sequence
+            for name, value in item_attributes(ln, codes, unit_words):
+                characteristic = _e(product, "ram:ApplicableProductCharacteristic")
+                _e(characteristic, "ram:Description", name)
+                _e(characteristic, "ram:Value", value)
+            for listed, value in codes.classifications:       # BT-158
+                _e(_e(product, "ram:DesignatedProductClassification"), "ram:ClassCode", value,
+                   listID=listed)
+
+        quantity, net_price = billed(ln)
+        agreement = _e(item, "ram:SpecifiedLineTradeAgreement")
+        _e(_e(agreement, "ram:NetPriceProductTradePrice"), "ram:ChargeAmount",
+           fmt_price(net_price))
+
+        delivery = _e(item, "ram:SpecifiedLineTradeDelivery")
+        _e(delivery, "ram:BilledQuantity", fmt_quantity(quantity, 4), unitCode=unit)
+
+        settlement = _e(item, "ram:SpecifiedLineTradeSettlement")
+        tax = _e(settlement, "ram:ApplicableTradeTax")
+        _e(tax, "ram:TypeCode", tax_scheme)
+        _e(tax, "ram:CategoryCode", _tax_category(ln.vat_rate, ln.nature))
+        if ln.vat_rate is not None:
+            _e(tax, "ram:RateApplicablePercent", fmt2(ln.vat_rate))
+        if ln.period_start or ln.period_end:
+            period = _e(settlement, "ram:BillingSpecifiedPeriod")
+            if ln.period_start:
+                _date(period, "ram:StartDateTime", ln.period_start)
+            if ln.period_end:
+                _date(period, "ram:EndDateTime", ln.period_end)
+        for d in line_allowances(ln):
+            # The rules of Factur-X mark CategoryTradeTax as not used here, in
+            # every profile, and in BASIC the percentage and its base as well.
+            _allowance_charge(settlement, is_charge=d.is_charge, amount=d.amount,
+                              reason=d.reason, reason_code=d.reason_code,
+                              percent=d.percent if room.details else None,
+                              base=d.base if room.details else None)
+        _e(_e(settlement, "ram:SpecifiedTradeSettlementLineMonetarySummation"),
+           "ram:LineTotalAmount", fmt2(ln.total))
+
+    # ── agreement: who, and against which order/contract ────────────────
+    agreement = _e(txn, "ram:ApplicableHeaderTradeAgreement")
+    order_ref = next((r for r in invoice.references if r.kind == "order"), None)
+    # In Francia BT-10 è il codice del servizio che riceve: col numero della fattura al suo posto Chorus
+    # Pro cerca un servizio che non c'è, e scarta il documento.
+    spare = None if order_ref or invoice.buyer.country_code == "FR" else invoice.number
+    buyer_ref = invoice.buyer_reference or spare
+    if buyer_ref:
+        _e(agreement, "ram:BuyerReference", buyer_ref)
+    _trade_party(agreement, "ram:SellerTradeParty", invoice.seller, tax_scheme, room)
+    _trade_party(agreement, "ram:BuyerTradeParty", invoice.buyer, tax_scheme, room)
+    if order_ref is not None:
+        _e(_e(agreement, "ram:BuyerOrderReferencedDocument"),
+           "ram:IssuerAssignedID", order_ref.doc_id)
+    contract = first_reference(invoice, "contract")        # BT-12, 0..1
+    if contract is not None and room.header:
+        _e(_e(agreement, "ram:ContractReferencedDocument"),
+           "ram:IssuerAssignedID", contract.doc_id)
+    for att in invoice.attachments if room.details else []:
+        adr = _e(agreement, "ram:AdditionalReferencedDocument")
+        _e(adr, "ram:IssuerAssignedID", att.filename)
+        _e(adr, "ram:TypeCode", "916")          # related document
+        if att.description:
+            _e(adr, "ram:Name", att.description)
+        import base64
+
+        _e(adr, "ram:AttachmentBinaryObject",
+           base64.b64encode(att.content).decode("ascii"),
+           mimeCode=att.mime, filename=att.filename)
+
+    # ── delivery ────────────────────────────────────────────────────────
+    delivery = _e(txn, "ram:ApplicableHeaderTradeDelivery")
+    despatch = first_reference(invoice, "ddt")             # BT-16, 0..1
+    if despatch is not None and room.header:
+        dd = _e(delivery, "ram:DespatchAdviceReferencedDocument")
+        _e(dd, "ram:IssuerAssignedID", despatch.doc_id)
+
+    # ── settlement: money ───────────────────────────────────────────────
+    stl = _e(txn, "ram:ApplicableHeaderTradeSettlement")
+    if room.header:
+        _e(stl, "ram:PaymentReference", invoice.number)
+    _e(stl, "ram:InvoiceCurrencyCode", cur)
+    # The bollo virtuale is not a charge to the buyer: the CIUS-IT marks it with
+    # a charge of zero (BR-IT-DC-480), an allowance coded 95 on a credit note.
+    # Up to 0.12.0 it was a 2.00 charge in "O", in every total. See ubl.py.
+    mark = en16931_stamp_duty_mark(invoice)
+    if room.header:
+        _settlement_details(stl, invoice, room=room, mark=mark, tax_scheme=tax_scheme)
+
     # BT-106/109/110/112: the totals a receiver reconciles against.
     lines_total = invoice.lines_total()
     allowance_total = invoice.allowance_total()
@@ -356,20 +458,20 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
         invoice.charge_total()
         + sum((f.amount for f in invoice.funds), Decimal("0"))
     )
-    rounding = D(invoice.rounding) if invoice.rounding else None
 
     mon = _e(stl, "ram:SpecifiedTradeSettlementHeaderMonetarySummation")
-    _e(mon, "ram:LineTotalAmount", fmt2(lines_total))
-    # BR-CO-11/12: stated whenever the document has an allowance or a charge,
-    # even of zero, as with the bollo mark alone.
-    if charge_total or (mark is not None and mark[0]):
-        _e(mon, "ram:ChargeTotalAmount", fmt2(charge_total))
-    if allowance_total or (mark is not None and not mark[0]):
-        _e(mon, "ram:AllowanceTotalAmount", fmt2(allowance_total))
+    if room.header:
+        _e(mon, "ram:LineTotalAmount", fmt2(lines_total))
+        # BR-CO-11/12: stated whenever the document has an allowance or a charge,
+        # even of zero, as with the bollo mark alone.
+        if charge_total or (mark is not None and mark[0]):
+            _e(mon, "ram:ChargeTotalAmount", fmt2(charge_total))
+        if allowance_total or (mark is not None and not mark[0]):
+            _e(mon, "ram:AllowanceTotalAmount", fmt2(allowance_total))
     _e(mon, "ram:TaxBasisTotalAmount",
        fmt2(lines_total - allowance_total + charge_total))
     _e(mon, "ram:TaxTotalAmount", fmt2(invoice.tax_total()), currencyID=cur)
-    if rounding is not None:
+    if rounding is not None and room.details:
         _e(mon, "ram:RoundingAmount", fmt2(rounding))
     # BT-112 is TaxBasisTotal + TaxTotal (BR-CO-15): the rounding is not in it.
     # It enters the amount due (BT-115 = BT-112 − BT-113 + BT-114, BR-CO-16),
@@ -379,14 +481,13 @@ def build_cii_xml(invoice: Invoice, *, guideline: str = _DEFAULT_GUIDELINE,
        fmt2(q2(invoice.total_document() - (rounding or Decimal("0")))))
     _e(mon, "ram:DuePayableAmount", fmt2(invoice.total_document()))
 
-    for ref in (r for r in invoice.references if r.kind == "invoice"):
+    for ref in (r for r in invoice.references if r.kind == "invoice" and room.header):
         ird = _e(stl, "ram:InvoiceReferencedDocument")
         _e(ird, "ram:IssuerAssignedID", ref.doc_id)
         if ref.date:
-            _date(ird, "ram:FormattedIssueDateTime", ref.date)
+            _date(ird, "ram:FormattedIssueDateTime", ref.date, wrapper="qdt:DateTimeString")
 
-    ET.indent(root)
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return serialize(root, _NS)
 
 
 class CiiRenderer(InvoiceRenderer):
@@ -399,7 +500,8 @@ class CiiRenderer(InvoiceRenderer):
     standard = "cii"
 
     def __init__(self, *, guideline: str | None = None, profile: str = "en16931",
-                 tax_scheme: str = "VAT", customization: str | None = None):
+                 tax_scheme: str = "VAT", customization: str | None = None,
+                 process: str | None = None, notes: Mapping[str, str] | None = None):
         if customization and not guideline:
             # `renderer_for_country` speaks "customization" for both syntaxes;
             # in CII that value is the guideline id, so accept it under either
@@ -415,10 +517,12 @@ class CiiRenderer(InvoiceRenderer):
                 ) from None
         self.guideline = guideline
         self.tax_scheme = tax_scheme
+        self.process = process
+        self.notes = dict(notes or {})
 
     def render(self, invoice: Invoice) -> RenderedDocument:
         xml = build_cii_xml(invoice, guideline=self.guideline,
-                            tax_scheme=self.tax_scheme)
+                            tax_scheme=self.tax_scheme, process=self.process, notes=self.notes)
         filename = safe_filename(
             invoice.seller.country_code,
             invoice.seller.normalized_vat() or invoice.seller.tax_code,

@@ -3,9 +3,8 @@
 In Polonia una fattura fra imprese non si manda al cliente: si **emette in
 KSeF**, il Krajowy System e-Faktur del Ministero delle Finanze, e il cliente la
 riceve da lì. KSeF accetta un solo documento, lo schema nazionale **FA(3)**: un
-UBL perfetto, valido per EN 16931, per KSeF non è una fattura. Fino alla 0.11
-questo pacchetto lo diceva e si fermava; ora scrive FA(3), lo rilegge, lo
-cifra e lo invia.
+UBL valido per EN 16931, per KSeF non è una fattura. Il pacchetto scrive FA(3), lo
+rilegge, lo cifra e lo invia.
 
 ```python
 from einvoice import renderer_for_country, get_transport, TransportConfig
@@ -13,29 +12,46 @@ from einvoice import renderer_for_country, get_transport, TransportConfig
 rendered = renderer_for_country("PL").render(invoice)          # FA(3)
 ksef = get_transport("ksef", TransportConfig(
     name="ksef", api_key=token_ksef, company_id="5260001246",   # il NIP del venditore
-    extra={"environment": "test"}))                             # test | demo | prod
+    environment="sandbox"))                                     # "production" per KSeF vero
 result = await ksef.transmit(rendered, invoice)
 status = await ksef.fetch_status(result.provider_id)           # status.sdi_id = numero KSeF
 upo = await ksef.fetch_upo(result.provider_id)                 # la ricevuta ufficiale
 ```
 
-Tutto quello che segue è preso da fonti del Ministero, lette l'**08/12/2026**;
-l'elenco è in fondo.
+Il Ministero ha due ambienti di prova: `sandbox` è `test`, e con
+`extra={"environment": "demo"}` diventa la preproduzione. La forma usata fino alla 0.12,
+con il solo `extra={"environment": "test" | "demo" | "prod"}`, vale ancora e sceglie gli
+stessi indirizzi.
 
-## Lo stato delle regole (08/12/2026)
+Tutto quello che segue viene da fonti del Ministero e dalla Gazzetta polacca. Schema, API e guide sono stati letti l'**8 dicembre 2026**; leggi, regolamenti e versioni
+dell'API sono stati riletti il **26 dicembre 2026**. L'elenco è in fondo.
+
+## Lo stato delle regole (26/12/2026)
 
 | Da quando | Cosa |
 |---|---|
 | 1 febbraio 2026 | KSeF 2.0 obbligatorio per chi nel 2024 ha venduto oltre 200 milioni di PLN (IVA compresa). Dallo stesso giorno **tutti ricevono** le fatture in KSeF. |
 | 1 aprile 2026 | Obbligatorio per tutti gli altri. |
 | fino al 31 dicembre 2026 | Chi nel mese fattura non oltre **10.000 PLN lordi** può ancora emettere fuori da KSeF; superata la soglia, l'obbligo parte da quella fattura e non torna indietro. Le fatture emesse con il **registratore di cassa** restano fuori fino alla stessa data. |
-| 1 gennaio 2027 | Obbligo anche per i piccoli esentati fino a quel giorno. |
+| 1 gennaio 2027 | Obbligo anche per i piccoli esentati fino a quel giorno e per le fatture del registratore di cassa (artt. 145m e 145n della legge IVA). |
+| 1 gennaio 2027 | Nei pagamenti fra soggetti IVA si indica il **numero KSeF** della fattura, o l'identificativo collettivo di più fatture (art. 108g). |
+| 1 gennaio 2028 | Partono le **sanzioni** per gli errori nell'uso di KSeF (art. 106ni). Erano previste dal 2027: le ha spostate la legge del 6 novembre 2026. |
 
 **Fuori dall'obbligo**: le fatture ai consumatori (B2C), che in KSeF si possono
 emettere ma non si devono; i soggetti esteri registrati in Polonia senza sede né
 stabile organizzazione che partecipi all'operazione (possono usarlo
-volontariamente). Il 2026 è un **periodo transitorio senza sanzioni** per gli
-errori nell'uso di KSeF.
+volontariamente).
+
+**I token nel 2027: da controllare prima di emettere a gennaio.** Il trasporto entra in KSeF
+con un token. Il regolamento in vigore lo ammette **fino al 31 dicembre 2026** (Dz.U. 2025
+poz. 1815, § 13 ust. 1 pkt 1). Un progetto del Ministero (n. 138/2026) lo prolunga: i token
+di oggi fino al 30 novembre 2027, i nuovi con una durata massima di 365 giorni. Al 26
+dicembre non risulta pubblicato (la Gazzetta polacca arriva al n. 1769 del 22 dicembre). Il
+Ministero ha risposto che i token **non finiscono** con il 2026 e che per questo cambierà il
+regolamento (domande e risposte su KSeF 2.0, n. 39 sui permessi): l'intenzione c'è, la norma no.
+L'API è già pronta: i nuovi token si creano con `POST /tokens/rev2`, in produzione dal 1°
+gennaio 2027, e le operazioni di prima escono il 30 settembre 2027. Se il regolamento non
+esce, l'invio diretto richiede il certificato KSeF, che questo pacchetto non usa ancora.
 
 **Quando KSeF non risponde.** Tre modi, tutti con il documento FA(3):
 
@@ -90,7 +106,7 @@ d'esempio del Ministero.
 | `buyer` | `Podmiot2`: `NIP` se polacco, `KodUE`+`NrVatUE` se UE (la Grecia è `EL`), `KodKraju`+`NrID` se extra UE, `BrakID` se consumatore |
 | `number`, `date`, `currency` | `P_2`, `P_1`, `KodWaluty` |
 | periodo uguale su tutte le righe | `P_6` (un giorno) o `OkresFa` (un periodo); altrimenti `P_6A` per riga |
-| righe | `FaWiersz`: `P_7`, `Indeks`, `P_8A`, `P_8B`, `P_9A`, `P_10` (sconto **per unità**), `P_11`, `P_12` |
+| righe | `FaWiersz`: `P_7`, `Indeks` (codice interno), `GTIN` (0.13.0: da `article_codes`, se è un GTIN vero), `P_8A`, `P_8B`, `P_9A`, `P_10` (sconto **per unità**, senza la percentuale), `P_11`, `P_12` |
 | sconti e maggiorazioni di documento | una riga ciascuno, nell'aliquota dei totali |
 | totali per aliquota | `P_13_x` / `P_14_x`, `P_15` |
 | `split_payment` | `P_18A` («mechanizm podzielonej płatności») |
@@ -240,23 +256,68 @@ dentro le funzioni: il core resta senza dipendenze. Le prove usano
 `httpx.MockTransport` con un KSeF finto che **decifra** token, chiave e fattura
 con la chiave privata di prova.
 
-**Non implementato**: l'autenticazione con firma XAdES (serve un firmatario
-XAdES con canonicalizzazione XML, che il pacchetto non ha), la sessione batch,
-la ricezione delle fatture passive (`/invoices/query/metadata`), la gestione
-dei token e dei certificati via API.
+### Le fatture ricevute
+
+`list_received` elenca le fatture in cui l'azienda è il compratore e `fetch_received` ne scarica una, come con
+ogni canale che riceve ([RECEIVING.md](RECEIVING.md)). KSeF
+ammette 20 elenchi e 64 file all'ora: chi ne riceve molte ordina un **pacchetto**, il modo che il Ministero
+consiglia. Porta fino a 10.000 fatture coi loro file, e se ne possono ordinare 20 all'ora:
+
+```python
+page = await ksef.export_received(since=ultimo_complete_until)
+for document in page:
+    archivia(document.filename, document.content)
+while page.next:                                   # il pacchetto era pieno, o il periodo più lungo
+    page = await ksef.export_received(after=page.next)
+    ...
+salva(page.complete_until)                         # da qui riparte la prossima lettura
+```
+
+- **La lettura seguente parte da `complete_until`**: fino a lì l'archivio di KSeF è completo. Il Ministero chiede
+  di aspettare almeno 15 minuti fra una lettura e l'altra. Conviene salvarlo dopo ogni pacchetto.
+- **Il pacchetto si prepara dopo l'ordine.** Il metodo aspetta `extra["export_wait"]` secondi (300); se non bastano
+  solleva `ProviderUnreachable`, e la stessa chiamata, rifatta dallo stesso processo, ritira quel pacchetto. La
+  chiave che lo apre sta solo nella memoria di chi lo ha ordinato.
+- **Sta in memoria**: niente finisce su disco. `extra["export_max_bytes"]` (1 GiB) è il tetto da aperto,
+  `extra["export_days"]` (99 al massimo) accorcia il periodo di un pacchetto.
+- Con `extra={"use_exports": True}` anche `list_received` passa dai pacchetti: chi scorre le pagine non cambia niente.
+- Un file che manca, o la cui impronta non torna, arriva con `document.problem` e senza `content`.
+
+KSeF non pubblica quanto ci mette a preparare un pacchetto né per quanto lo tiene.
+
+**Non implementato**: l'accesso con certificato KSeF o firma qualificata (`/auth/xades-signature`:
+`einvoice.xades` firma le fatture spagnole, non questa richiesta), la sessione batch, la gestione
+dei token e dei certificati via API, l'identificativo collettivo per i pagamenti.
 
 ## Configurare il token
 
 Il token KSeF si genera una volta, nell'**Aplikacja Podatnika KSeF**: accesso
 con profilo fiduciario (Węzeł krajowy) o firma o sigillo qualificati, menu
 «Tokeny / Generuj token», nome e permessi (emettere e consultare fatture),
-copia: l'applicazione lo mostra **una volta sola**. Resta valido finché non lo
-si revoca. La guida del preset (`setup_guide("ksef", lingua)`, 31 lingue) lo
+copia: l'applicazione lo mostra **una volta sola**. Dal 2027 un token nuovo ha una
+scadenza: la data si segna fra i controlli periodici, insieme a quella dei certificati. La guida del preset (`setup_guide("ksef", lingua)`, 31 lingue) lo
 spiega passo per passo, insieme all'ambiente **TEST**: accetta certificati
 autofirmati al posto di quelli qualificati, e i suoi dati sono visibili agli
 altri integratori, quindi NIP casuali e mai dati veri.
 
-## Fonti (lette l'08/12/2026)
+## Fonti
+
+Lette il 26 dicembre 2026:
+
+- Sanzioni dal 1° gennaio 2028: legge del 6 novembre 2026, Dz.U. 2026 poz. 1745, art. 2 pkt 2,
+  https://api.sejm.gov.pl/eli/acts/DU/2026/1745/text.pdf
+- Numero KSeF nei pagamenti, fine delle esenzioni del 2026: Dz.U. 2025 poz. 1203 (artt. 108g,
+  145m, 145n; art. 17), https://api.sejm.gov.pl/eli/acts/DU/2025/1203/text.pdf
+- Token fino al 31 dicembre 2026: Dz.U. 2025 poz. 1815, § 13,
+  https://api.sejm.gov.pl/eli/acts/DU/2025/1815/text.pdf; il progetto di proroga:
+  https://legislacja.rcl.gov.pl/projekt/12416152; la risposta del Ministero:
+  https://ksef.podatki.gov.pl/pytania-i-odpowiedzi-ksef-20/
+- Versioni dell'API: la 2.11.1 è su tutti gli ambienti dal 22 dicembre 2026,
+  https://github.com/CIRFMF/ksef-docs/blob/main/api-changelog.md
+- Ricezione: https://github.com/CIRFMF/ksef-docs, `pobieranie-faktur/pobieranie-faktur.md`,
+  `pobieranie-faktur/przyrostowe-pobieranie-faktur.md`, `pobieranie-faktur/hwm.md`, `limity/limity-api.md`
+
+Lette l'8 dicembre 2026:
 
 - Schema FA(3): http://crd.gov.pl/wzor/2025/06/25/13775/schemat.xsd (e i tipi
   importati da `crd.gov.pl/xml/schematy/dziedzinowe/mf/2022/01/05/eD/DefinicjeTypy/`).
@@ -268,7 +329,7 @@ altri integratori, quindi NIP casuali e mai dati veri.
   (31/03/2026), https://ksef.podatki.gov.pl/etapy-wdrozenia-ksef/ (29/05/2026),
   https://ksef.podatki.gov.pl/pytania-i-odpowiedzi-ksef-20/.
 - API KSeF 2.0: OpenAPI di `api-test`, `api-demo`, `api` `.ksef.mf.gov.pl/docs/v2/openapi.json`
-  (2.11.0 test, 2.10.1 demo e produzione) e la guida per integratori
+  e la guida per integratori
   https://github.com/CIRFMF/ksef-docs (`uwierzytelnianie.md`, `sesja-interaktywna.md`,
   `tokeny-ksef.md`, `srodowiska.md`, `kody-qr.md`, `tryby-offline.md`,
   `faktury/numer-ksef.md`, `bezpieczenstwo/klucze-publiczne-do-szyfrowania.md`).

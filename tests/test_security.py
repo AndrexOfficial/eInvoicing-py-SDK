@@ -26,13 +26,11 @@ from einvoice.formats.facturae_read import parse_facturae_xml
 from einvoice.formats.ksef_read import parse_ksef_xml, read_ksef_details
 from einvoice.mock.rules import read_en16931
 from einvoice.mock.sdi import check_sdi_file
-from einvoice.models import AllowanceCharge, LineItem
 from einvoice.notifications import parse_sdi_receipt
 from einvoice.transport import TransportConfig, _http, get_transport
+from einvoice.transport._pec_mailbox import PecMailboxRead, collect
 from einvoice.transport.base import FileArchive
-from einvoice.transport.fattureincloud import FattureInCloudTransport
 from einvoice.transport.file_export import FileExportTransport
-from einvoice.transport.pec import PecMailboxRead, PecTransport
 from einvoice.transport.sdicoop import SdiCoopFault, parse_sdicoop_request
 from einvoice.verifactu.submission import parse_response
 from test_fatturapa import _full
@@ -192,11 +190,13 @@ def test_the_verifactu_private_key_never_touches_the_disk_in_clear(monkeypatch):
 
 
 def test_credentials_never_travel_over_plain_http():
-    """Un ``base_url`` scritto ``http://`` mandava API key e password in chiaro."""
-    hub = get_transport("hub", TransportConfig(name="hub", base_url="http://hub.example/api",
-                                               api_key="chiave-api"))
+    """Un ``base_url`` scritto ``http://`` mandava API key e password in chiaro. Chi dice in che ambiente lavora lo
+    sa alla costruzione, chi scrive come nella 0.12 alla prima chiamata."""
+    config = TransportConfig(name="hub", base_url="http://hub.example/api", api_key="chiave-api")
     with pytest.raises(ProviderConfigError, match="https"):
-        asyncio.run(hub.fetch_status("1"))
+        get_transport("hub", dataclasses.replace(config, environment="production"))
+    with pytest.raises(ProviderConfigError, match="https"):
+        asyncio.run(get_transport("hub", config).fetch_status("1"))
     with pytest.raises(ProviderConfigError):
         asyncio.run(_http.request_json("POST", "http://hub.example/x", data={"password": "pw-segreta"}))
 
@@ -217,7 +217,7 @@ def test_sdicoop_outcome_needs_https_too(tmp_path):
     cert = tmp_path / "c.pem"
     cert.write_text("x")
     transport = get_transport("sdicoop", TransportConfig(
-        name="sdicoop", base_url="https://sdi.example/ricevi",
+        name="sdicoop", base_url="https://sdi.example/ricevi", environment="production",
         extra={"client_cert": str(cert), "client_key": str(cert),
                "notifica_url": "http://sdi.example/notifica"}))
     with pytest.raises(ProviderConfigError, match="https"):
@@ -269,13 +269,13 @@ def test_a_receipt_from_someone_who_is_not_sdi_is_ignored():
     forged = _mail("truffatore@example.com", [(rc.name, rc.content),
                                                ("IT09876543217_0000A.xml", b"<x/>")])
     out = PecMailboxRead()
-    PecTransport._collect(forged, 7, out)
+    collect(forged, 7, out)
     assert out.receipts == [] and out.invoices == []
     assert len(out.problems) == 2 and all("SdI" in p for p in out.problems)
     assert out.receipts_for(FILENAME) == []
 
     genuine = _mail("sdi07@pec.fatturapa.it", [(rc.name, rc.content)])
-    PecTransport._collect(genuine, 8, out)
+    collect(genuine, 8, out)
     assert [r.receipt.kind for r in out.receipts] == ["RC"]
 
 
@@ -350,57 +350,7 @@ def test_file_transports_write_only_inside_their_folder(tmp_path):
     assert not (tmp_path / "fuori.xml").exists()
 
 
-# ── soldi verso Fatture in Cloud ────────────────────────────────────────────
-
-
-def _fic_payload(invoice) -> bytes:
-    sent: list[httpx.Request] = []
-
-    def reply(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
-        return httpx.Response(200, json={"data": {"id": 1}})
-
-    class _Httpx:
-        def __getattr__(self, name):
-            return getattr(httpx, name)
-
-        def AsyncClient(self, **kw):
-            return httpx.AsyncClient(transport=httpx.MockTransport(reply), **kw)
-
-    transport = FattureInCloudTransport(TransportConfig(name="fattureincloud", api_key="k", company_id="7"))
-    original = _http._import_httpx
-    _http._import_httpx = lambda: _Httpx()
-    try:
-        asyncio.run(transport.transmit(get_renderer("fatturapa").render(invoice), invoice))
-    finally:
-        _http._import_httpx = original
-    return sent[0].content
-
-
-def _simple():
-    invoice = _full()
-    return dataclasses.replace(
-        invoice, lines=[LineItem("Consulenza", Decimal("3"), Decimal("1234567890.12345678"), Decimal("22"))],
-        allowances_charges=[], withholdings=[], funds=[], stamp_duty=None, rounding=None)
-
-
-def test_fic_receives_amounts_as_exact_decimals_not_floats():
-    """Il payload passava ``float``: 1234567890.12345678 partiva 1234567890.1234567."""
-    body = _fic_payload(_simple())
-    assert b'"net_price": 1234567890.12345678' in body
-    assert b'"qty": 3' in body and b'"value": 22' in body
-
-
-@pytest.mark.parametrize("change", [
-    {"allowances_charges": [AllowanceCharge(Decimal("5"))]},
-    {"stamp_duty": Decimal("2.00")},
-    {"rounding": Decimal("0.01")},
-], ids=["sconto", "bollo", "arrotondamento"])
-def test_fic_refuses_what_its_structured_payload_would_drop(change):
-    """Sconti, bollo, ritenuta, cassa, arrotondamento sparivano dal payload: FIC
-    emetteva una fattura con un altro totale, senza un errore."""
-    with pytest.raises(ValidationError, match="fattureincloud_xml"):
-        _fic_payload(dataclasses.replace(_simple(), **change))
+# ── soldi nel JSON ──────────────────────────────────────────────────────────
 
 
 def test_json_bytes_writes_every_decimal_exactly():

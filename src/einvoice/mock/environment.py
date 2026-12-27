@@ -39,7 +39,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -52,6 +51,7 @@ from ..lifecycle import Lifecycle, Notification
 from ..models import Invoice
 from ..sdi_codes import describe_sdi_error
 from ..transport.base import STATUS_ERROR, STATUS_UNKNOWN, SubmissionResult, TransportStatus
+from .days import fiscal_day
 from .model import Finding, MockArtifact, MockEvent
 from .rules import check_network_rules, read_en16931
 from .sdi import (
@@ -61,6 +61,7 @@ from .sdi import (
     check_sdi_file,
     sdi_identifier,
 )
+from .token import TOKEN_MAX, TOKEN_PREFIX, MockToken, base36, is_mock_id, network_id
 from .workflows import SCENARIOS, WORKFLOWS, Step, Workflow, workflow_for
 
 __all__ = [
@@ -68,25 +69,15 @@ __all__ = [
     "MockEnvironment",
     "MockRun",
     "MockSubmission",
+    "TOKEN_MAX",
+    "TOKEN_PREFIX",
     "default_environment",
     "is_mock_id",
 ]
 
-#: Il prefisso degli identificativi che questo ambiente restituisce.
-TOKEN_PREFIX = "mk1"
-#: La lunghezza massima dell'identificativo: sta in una colonna da 120.
-TOKEN_MAX = 120
-_SEP = "~"
-#: L'ordine è parte del formato dell'identificativo: si aggiunge in coda, non
-#: si riordina e non si toglie.
-_WORKFLOW_ORDER = ("sdi.b2b", "sdi.pa", "peppol", "ksef", "chorus", "fr.pdp", "face",
-                   "efactura", "mydata", "rtir")
-_SCENARIO_ORDER = tuple(SCENARIOS)
-_NOMINAL = "n"
 #: «Non detto»: distinto da ``None``, che per ``step`` vuol dire «tempi nominali».
 _UNSET: Any = object()
 _MARKER = re.compile(rb"\[mock:([a-z_]+(?::[0-9A-Za-z.,\-]+)?)\]")
-_B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 #: Come ogni rete chiama l'identificativo che assegna al documento.
 _NETWORK_ID_LABEL = {
@@ -95,21 +86,6 @@ _NETWORK_ID_LABEL = {
     "fr.pdp": "Identifiant de dépôt", "face": "Número de registro",
     "efactura": "index_incarcare", "mydata": "MARK", "rtir": "transactionId",
 }
-
-
-def _b36(number: int) -> str:
-    if number == 0:
-        return "0"
-    out = ""
-    while number:
-        number, digit = divmod(number, 36)
-        out = _B36[digit] + out
-    return out
-
-
-def is_mock_id(value: str | None) -> bool:
-    """Se un identificativo è stato emesso da un ambiente di mock."""
-    return bool(value) and str(value).startswith(TOKEN_PREFIX + _SEP)
 
 
 class MockClock:
@@ -138,26 +114,6 @@ def _parse_scenario(value: str | None) -> tuple[str, list[str]]:
     text = (value or "auto").strip()
     name, _, codes = text.partition(":")
     return name.strip().lower() or "auto", [c for c in re.split(r"[,.]", codes) if c]
-
-
-def _network_id(workflow: str, seed: str, when: datetime, extra: str) -> str:
-    """L'identificativo che la rete assegnerebbe, in una forma che la ricorda
-    e che si riconosce come simulata."""
-    number = int(seed, 36)
-    if workflow.startswith("sdi"):
-        return "9" + str(number % 10 ** 11).zfill(11)
-    if workflow == "ksef":
-        tail = f"{number:012X}"[-10:]
-        return f"{(extra or '0000000000')[:10]}-{when:%Y%m%d}-MOCK{tail[:8]}-{tail[8:]}"
-    if workflow == "efactura":
-        return "9" + str(number % 10 ** 9).zfill(9)
-    if workflow == "mydata":
-        return "9" + str(number % 10 ** 14).zfill(14)
-    if workflow == "rtir":
-        return ("MOCK" + seed.upper()).ljust(30, "0")[:30]
-    if workflow == "peppol":
-        return f"mock-{uuid.uuid5(uuid.NAMESPACE_URL, seed)}"
-    return f"MOCK-{number % 10 ** 10:010d}"
 
 
 @dataclass
@@ -358,6 +314,8 @@ class MockEnvironment:
         #: Gli identificativi Peppol che devono risultare non registrati.
         self.unknown_participants: set[str] = set()
         self.submissions: dict[str, MockSubmission] = {}
+        #: Fattura → quando l'amministrazione la rifiuta: da lì il numero è libero.
+        self._refused: dict[tuple, datetime] = {}
         self._seen: set[tuple] = set()
         self._next: list[str] = []
 
@@ -379,7 +337,7 @@ class MockEnvironment:
         if (getattr(renderer, "standard", None) == "fatturapa"
                 and getattr(renderer, "schema", None) is None
                 and getattr(renderer, "transmission_date", None) is None):
-            renderer.transmission_date = self.now().date()
+            renderer.transmission_date = fiscal_day(self.now())
 
     def advance(self, delta: timedelta | None = None, **kwargs: float) -> datetime:
         """Fa scorrere l'orologio simulato."""
@@ -400,6 +358,7 @@ class MockEnvironment:
         """Dimentica tutto ciò che è stato trasmesso."""
         self.registry.reset()
         self.submissions.clear()
+        self._refused.clear()
         self._seen.clear()
         self._next.clear()
 
@@ -412,8 +371,9 @@ class MockEnvironment:
         inviare senza risultare un duplicato.
         """
         if (rendered.standard or "").lower() == "fatturapa":
+            self._free_refused(self.now())
             return list(check_sdi_file(rendered.content, filename=rendered.filename,
-                                       received_on=self.now().date(),
+                                       received_on=fiscal_day(self.now()),
                                        registry=self.registry, record=False).findings)
         en = read_en16931(rendered.content)
         country = country or (en.seller.country if en else None)
@@ -450,7 +410,8 @@ class MockEnvironment:
         seller_id, document, key = "", None, None
         recipient_code, recipient_name = "", ""
         if standard == "fatturapa":
-            sdi = check_sdi_file(content, filename=rendered.filename, received_on=now.date(),
+            self._free_refused(now)
+            sdi = check_sdi_file(content, filename=rendered.filename, received_on=fiscal_day(now),
                                  registry=self.registry, record=False)
             workflow = WORKFLOWS["sdi.pa" if sdi.public_administration else "sdi.b2b"]
             findings = list(sdi.findings)
@@ -487,7 +448,7 @@ class MockEnvironment:
 
         resolved = self._resolve(name, forced, workflow, findings, sdi, recipient_code)
 
-        seed = _b36(int.from_bytes(hashlib.sha256(
+        seed = base36(int.from_bytes(hashlib.sha256(
             rendered.filename.encode("utf-8") + b"\0" + content).digest()[:6], "big"))
         pace = self.step if step is _UNSET else self._step(step)
         extra = "".join(ch for ch in seller_id if ch.isdigit())[:10] if workflow.key == "ksef" else ""
@@ -495,7 +456,7 @@ class MockEnvironment:
             provider_id="", workflow=workflow, scenario=resolved, requested=requested,
             submitted_at=now.replace(microsecond=0), step=pace,
             network_id=(sdi_identifier(content, rendered.filename) if sdi is not None
-                        else _network_id(workflow.key, seed, now, extra)),
+                        else network_id(workflow.key, seed, now, extra)),
             filename=rendered.filename, recipient_code=recipient_code,
             recipient_name=recipient_name, findings=findings, standard=standard,
             country=(country or "").upper(), content=content, document=document)
@@ -505,14 +466,25 @@ class MockEnvironment:
             del self.submissions[next(iter(self.submissions))]
 
         # Un documento che la rete ha preso resta in memoria: il secondo invio
-        # è un duplicato. Uno scartato no — si corregge e si rimanda.
+        # è un duplicato. Uno scartato si corregge e si rimanda, ma SdI vuole un
+        # nome di file nuovo anche per quello (vedi ``check_sdi_file``).
+        if sdi is not None and resolved != "error":
+            self.registry.filenames.add(rendered.filename.lower())
         if resolved not in ("rejected", "error") and self.workflow_accepts(submission):
             if sdi is not None:
-                self.registry.filenames.add(rendered.filename.lower())
                 self.registry.documents.update(sdi.keys)
+                if resolved == "refused":
+                    self._refused.update(dict.fromkeys(sdi.keys, submission.timeline()[-1][1]))
             elif key is not None:
                 self._seen.add(key)
         return submission
+
+    def _free_refused(self, now: datetime) -> None:
+        """Una fattura che l'amministrazione ha rifiutato si rimanda con lo stesso numero:
+        non è un duplicato (specifiche SdI 1.8.5, 5.1.1). Il nome del file invece cambia."""
+        for key in [key for key, at in self._refused.items() if at <= now]:
+            del self._refused[key]
+            self.registry.documents.discard(key)
 
     @staticmethod
     def workflow_accepts(submission: MockSubmission) -> bool:
@@ -554,29 +526,12 @@ class MockEnvironment:
         return workflow.resolve(name, strict=self.strict_scenarios)
 
     # ── l'identificativo ──────────────────────────────────────────────
-    def _token(self, s: MockSubmission, seed: str, extra: str) -> str:
-        codes = [f.code for f in s.blocking]
-        step = _NOMINAL if s.step is None else _b36(int(s.step.total_seconds()))
-        filename = s.filename if re.fullmatch(r"[A-Za-z0-9._\-]{1,60}", s.filename) else ""
-        recipient = s.recipient_code if re.fullmatch(r"[A-Za-z0-9:.\-]{0,20}",
-                                                     s.recipient_code) else ""
-        while True:
-            body = _SEP.join((
-                TOKEN_PREFIX, str(_WORKFLOW_ORDER.index(s.workflow.key)),
-                str(_SCENARIO_ORDER.index(s.scenario)),
-                _b36(int(s.submitted_at.timestamp())), step, seed, extra, recipient,
-                ".".join(codes), filename))
-            token = body + _SEP + hashlib.sha1(body.encode("ascii")).hexdigest()[:4]
-            if len(token) <= TOKEN_MAX:
-                return token
-            # Non ci sta: si accorcia ciò che si può ricostruire peggio per ultimo.
-            if len(codes) > 1:
-                codes.pop()
-            elif filename:
-                filename = ""
-            else:
-                codes.clear()
-                recipient = ""
+    @staticmethod
+    def _token(s: MockSubmission, seed: str, extra: str) -> str:
+        return MockToken(
+            workflow=s.workflow.key, scenario=s.scenario, submitted_at=s.submitted_at,
+            step=s.step, seed=seed, extra=extra, recipient=s.recipient_code,
+            codes=tuple(f.code for f in s.blocking), filename=s.filename).encode()
 
     def submission(self, provider_id: str, *, content: bytes | None = None) -> MockSubmission:
         """Il documento dietro un identificativo, anche in un altro processo.
@@ -594,46 +549,31 @@ class MockEnvironment:
             if content is not None and known.content is None:
                 known.content = content
             return known
-        parts = (provider_id or "").split(_SEP)
-        if len(parts) != 11 or parts[0] != TOKEN_PREFIX:
-            raise ProviderConfigError(
-                f"{provider_id!r} non è un identificativo dell'ambiente di mock.")
-        body, checksum = _SEP.join(parts[:-1]), parts[-1]
-        if hashlib.sha1(body.encode("utf-8", "replace")).hexdigest()[:4] != checksum:
-            raise ProviderConfigError(
-                f"Identificativo di mock alterato o troncato: {provider_id!r}.")
-        _prefix, wf, sc, t0, step, seed, extra, recipient, codes, filename, _chk = parts
-        try:
-            workflow = WORKFLOWS[_WORKFLOW_ORDER[int(wf)]]
-            scenario = _SCENARIO_ORDER[int(sc)]
-            submitted = datetime.fromtimestamp(int(t0, 36), UTC)
-            pace = None if step == _NOMINAL else timedelta(seconds=int(step, 36))
-        except (ValueError, IndexError) as exc:
-            raise ProviderConfigError(
-                f"Identificativo di mock non leggibile: {provider_id!r}.") from exc
+        token = MockToken.decode(provider_id)
+        workflow = WORKFLOWS[token.workflow]
         is_sdi = workflow.key.startswith("sdi")
         findings = []
-        for code in (c for c in codes.split(".") if c):
+        for code in token.codes:
             info = describe_sdi_error(code) if is_sdi else None
             findings.append(Finding(
                 code=code, message=info.description if info else "Regola non rispettata.",
                 hint=info.hint if info else "", rule_set="sdi" if is_sdi else "mock"))
         restored = MockSubmission(
-            provider_id=provider_id, workflow=workflow, scenario=scenario, requested=scenario,
-            submitted_at=submitted, step=pace,
-            network_id=_network_id(workflow.key, seed, submitted, extra),
-            filename=filename or "documento.xml", recipient_code=recipient,
+            provider_id=provider_id, workflow=workflow, scenario=token.scenario,
+            requested=token.scenario, submitted_at=token.submitted_at, step=token.step,
+            network_id=network_id(workflow.key, token.seed, token.submitted_at, token.extra),
+            filename=token.filename or "documento.xml", recipient_code=token.recipient,
             findings=findings, content=content)
         if content is not None and is_sdi:
             # Col file in mano si ritrova ciò che l'identificativo non porta — il
             # nome del destinatario, numero e anno della fattura — e le ricevute
             # tornano identiche a quelle del processo che ha fatto l'invio.
-            read = check_sdi_file(content, received_on=submitted.date(), record=False)
+            read = check_sdi_file(content, received_on=fiscal_day(token.submitted_at), record=False)
             restored.recipient_name = read.recipient_name
             restored.recipient_code = restored.recipient_code or read.recipient_code
             if read.documents:
                 _type, issued, number = read.documents[0]
-                restored.document = (number, issued.year if issued else submitted.year)
+                restored.document = (number, issued.year if issued else token.submitted_at.year)
         return restored
 
     # ── lettura ───────────────────────────────────────────────────────
@@ -779,7 +719,7 @@ class MockEnvironment:
         files = [MockArtifact(name=rendered.filename, kind="invoice", mime=rendered.mime,
                               content=rendered.content)]
         if rendered.standard == "fatturapa":
-            sdi = check_sdi_file(rendered.content, received_on=self.now().date(), record=False)
+            sdi = check_sdi_file(rendered.content, received_on=fiscal_day(self.now()), record=False)
             files.append(build_receipt(
                 "MT", flow="pa" if sdi.public_administration else "b2b",
                 sdi_id=sdi_identifier(rendered.content, rendered.filename),

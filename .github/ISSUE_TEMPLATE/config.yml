@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Una falla di sicurezza
+    url: https://github.com/AndrexOfficial/eInvoicing-py-SDK/blob/main/SECURITY.md
+    about: Che cosa scrivere, che cosa no, e chi la vede.
+  - name: Errori comuni e codici di scarto
+    url: https://github.com/AndrexOfficial/eInvoicing-py-SDK/blob/main/docs/TROUBLESHOOTING.md
+    about: I codici di SdI più frequenti, gli errori di configurazione, che cosa fare.

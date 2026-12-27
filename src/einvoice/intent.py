@@ -178,8 +178,7 @@ def attach_intent(invoice: Invoice, declaration: IntentDeclaration, *,
         line = out.lines[number - 1]
         if line.nature is not VatNature.NOT_TAXABLE_DECLARATION_INTENT:
             raise ValueError(
-                f"Riga {number} '{line.description}': non è N3.5, la dichiarazione "
-                "d'intento non la riguarda")
+                f"Riga {number}: non è N3.5, la dichiarazione d'intento non la riguarda")
         if any(_normalize_protocol(d.text or "") == declaration.normalized_protocol
                for d in _intent_entries(line)):
             continue
@@ -292,7 +291,7 @@ def intent_advisories(invoice: Invoice) -> list[Advisory]:
         return out
     for number, line in enumerate(invoice.lines, start=1):
         entries = _intent_entries(line)
-        where = f"Riga {number} '{line.description}'"
+        where = f"Riga {number}"
         if line.nature is n35 and not entries and not invoice.issued_by_buyer:
             out.append(Advisory(
                 "intent_missing",
@@ -309,9 +308,9 @@ def intent_advisories(invoice: Invoice) -> list[Advisory]:
             if not _PROTOCOL.fullmatch(_normalize_protocol(protocol)):
                 out.append(Advisory(
                     "intent_protocol_format",
-                    f"{where}: protocollo della dichiarazione d'intento «{protocol}» non nella "
-                    "forma delle specifiche: protocollo di ricezione e progressivo separati da "
-                    "«-» o «/» (es. 08060120341234567-000001)."))
+                    f"{where}: protocollo della dichiarazione d'intento non nella forma "
+                    "delle specifiche: protocollo di ricezione e progressivo separati da «-» "
+                    "o «/» (es. 08060120341234567-000001)."))
             if data.date is None:
                 out.append(Advisory(
                     "intent_no_date",

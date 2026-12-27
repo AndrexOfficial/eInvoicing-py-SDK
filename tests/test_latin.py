@@ -40,18 +40,28 @@ def test_ascii_fields(raw, expected):
     assert to_latin(raw, field="x", ascii_only=True) == expected
 
 
-@pytest.mark.parametrize("raw, letters", [
-    ("Борщ", "Борщ"),
-    ("寿司 misto", "寿司"),
-    ("Ελλάδα", "Ελλάδα"),
-    ("ต้มยำ", "ตมยำ"),
+@pytest.mark.parametrize("raw, named", [
+    ("Борщ", "cirillico: Б о р щ"),
+    ("寿司 misto", "cinese o giapponese: 司 寿"),
+    ("Ελλάδα", "greco: Ε ά α δ λ"),
+    ("ต้มยำ", "thai: ต ม ย ำ"),
+    ("Щи и Борщ с Ω", "cirillico: Б Щ и о р с щ"),
 ])
-def test_letters_without_a_latin_spelling_are_refused_and_named(raw, letters):
+def test_letters_without_a_latin_spelling_are_refused_and_named(raw, named):
     with pytest.raises(ValidationError) as exc:
         to_latin(raw, field="Riga 3: descrizione")
     assert "Riga 3: descrizione" in str(exc.value)
-    assert all(ch in str(exc.value) for ch in letters[:3])
-    assert unwritable_characters(raw)
+    assert named in str(exc.value)
+    # In alphabetical order and once each: a log does not get the customer's name.
+    assert raw not in str(exc.value)
+
+
+def test_a_long_text_names_twelve_letters_at_most():
+    alphabet = "".join(map(chr, range(0x410, 0x450)))
+    with pytest.raises(ValidationError) as exc:
+        to_latin(alphabet, field="x")
+    assert sum(ch in str(exc.value) for ch in alphabet) == 12
+    assert unwritable_characters(alphabet) == alphabet
 
 
 def test_length_is_measured_after_rewriting():

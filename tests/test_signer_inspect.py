@@ -1,6 +1,6 @@
 """Reading a P12 without signing with it.
 
-Both hosting platforms (TableOS, GymOS) had reached into ``signer._load_p12``
+Host applications had reached into ``signer._load_p12``
 — a private helper — to answer "are these signing credentials usable?" when an
 operator saves them. That is a real question with no public answer, so these
 tests cover the public one, plus the question nobody was asking: a certificate

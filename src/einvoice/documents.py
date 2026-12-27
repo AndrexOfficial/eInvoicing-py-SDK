@@ -24,6 +24,9 @@ blocks across unchanged, and — because :class:`Quote` and :class:`ProForma`
 total with the very same code as :class:`~einvoice.models.Invoice` — the invoice
 a quote becomes adds up to exactly what the quote said.
 
+Which DDTs go on which invoice is :func:`group_for_deferred`: one group per
+customer and calendar month, with the day the law gives to issue it.
+
 What is *not* here: numbering (a sequence is the host's database, with its
 locks) and persistence. :func:`initial_status` / :func:`can_transition` state
 which status changes make sense, so two products embedding this package refuse
@@ -33,32 +36,47 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
-from collections.abc import Callable, Mapping, Sequence
+import re
+from calendar import monthrange
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any, ClassVar
 
+from ._fields import member, optional_member
+from .deadlines import (
+    deferred_invoice_deadline,
+    immediate_invoice_deadline,
+    triangular_invoice_deadline,
+)
 from .enums import DocumentKind, DocumentStatus, DocumentType, TransportBy, VatNature
 from .errors import IllegalTransition, ValidationError
 from .models import (
     Advisory,
     AllowanceCharge,
+    ArticleCode,
     DocumentReference,
     Invoice,
     LineItem,
+    ManagementData,
     Party,
     Payment,
     SocialSecurityFund,
     TransportDetails,
     WithholdingTax,
+    _LineMixin,
     _TotalsMixin,
 )
 from .money import CENTS, D, q2
+from .rates import ProductCategory
 
 __all__ = [
     "Quote", "ProForma", "DeliveryNote", "DeliveryLine",
     "deferred_invoice", "credit_note_for",
+    "DeferredGroup", "group_for_deferred",
+    "deferred_invoice_deadline", "immediate_invoice_deadline", "triangular_invoice_deadline",
     "CreditBalance", "RateBalance", "LineBalance", "credit_balance",
     "initial_status", "can_transition", "next_statuses", "transition",
     "document_kind",
@@ -248,20 +266,15 @@ class Quote(_PricedDocument):
         With ``include_prices`` the DDT is *valorizzato*: it carries price and
         rate per line, so it can later be invoiced without asking again. A line
         discount travels with its line — dropping it here would re-appear as an
-        overcharge on the deferred invoice.
+        overcharge on the deferred invoice. Everything else a line says about
+        the article travels in both cases: its codes, its unit, its category.
         """
-        lines = [DeliveryLine(
-            description=ln.description, quantity=ln.quantity,
-            unit_of_measure=ln.unit_of_measure, article_code=ln.article_code,
-            unit_price=ln.unit_price if include_prices else None,
-            vat_rate=ln.vat_rate if include_prices else None,
-            nature=ln.nature if include_prices else None,
-            discounts=copy.deepcopy(ln.discounts) if include_prices else [],
-        ) for ln in self.lines]
         fields: dict[str, Any] = {
             "number": number, "date": date,
             "seller": copy.deepcopy(self.seller), "buyer": copy.deepcopy(self.buyer),
-            "lines": lines, "transport": copy.deepcopy(transport) or TransportDetails(),
+            "lines": [DeliveryLine.from_line(ln, include_prices=include_prices)
+                      for ln in self.lines],
+            "transport": copy.deepcopy(transport) or TransportDetails(),
             "currency": self.currency,
             "references": copy.deepcopy(self.references),
         }
@@ -282,6 +295,9 @@ class ProForma(_PricedDocument):
 
     kind: ClassVar[DocumentKind] = DocumentKind.PROFORMA
 
+    def __post_init__(self) -> None:
+        self.document_type = member(DocumentType, self.document_type, "Tipo di documento")
+
     def validate(self) -> None:
         self._validate_common("Pro forma")
         if self.document_type.corrects_an_earlier_document:
@@ -293,9 +309,16 @@ class ProForma(_PricedDocument):
 
 
 @dataclass
-class DeliveryLine:
+class DeliveryLine(_LineMixin):
     """A line of a DDT. The price is optional: a DDT describes goods, and one
-    that also carries prices (*DDT valorizzato*) can be invoiced as it is."""
+    that also carries prices (*DDT valorizzato*) can be invoiced as it is.
+
+    Every field has the name and the meaning it has on
+    :class:`~einvoice.models.LineItem`, and that is what makes the conversions
+    lossless: :meth:`from_line` and :func:`deferred_invoice` copy by name, so a
+    field the two lines share cannot be forgotten on the way. The one thing an
+    invoice line has and this has not is the period, which belongs to services.
+    """
 
     description: str
     quantity: Decimal
@@ -305,6 +328,28 @@ class DeliveryLine:
     vat_rate: Decimal | None = None
     nature: VatNature | None = None
     discounts: list[AllowanceCharge] = field(default_factory=list)
+    article_code_type: str = "INTERNO"
+    #: The codes beside :attr:`article_code` (manufacturer's, EAN…).
+    article_codes: list[ArticleCode] = field(default_factory=list)
+    exemption_reason: str | None = None
+    category: ProductCategory | None = None
+    management_data: list[ManagementData] = field(default_factory=list)
+
+    @classmethod
+    def from_line(cls, line: LineItem, *, include_prices: bool = True) -> DeliveryLine:
+        """The goods of ``line``, with its price or without."""
+        values = {name: copy.deepcopy(getattr(line, name)) for name in _shared_line_fields()}
+        if not include_prices:
+            values.update(unit_price=None, vat_rate=None, nature=None, discounts=[],
+                          exemption_reason=None)
+        return cls(**values)
+
+    def to_line(self, unit_price: Decimal, vat_rate: Decimal,
+                nature: VatNature | None = None) -> LineItem:
+        """The invoice line for these goods, at the price given."""
+        values = {name: copy.deepcopy(getattr(self, name)) for name in _shared_line_fields()}
+        values.update(unit_price=unit_price, vat_rate=vat_rate, nature=nature)
+        return LineItem(**values)
 
     def __post_init__(self) -> None:
         self.quantity = D(self.quantity)
@@ -312,6 +357,8 @@ class DeliveryLine:
             self.unit_price = D(self.unit_price)
         if self.vat_rate is not None:
             self.vat_rate = D(self.vat_rate)
+        self.nature = optional_member(VatNature, self.nature, "Natura IVA della riga")
+        self.category = optional_member(ProductCategory, self.category, "Categoria della riga")
 
     @property
     def priced(self) -> bool:
@@ -326,18 +373,28 @@ class DeliveryLine:
         return q2(self.unit_price * self.quantity + adj)
 
 
+def _shared_line_fields() -> tuple[str, ...]:
+    """The fields a DDT line and an invoice line have in common, by name."""
+    return tuple(name for name in DeliveryLine.__dataclass_fields__
+                 if name in LineItem.__dataclass_fields__)
+
+
 @dataclass
 class DeliveryNote:
     """Il documento di trasporto (DDT), DPR 472/1996.
 
-    What the law asks it to carry — and what :meth:`validate` insists on — is a
-    number and a date, who sells and who receives, what the goods are and how
-    many; who carries them when it is a third party. The rest of
+    What the law asks it to carry (art. 1 c.3) — and what :meth:`validate`
+    insists on — is the date, who sells and who receives, what the goods are and
+    how many; who carries them when it is a third party. The number is not in
+    that list, but the deferred invoice has to cite it (``DatiDDT/NumeroDDT`` is
+    mandatory), so a DDT without one is refused too. The rest of
     :class:`~einvoice.models.TransportDetails` is what every printed DDT has
     anyway: reason, packages, weight, appearance, freight terms.
 
-    On an Italian seller the number is also checked against FatturaPA, because
-    the deferred invoice will write it into ``DatiDDT/NumeroDDT`` — a DDT
+    The decree is still in force: from 2027 the testo unico IVA cites it at
+    art. 72 c.4 lett. a), where art. 21 c.4 of the DPR 633/72 used to.
+
+    On an Italian seller the number is also checked against FatturaPA: a DDT
     numbered in a way the invoice cannot cite is found out a month too late.
     """
 
@@ -400,8 +457,7 @@ class DeliveryNote:
                 and not carrier.vat_number:
             out.append(Advisory(
                 "carrier_no_vat",
-                f"Vettore '{carrier.name}' senza partita IVA: un'impresa di "
-                "trasporto la indica sempre.",
+                "Vettore senza partita IVA: un'impresa di trasporto la indica sempre.",
             ))
         return out
 
@@ -417,8 +473,19 @@ class DeliveryNote:
 Pricing = Callable[[DeliveryLine], tuple]
 
 
+def _note_order(note: DeliveryNote) -> tuple[Any, ...]:
+    """By date, then by number as a person reads it: DDT 9 before DDT 10."""
+    pieces: list[tuple[int, int, str]] = []
+    for piece in re.findall(r"[0-9]+|[^0-9]+", note.number):
+        figures = piece[0] in "0123456789"
+        shown = piece.lstrip("0") if figures else piece
+        # More figures means a larger number: no int(), which has a limit.
+        pieces.append((0, len(shown), shown) if figures else (1, 0, shown))
+    return note.date, pieces, note.number
+
+
 def _party_key(party: Party) -> tuple[str, str]:
-    ident = party.normalized_vat() or (party.tax_code or "").upper() or party.display_name()
+    ident = party.normalized_vat() or party.normalized_tax_code() or party.display_name()
     return party.country_code, ident
 
 
@@ -428,14 +495,18 @@ def deferred_invoice(notes: Sequence[DeliveryNote], *, number: str, date: date,
                      **overrides: Any) -> Invoice:
     """One invoice for the deliveries documented by ``notes`` (TD24).
 
-    Art. 21 c.4 lett. a) DPR 633/72 lets the deliveries of a calendar month to
+    Art. 72 c.4 lett. a) of the testo unico IVA (D.Lgs. 10/2026; up to 2026
+    art. 21 c.4 lett. a) DPR 633/72) lets the deliveries of a calendar month to
     one customer, each with its DDT, be billed by a single invoice issued by the
-    15th of the following month. The invoice:
+    15th of the following month (:func:`deferred_invoice_deadline`). Which DDTs
+    go together is what :func:`group_for_deferred` answers. The invoice:
 
-    * lists every DDT line, in DDT date order, and cites each DDT in
+    * lists every DDT line, in DDT date order, with everything the DDT line says
+      (codes, discounts, unit), and cites each DDT in
       ``DatiDDT`` with its number, date and — when there is more than one — the
       invoice lines it covers (``RiferimentoNumeroLinea``);
-    * carries the DDTs' own references (the customer's order) along;
+    * carries the DDTs' own references (the customer's order) along, each on the
+      lines of the DDT that names it: the customer matches order by order;
     * is refused when the DDTs belong to different sellers or buyers, or when
       one appears twice. Mixing months or missing the deadline is left to
       :meth:`Invoice.check` (``deferred_mixed_months``, ``deferred_late``):
@@ -462,13 +533,15 @@ def deferred_invoice(notes: Sequence[DeliveryNote], *, number: str, date: date,
     if len(set(keys)) != len(keys):
         raise ValidationError("Fattura differita: lo stesso DDT compare due volte")
 
-    ordered = sorted(notes, key=lambda n: (n.date, n.number))
+    ordered = sorted(notes, key=_note_order)
     lines: list[LineItem] = []
     references: list[DocumentReference] = []
+    #: What the DDTs cite in turn, and the invoice lines each one covers.
+    cited: dict[tuple[str, str], tuple[DocumentReference, set[int]]] = {}
     unpriced: list[str] = []
     for note in ordered:
         start = len(lines) + 1
-        for dl in note.lines:
+        for position, dl in enumerate(note.lines, start=1):
             if dl.priced:
                 price, rate, nature = dl.unit_price, dl.vat_rate, dl.nature
             elif pricing is not None:
@@ -476,27 +549,30 @@ def deferred_invoice(notes: Sequence[DeliveryNote], *, number: str, date: date,
                 price, rate = resolved[0], resolved[1]
                 nature = resolved[2] if len(resolved) > 2 else None
             else:
-                unpriced.append(f"DDT {note.number}: {dl.description}")
+                unpriced.append(f"DDT {note.number}, riga {position}: {dl.description}")
                 continue
-            lines.append(LineItem(
-                description=dl.description, quantity=dl.quantity,
-                unit_price=D(price), vat_rate=D(rate),
-                unit_of_measure=dl.unit_of_measure, nature=nature,
-                discounts=copy.deepcopy(dl.discounts), article_code=dl.article_code,
-            ))
-        covered = list(range(start, len(lines) + 1)) if len(ordered) > 1 else []
-        references.append(DocumentReference("ddt", note.number, note.date, covered))
+            lines.append(dl.to_line(D(price), D(rate), nature))
+        own = range(start, len(lines) + 1)
+        references.append(DocumentReference("ddt", note.number, note.date,
+                                            list(own) if len(ordered) > 1 else []))
+        for ref in note.references:
+            if ref.kind == "ddt":
+                continue
+            # The numbers on a DDT's reference are lines of the DDT.
+            named = [own[n - 1] for n in ref.line_numbers if 1 <= n <= len(own)]
+            entry = cited.setdefault((ref.kind, ref.doc_id), (
+                DocumentReference(ref.kind, ref.doc_id, ref.date), set()))
+            entry[0].date = entry[0].date or ref.date
+            entry[1].update(named or own)
     if unpriced:
         raise ValidationError(
             "Fattura differita: righe senza prezzo — " + "; ".join(unpriced[:10])
             + (" …" if len(unpriced) > 10 else "")
             + ". Indicare prezzo e aliquota sul DDT oppure passare pricing=")
-    seen = {("ddt", r.doc_id) for r in references}
-    for note in ordered:
-        for ref in note.references:
-            if (ref.kind, ref.doc_id) not in seen and ref.kind != "ddt":
-                seen.add((ref.kind, ref.doc_id))
-                references.append(DocumentReference(ref.kind, ref.doc_id, ref.date))
+    for reference, numbers in cited.values():
+        # No number means the whole document (FatturaPA RiferimentoNumeroLinea).
+        reference.line_numbers = sorted(numbers) if len(numbers) < len(lines) else []
+        references.append(reference)
 
     fields: dict[str, Any] = {
         "number": number, "date": date,
@@ -506,6 +582,95 @@ def deferred_invoice(notes: Sequence[DeliveryNote], *, number: str, date: date,
     }
     fields.update(overrides)
     return Invoice(**fields)
+
+
+@dataclass(frozen=True)
+class DeferredGroup:
+    """I DDT di un cliente e di un mese: ciò che va su una sola fattura differita.
+
+    ``notes`` va passato così com'è a :func:`deferred_invoice` (o a
+    :meth:`to_invoice`). ``buyer`` è il cessionario del primo DDT, quello che la
+    fattura riporta: chi tiene l'anagrafica aggiornata altrove la passa con
+    ``buyer=``.
+    """
+
+    buyer: Party
+    #: Il primo e l'ultimo giorno del mese solare delle consegne.
+    period_start: date
+    period_end: date
+    #: I DDT del gruppo, per data e numero.
+    notes: tuple[DeliveryNote, ...]
+    #: L'ultimo giorno utile per emettere la fattura: il 15 del mese dopo.
+    issue_by: date
+
+    @property
+    def seller(self) -> Party:
+        return self.notes[0].seller
+
+    @property
+    def currency(self) -> str:
+        return self.notes[0].currency
+
+    @property
+    def priced(self) -> bool:
+        """Se ogni riga ha già prezzo e aliquota: altrimenti serve ``pricing=``."""
+        return all(note.priced for note in self.notes)
+
+    def to_invoice(self, *, number: str, date: _dt.date, **kwargs: Any) -> Invoice:
+        """La fattura differita del gruppo. Gli argomenti sono quelli di
+        :func:`deferred_invoice`."""
+        return deferred_invoice(self.notes, number=number, date=date, **kwargs)
+
+
+def group_for_deferred(notes: Iterable[DeliveryNote], *, by: str = "month") -> list[DeferredGroup]:
+    """Quali DDT vanno sulla stessa fattura differita, ed entro quando emetterla.
+
+    Un gruppo per cedente, cessionario, valuta e mese solare di consegna: è
+    ciò che l'art. 72 c.4 lett. a) del testo unico IVA (fino al 2026 l'art. 21
+    c.4 lett. a) DPR 633/72) ammette su una fattura sola, ed è ciò che
+    :func:`deferred_invoice` accetta senza obiezioni. L'ordine è sempre lo
+    stesso, qualunque sia quello in cui arrivano i DDT: prima il mese più
+    vecchio, poi il cliente per nome, cioè l'ordine in cui conviene fatturare.
+
+    Il cessionario è lo stesso quando ha la stessa partita IVA (o, senza, lo
+    stesso codice fiscale; senza nemmeno quello, lo stesso nome). Il mese è
+    quello della **data del DDT**, la stessa che la fattura cita e che
+    :meth:`Invoice.check` controlla.
+
+    Si raggruppa ciò che si riceve: scegliere i DDT da fatturare è di chi
+    chiama. Un DDT già fatturato, un reso, un trasferimento fra magazzini o
+    una merce in conto visione non ancora accettata non vanno passati.
+
+    :raises ValidationError: ``by`` diverso da ``"month"`` (la legge non
+        prevede altri periodi), o lo stesso DDT due volte.
+    """
+    if by != "month":
+        raise ValidationError(
+            f"DDT da fatturare: raggruppamento '{by}' non previsto. La fattura differita "
+            "riunisce le consegne di un mese solare: by='month'")
+    groups: dict[tuple[Any, ...], list[DeliveryNote]] = {}
+    for note in notes:
+        key = (note.date.year, note.date.month, _party_key(note.seller), _party_key(note.buyer),
+               note.currency)
+        groups.setdefault(key, []).append(note)
+    out: list[DeferredGroup] = []
+    for (year, month, *_), members in groups.items():
+        seen: set[tuple[str, date]] = set()
+        for note in members:
+            if (note.number, note.date) in seen:
+                raise ValidationError(
+                    f"DDT da fatturare: il DDT {note.number} del {note.date:%d/%m/%Y} compare "
+                    "due volte")
+            seen.add((note.number, note.date))
+        ordered = tuple(sorted(members, key=_note_order))
+        start = date(year, month, 1)
+        out.append(DeferredGroup(
+            buyer=ordered[0].buyer, period_start=start,
+            period_end=start.replace(day=monthrange(year, month)[1]), notes=ordered,
+            issue_by=deferred_invoice_deadline(start)))
+    out.sort(key=lambda g: (g.period_start, g.buyer.display_name().casefold(),
+                            _party_key(g.buyer), _party_key(g.seller), g.currency))
+    return out
 
 
 # ── credit note ──────────────────────────────────────────────────────────
@@ -587,9 +752,12 @@ def _line_key(line: LineItem) -> tuple[Any, ...]:
     A credit note does not carry the index of the invoice line it credits —
     FatturaPA has no field for it — so a credited line is recognised the way
     :func:`~einvoice.receipt.returned_quantities` recognises a returned one:
-    same description, article, net price, rate and nature.
+    same description, article (its first code), net price, rate and nature. The
+    other codes are left out on purpose: a note issued before the host stored
+    the EAN of an article still credits the line that now has it.
     """
-    return (line.description, line.article_code, line.unit_price, q2(line.vat_rate), line.nature)
+    return (line.description, line.main_article_code(), line.unit_price, q2(line.vat_rate),
+            line.nature)
 
 
 @dataclass(frozen=True)
@@ -757,7 +925,11 @@ def _match_lines(invoice: Invoice,
     """
     quantities = [Decimal("0")] * len(invoice.lines)
     nets = [Decimal("0")] * len(invoice.lines)
-    keys = [_line_key(line) for line in invoice.lines]
+    #: The invoice lines still to credit, by what makes them recognisable.
+    waiting: dict[tuple[Any, ...], deque[int]] = {}
+    for index, line in enumerate(invoice.lines):
+        if line.quantity > 0:
+            waiting.setdefault(_line_key(line), deque()).append(index)
     all_matched = True
     for note in credit_notes:
         if note.allowances_charges or note.funds or note.withholdings:
@@ -767,20 +939,17 @@ def _match_lines(invoice: Invoice,
             if left <= 0:
                 all_matched = False
                 continue
-            key = _line_key(credited)
-            matched = False
-            for index, line in enumerate(invoice.lines):
-                if keys[index] != key or line.quantity <= 0:
-                    continue
-                room = line.quantity - quantities[index]
-                if room <= 0 or left <= 0:
-                    continue
+            candidates = waiting.get(_line_key(credited), deque())
+            while candidates and left > 0:
+                index = candidates[0]
+                room = invoice.lines[index].quantity - quantities[index]
                 taken = min(room, left)
                 quantities[index] += taken
                 nets[index] += credited.total * taken / credited.quantity
                 left -= taken
-                matched = True
-            if not matched or left > 0:
+                if taken == room:
+                    candidates.popleft()
+            if left > 0:
                 all_matched = False
     return quantities, nets, all_matched
 
@@ -1011,17 +1180,17 @@ def credit_note_for(invoice: Invoice, *, number: str, date: date,
             amount = balance.total
 
     if lines is not None:
-        if not lines:
+        wanted = {int(i): D(q) for i, q in lines.items()}
+        if not wanted:
             raise ValidationError("Nota di credito: nessuna riga indicata")
         credited: list[LineItem] = []
-        for index, qty in sorted((int(i), D(q)) for i, q in lines.items()):
+        for index, qty in sorted(wanted.items()):
             if not 0 <= index < len(invoice.lines):
                 raise ValidationError(f"Nota di credito: la riga {index + 1} non esiste")
             original = invoice.lines[index]
             if original.quantity <= 0:
                 raise ValidationError(
-                    f"Nota di credito: la riga {index + 1} ('{original.description}') "
-                    "è già una riga di reso")
+                    f"Nota di credito: la riga {index + 1} è già una riga di reso")
             left = balance.lines[index]
             if not Decimal("0") < qty <= left.remaining_quantity:
                 raise ValidationError(
@@ -1029,7 +1198,7 @@ def credit_note_for(invoice: Invoice, *, number: str, date: date,
                     f"fuori da (0, {left.remaining_quantity}]")
             credited.append(_credited_line(original, qty, left, locale))
         everything = _rest_by_lines(invoice, history) and all(
-            lines.get(lb.index, Decimal("0")) == lb.remaining_quantity
+            wanted.get(lb.index, Decimal("0")) == lb.remaining_quantity
             for lb in balance.lines if lb.remaining_quantity > 0)
         note = _fit_lines(Invoice(lines=credited, **base), balance, everything, locale)
         _within(note, balance)
@@ -1136,8 +1305,8 @@ def _credited_line(original: LineItem, quantity: Decimal, left: LineBalance,
         - left.credited_net
     if target < 0:
         raise ValidationError(
-            f"Nota di credito: la riga '{original.description}' è già stornata oltre la sua "
-            "parte: stornarla per importo")
+            f"Nota di credito: la riga {left.index + 1} è già stornata oltre la sua parte: "
+            "stornarla per importo")
     drift = line.total - target
     if drift > 0:
         line.discounts.append(AllowanceCharge(drift, reason=translate("doc.discount", locale)))
@@ -1175,11 +1344,11 @@ del S
 
 
 def _kind(kind: DocumentKind | str) -> DocumentKind:
-    return kind if isinstance(kind, DocumentKind) else DocumentKind(kind)
+    return member(DocumentKind, kind, "Documento")
 
 
 def _status(status: DocumentStatus | str) -> DocumentStatus:
-    return status if isinstance(status, DocumentStatus) else DocumentStatus(status)
+    return member(DocumentStatus, status, "Stato del documento")
 
 
 def initial_status(kind: DocumentKind | str) -> DocumentStatus:
@@ -1203,6 +1372,8 @@ def next_statuses(kind: DocumentKind | str, current: DocumentStatus | str) -> fr
 
 def can_transition(kind: DocumentKind | str, current: DocumentStatus | str,
                    target: DocumentStatus | str) -> bool:
+    """Il documento può passare da ``current`` a ``target``."""
+
     return _status(target) in next_statuses(kind, current)
 
 

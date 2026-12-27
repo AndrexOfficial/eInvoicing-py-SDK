@@ -30,11 +30,19 @@ day either moves — which is exactly the divergence
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 from typing import Any
 
 from .i18n import translate
-from .rates import COMMONLY_EXEMPT, ProductCategory, rate_for, standard_rate
+from .rates import (
+    COMMONLY_EXEMPT,
+    ProductCategory,
+    RateKind,
+    rate_for,
+    rates_for,
+    standard_rate,
+)
 
 __all__ = [
     "VatScheme",
@@ -184,6 +192,22 @@ _SUPPLIES: dict[BusinessType, tuple[ProductCategory, ...]] = {
     BusinessType.UTILITIES: (C.ELECTRICITY, C.NATURAL_GAS, C.WATER, C.DISTRICT_HEATING),
 }
 
+#: Dove l'attività non segue l'aliquota della sua categoria, e quale aliquota
+#: del paese vale al suo posto. Il numero resta in :mod:`einvoice.rates`.
+_OWN_RATE: dict[tuple[BusinessType, str], RateKind] = {
+    # Ridotto è l'ingresso alle gare; l'uso della palestra sta all'ordinaria.
+    **{(tipo, paese): RateKind.STANDARD
+       for tipo in (BusinessType.GYM, BusinessType.SPORTS_CLUB)
+       for paese in ("AT", "FR", "HR")},
+    # Dal 1° gennaio 2026 l'alloggio è all'ordinaria, i campeggi no.
+    (BusinessType.CAMPSITE, "NL"): RateKind.REDUCED,
+}
+
+#: L'aliquota ridotta delle riparazioni riguarda biciclette, scarpe, vestiti e
+#: biancheria. Solo qui copre ogni bene mobile, veicoli compresi (Irlanda:
+#: VATCA 2010, allegato 3, par. 20).
+_REDUCED_FOR_ANY_REPAIR = frozenset({"IE"})
+
 #: I regimi che si attaccano all'attività. ``SMALL_ENTERPRISE`` non è elencato
 #: perché **riguarda chiunque** stia sotto la soglia: dirlo per ogni voce
 #: sarebbe rumore, e ometterlo dove vale sarebbe una bugia — sta in
@@ -240,6 +264,16 @@ def business_schemes(business: BusinessType) -> tuple[VatScheme, ...]:
     return (*_SCHEMES.get(business, ()), VatScheme.SMALL_ENTERPRISE)
 
 
+def _own_rate(business: BusinessType, country: str) -> Decimal | None:
+    """L'aliquota dell'attività, dove non è quella della sua categoria."""
+    if business is BusinessType.VEHICLE_REPAIR and country not in _REDUCED_FOR_ANY_REPAIR:
+        return standard_rate(country)
+    kind = _OWN_RATE.get((business, country))
+    if kind is None:
+        return None
+    return next(entry.rate for entry in rates_for(country) if entry.kind is kind)
+
+
 def business_profile(
     business: BusinessType | str, country: str, locale: str | None = None
 ) -> dict[str, Any]:
@@ -249,7 +283,9 @@ def business_profile(
     di :mod:`einvoice.rates`, che è l'unica datata. Una categoria che quel
     paese non mappa ricade sull'aliquota ordinaria — e se il paese non ha
     nemmeno quella (Stati Uniti), resta ``None``, perché lì l'imposta la
-    determina un motore che questo pacchetto non modella.
+    determina un motore che questo pacchetto non modella. Dove l'attività non
+    segue la sua categoria (un'officina e la riparazione delle scarpe, una
+    palestra e il biglietto di una gara) vale l'aliquota dell'attività.
 
     :raises KeyError: il tipo di attività non esiste.
     """
@@ -261,6 +297,9 @@ def business_profile(
     for indice, categoria in enumerate(business_supplies(tipo)):
         esente = categoria in COMMONLY_EXEMPT
         aliquota = None if esente else rate_for(codice, categoria)
+        if indice == 0:
+            propria = _own_rate(tipo, codice)
+            aliquota = aliquota if propria is None else propria
         if aliquota is None and not esente:
             aliquota = ordinaria
         voci.append(

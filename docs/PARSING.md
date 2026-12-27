@@ -1,14 +1,15 @@
 # Leggere una fattura ricevuta
 
-Il pacchetto genera FatturaPA, UBL e CII — e li **rilegge** tutti e tre. È la
-metà dell'integrazione che manca più spesso, ed è ormai la metà obbligatoria: la
+Il pacchetto **rilegge** i formati che scrive: FatturaPA, UBL, CII, FA(3) polacca e
+Facturae spagnola. È la metà dell'integrazione che manca più spesso, ed è ormai la metà
+obbligatoria: la
 Germania impone di **accettare** fatture strutturate dal 2025-01-01, la Francia
 da tutti nel 2026, l'Italia da anni. Non si è conformi solo emettendo.
 
 ```python
 from einvoice import parse_invoice, detect_standard
 
-detect_standard(xml)       # 'fatturapa' | 'ubl' | 'cii'
+detect_standard(xml)       # 'fatturapa' | 'ubl' | 'cii' | 'ksef' | 'facturae'
 invoice = parse_invoice(xml)
 ```
 
@@ -122,12 +123,19 @@ riga e di documento, i mezzi di pagamento con IBAN e scadenza, i riferimenti
 | Art. 73 (`art73`) | ✅ | ❌ | ❌ |
 | `Natura` con sotto-codice | ✅ `N6.3` | ✅ attributo di riga «Natura» (0.12.1); da un file che non lo porta, ⚠️ → `N6.9` | ✅ come UBL; nel profilo BASIC dal riepilogo, vedi sotto |
 | `CodiceDestinatario` / PEC | ✅ | ❌ | ❌ |
-| Nome della banca (`bank_name`) | ✅ `IstitutoFinanziario` | ❌ vedi sotto | ✅ |
+| Nome della banca (`bank_name`) | ✅ `IstitutoFinanziario` | ❌ vedi sotto | ❌ dalla 0.13.0, vedi sotto; da un file altrui si legge |
+| Più pagamenti (`payments`) | ✅ tutti, con importo e scadenza | ⚠️ il primo, senza importo | ⚠️ quelli con il mezzo del primo (0.13.0), senza importo e con la prima scadenza |
+| Unità di misura (`unit_of_measure`, 0.13.0) | ✅ com'è scritta | ⚠️ è un codice: vedi sotto | ⚠️ come UBL |
+| Contatti delle parti, allegati, intestatario e BIC del conto | ✅ tranne il referente e i contatti del cessionario | ✅ | ✅; assenti dal profilo BASIC in giù (0.13.0) |
+| Arrotondamento (`rounding`) | ✅ | ✅ | ✅; BASIC e BASIC WL rifiutano il documento (0.13.0) |
 | Email di contatto del cedente | ✅ `Contatti` | ✅ BG-6 | ✅ BT-43 |
 | Email del cessionario | ❌ lo schema non ha `Contatti` per il cessionario (0.10.1) | ✅ BG-9 | ✅ |
 | Riferimento del committente (`buyer_reference`, BT-10) | ⚠️ solo con un ordine di documento: `CodiceCommessaConvenzione` (0.10.1) | ✅ | ✅ |
 | REA (`registration_number`) | ✅ | ✅ | ✅ |
 | `article_code_type` | ✅ `CodiceTipo` | ❌ | ❌ |
+| Gli altri codici dell'articolo (`article_codes`, 0.13.0) | ✅ tutti, con il loro tipo | ✅ quelli con un campo in EN 16931 (EAN, produttore, OE, cliente, CPV); ⚠️ gli altri tornano fra i `management_data` | ✅ come UBL; nel profilo BASIC solo il GTIN |
+| Percentuale di uno sconto di **riga** (`percent`, 0.13.0) | ✅ `Percentuale` | ✅ BT-138 | ✅ BT-138; assente nel profilo BASIC |
+| Motivo di uno sconto di riga (`reason`) | ❌ lo schema non ha un campo | ✅ | ✅ |
 | Tipo documento «semplificato» | ✅ `TD07/08/09` | ⚠️ → `TD01/04/05` | ⚠️ → `TD01/04/05` |
 | Aliquota di uno sconto/onere **di documento** | ❌ vedi sotto | ✅ | ✅ |
 | Dati di trasporto (`transport`) | ✅ `DatiTrasporto`, tranne «a cura di» senza vettore e il porto | ❌ non mappati | ❌ non mappati |
@@ -166,11 +174,24 @@ sono informazioni per chi emette e non per chi riceve: la categoria di una riga
 (`LineItem.category`) e il motivo di una nota di variazione (`Invoice.variation`,
 `variation_event_date`). Tornano `None` da qualunque XML; il JSON li conserva.
 
-Il **nome della banca** in UBL è l'unica omissione volontaria: Peppol BIS 3.0
-ammette in `cac:FinancialInstitutionBranch` il solo `cbc:ID` (il BIC), e
-aggiungere `cac:FinancialInstitution` per guadagnare un campo nel round-trip
-significherebbe emettere un documento che Peppol può rifiutare. Meglio perdere
-il nome che la validazione.
+Il **nome della banca** in UBL e in CII è un'omissione volontaria: Peppol BIS 3.0
+ammette in `cac:FinancialInstitutionBranch` il solo `cbc:ID` (il BIC), lo schema CII il
+solo `ram:BICID`, e scriverlo per guadagnare un campo nel round-trip significherebbe
+emettere un documento che chi riceve può rifiutare. Meglio perdere il nome che la
+validazione. In CII il pacchetto lo scriveva fino alla 0.12.1.
+
+**L'unità di misura (0.13.0).** In UBL e in CII è un codice UN/ECE
+([RENDERERS.md](RENDERERS.md#le-unità-di-misura-in-ubl-e-cii-0130)). Letta dalla fattura
+di un cedente italiano torna come si scrive in Italia: `H87` è «PZ», `KGM` è «KG», `MON`
+è «MESE». Dagli altri Paesi torna il codice, che riscritto è lo stesso. Due modi di
+scrivere la stessa unità («PEZZI», «Pz.») tornano in uno; un'unità senza codice
+(«FUSTINO») torna intera, dall'attributo che la porta. Un file scritto fino alla 0.12.1,
+con «PZ» al posto del codice, si legge come prima.
+
+**Il codice fiscale del cliente in CII (0.13.0)** sta fra gli identificativi (BT-46,
+schema `0210`) e torna in `tax_code`. Quello di un cliente straniero non ha uno schema:
+esce come identificativo e non torna, perché nei file altrui quel campo è il numero di
+cliente. I file scritti fino alla 0.12.1, che lo dicevano `FC`, si leggono come prima.
 
 La riga della `Natura` merita una parola: EN 16931 ha **una** categoria
 `AE` (reverse charge) dove l'Italia ne ha nove, e una `E` per N2.1, N2.2, N4 e
@@ -203,7 +224,7 @@ credito, mai una fattura. Vedi [CORRECTIONS.md](CORRECTIONS.md).
 
 **Sconti in percentuale e per unità (0.10.0).** In FatturaPA lo sconto di
 riga è *per unità* e può essere un `Importo` o una `Percentuale`, applicate a
-cascata sul prezzo unitario come fa SdI (con entrambi presenti vale l'importo).
+cascata sul prezzo unitario (con entrambi presenti il parser usa l'importo).
 Il parser le riporta al modello — sconto sul totale della riga, come EN 16931 —
 moltiplicando per la quantità. Prima leggeva solo `Importo`, e come totale di
 riga: ogni sconto percentuale di una fattura ricevuta valeva zero, e visto che i
@@ -211,6 +232,17 @@ totali si ricalcolano dalle righe, il debito risultava più alto del dovuto.
 Anche lo sconto di **documento** espresso solo in percentuale ora vale qualcosa:
 la base è il totale di righe e cassa, e se il fornitore intendeva altro
 `compare_declared_totals` mostra la differenza.
+
+**La percentuale torna, se è vera (0.13.0).** `AllowanceCharge.percent` riporta quella
+scritta nel file quando porta all'importo accanto, entro un centesimo. Chi la
+intende in un altro modo («50+10» tutti e due sul listino, un fattore 0,10 per dire
+10% in UBL) resta con il solo importo, che è ciò che chiede: la percentuale non si
+tiene, e `check()` non segnala come errore l'abitudine di un fornitore.
+
+**La data della fattura stornata in CII (0.13.0).** Lo schema vuole
+`FormattedIssueDateTime` con un `qdt:DateTimeString`; il parser cercava solo
+`udt:DateTimeString`, e ogni nota di credito CII conforme tornava senza la data della
+fattura che corregge. Ora legge entrambe.
 
 **`AltriDatiGestionali` attraverso UBL e CII (0.12.0).** EN 16931 non ha il
 blocco, ma ha gli *item attributes* (BG-32: nome BT-160, valore BT-161), e la
@@ -433,6 +465,10 @@ dice perché la fattura è stata rifiutata, e senza si ricomincia a tentativi. U
 valido) va corretto e rimandato: sono due azioni opposte, e distinguerle
 richiede il codice.
 
+La notifica che arriva al ciclo di vita ne racconta uno nella nota; quando lo scarto ne
+ha più d'uno, l'elenco intero è in `notifica.raw["errors"]`, con il suggerimento per
+ciascuno.
+
 Sono riconosciute tutte e sette le sigle — `RC`, `NS`, `MC`, `NE`, `DT`, `AT`,
 `EC` — e su `NE`/`EC` l'esito `EC01`/`EC02` diventa il campo `positive`.
 
@@ -454,8 +490,8 @@ peggio che fermarsi.
   documento malformato dà `ValidationError` sul parsing XML, ma la conformità
   formale allo standard non viene verificata. Per quello serve il validatore
   ufficiale del formato.
-- **Non si verifica la firma.** Un `.p7m` va scartato prima
-  (`einvoice.signer` firma, non verifica).
+- **Non si verifica la firma.** Un `.p7m` si apre prima con `unwrap_signed_file` (vedi
+  [SIGNING.md](SIGNING.md#leggere-un-p7m-ricevuto)), che tira fuori il documento e non dice chi lo ha firmato.
 - **I profili Factur-X header-only** (MINIMUM, BASIC WL) non contengono righe
   per definizione: un invoice letto da uno di quelli ha `lines == []` e un totale
   calcolato pari a zero. Il totale dichiarato resta leggibile con

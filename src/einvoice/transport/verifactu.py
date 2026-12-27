@@ -32,28 +32,51 @@ import ssl
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
-from ..errors import ProviderConfigError, ProviderError
+from ..errors import CredentialsRejected, OutcomeUnknown, ProviderConfigError, ProviderError, ValidationError
 from ..formats.base import RenderedDocument
 from ..models import Invoice
 from ..verifactu.submission import (
     ENDPOINTS,
+    RecordOutcome,
     SubmissionResponse,
+    VerifactuFault,
     parse_response,
     soap_envelope,
 )
+from ._http import request
 from .base import (
     STATUS_ACCEPTED,
     STATUS_REJECTED,
     STATUS_UNKNOWN,
+    Recovery,
     SubmissionResult,
     Transport,
     TransportConfig,
     TransportStatus,
 )
 
-__all__ = ["VerifactuTransport", "client_ssl_context"]
+__all__ = ["VerifactuTransport", "CertificateRefused", "client_ssl_context"]
+
+#: «Registro de facturación duplicado»: l'AEAT ha già questo registro.
+_DUPLICATE = 3000
+#: Come l'AEAT dice che il registro che ha già era valido (``EstadoRegistroSFType``).
+_HELD_VALID = frozenset({"Correcta", "AceptadaConErrores"})
+#: I ``Fault`` che parlano di chi presenta (``errores.properties``): 4112 «El
+#: titular del certificado debe ser Obligado Emisión, Colaborador Social,
+#: Apoderado o Sucesor», 4141 «su acceso al sistema VERIFACTU ha sido suspendido».
+_CERTIFICATE_FAULTS = frozenset({4112, 4141})
+
+
+class CertificateRefused(VerifactuFault, CredentialsRejected):
+    """L'AEAT non accetta chi presenta: il certificato non può farlo per questo
+    contribuente, o il suo accesso è sospeso."""
+
+
+def _held(line: RecordOutcome | None) -> bool:
+    """La riga dice che il registro è già all'AEAT, valido: è quello di prima."""
+    return line is not None and line.error_code == _DUPLICATE and line.duplicate_status in _HELD_VALID
 
 
 def client_ssl_context(*, p12: bytes | None = None, p12_path: str | None = None,
@@ -126,66 +149,90 @@ class VerifactuTransport(Transport):
     """
 
     name = "verifactu"
+    preset_transports = ("verifactu",)
+    default_preset = "verifactu"
+    production_urls = (ENDPOINTS["production"], ENDPOINTS["production_seal"])
+    sandbox_urls = (ENDPOINTS["test"], ENDPOINTS["test_seal"])
+    simulator_defaults: ClassVar[dict[str, Any]] = {"password": "simulator"}
 
     def __init__(self, config: TransportConfig, *,
                  client_factory: Callable[[], Any] | None = None):
         super().__init__(config)
         self._client_factory = client_factory
 
+        _ = self.endpoint  # un indirizzo che non va si dice qui, non al primo invio
+
     @property
     def endpoint(self) -> str:
-        if self.config.base_url:
-            return self.config.base_url
-        seal = bool(self.config.extra.get("seal"))
-        env = "test" if self.config.sandbox else "production"
-        return ENDPOINTS[f"{env}_seal" if seal else env]
+        given = (self.config.base_url or "").rstrip("/")
+        seal = "_seal" if self.config.extra.get("seal") else ""
+        live, test = ENDPOINTS["production" + seal], ENDPOINTS["test" + seal]
+        # Il preset passa l'host del certificato personale: con un sello vale
+        # l'altro dello stesso ambiente.
+        same_side = {ENDPOINTS["production"]: live, ENDPOINTS["test"]: test}
+        return str(self.route(same_side.get(given, given), live=live, test=test))
 
     def _client(self) -> Any:
         if self._client_factory is not None:
-            return self._client_factory()
-        from ._http import _import_httpx
+            return self._gate.guard(self._client_factory())
+        wire = self.wire
+        return wire.http(timeout=self.config.timeout,
+                         verify=True if wire.simulated else self._tls())
 
-        httpx = _import_httpx()
+    def _tls(self) -> ssl.SSLContext:
         extra = self.config.extra
-        ctx = client_ssl_context(
+        return client_ssl_context(
             p12=extra.get("p12"), p12_path=extra.get("p12_path"),
             passphrase=self.config.password, cert_file=extra.get("cert_file"),
             key_file=extra.get("key_file"))
-        return httpx.AsyncClient(verify=ctx, timeout=self.config.timeout)
 
     async def send(self, submission: bytes) -> SubmissionResponse:
         """POST one ``RegFactuSistemaFacturacion`` message and read the answer.
 
         :raises VerifactuFault: the AEAT refused the whole message (SOAP
-            Fault); ``retryable`` says whether to just send it again.
-        :raises ProviderError: the network failed or the answer is not SOAP —
-            the message may or may not have arrived: re-send the *same*
-            records (the AEAT answers a duplicate with its stored state).
+            Fault); ``retryable`` says whether to just send it again. When it
+            is the certificate, it is also a
+            :class:`~einvoice.errors.CredentialsRejected`.
+        :raises ProviderUnreachable: niente è partito.
+        :raises OutcomeUnknown: the message may or may not have arrived:
+            re-send the *same* records (the AEAT answers a duplicate with its
+            stored state, and :meth:`transmit` reads it as accepted).
         """
-        body = soap_envelope(submission)
         headers = {"Content-Type": "text/xml; charset=utf-8", "SOAPAction": '""'}
         client = self._client()
         try:
             async with client:
-                response = await client.post(self.endpoint, content=body, headers=headers)
-        except Exception as exc:
-            raise ProviderError(f"VERI*FACTU: errore di rete verso {self.endpoint}: {exc}",
-                                status="error", raw={"retryable": True}) from exc
-        text = response.content
-        if response.status_code >= 400 and b"Fault" not in text:
-            raise ProviderError(
-                f"VERI*FACTU: HTTP {response.status_code} da {self.endpoint}",
-                status="error",
-                raw={"status_code": response.status_code, "body": text[:1000].decode("utf-8", "replace"),
-                     "retryable": response.status_code >= 500})
-        return parse_response(text)
+                response = await request("POST", self.endpoint, headers=headers, client=client,
+                                         content=soap_envelope(submission), keep=_soap_fault)
+        except ProviderError as exc:
+            # Anche con l'esito sconosciuto gli stessi registri si rimandano.
+            exc.raw["retryable"] = (exc.retryable or isinstance(exc, OutcomeUnknown)
+                                    or exc.raw.get("status_code", 0) >= 500)
+            if "status_code" not in exc.raw:
+                exc.args = (f"VERI*FACTU: errore di rete verso {self.endpoint}. {exc}",)
+            raise
+        try:
+            return parse_response(response.content)
+        except VerifactuFault as fault:
+            if fault.code in _CERTIFICATE_FAULTS:
+                raise CertificateRefused(str(fault), code=fault.code, retryable=False, raw=fault.raw) from None
+            raise
+        except ValidationError as exc:
+            # «Dati non validi» vorrebbe dire che niente è partito: qui il
+            # messaggio è arrivato e la risposta non si legge.
+            raise OutcomeUnknown(
+                f"VERI*FACTU: risposta HTTP {response.status_code} non leggibile da {self.endpoint}. Il "
+                "messaggio potrebbe essere stato registrato: rimandare gli stessi registri.",
+                raw={"status_code": response.status_code, "retryable": True,
+                     "body": response.content[:1000].decode("utf-8", "replace")}) from exc
 
     async def transmit(self, rendered: RenderedDocument, invoice: Invoice) -> SubmissionResult:
         """Send a message rendered by :class:`~einvoice.verifactu.VerifactuRenderer`.
 
         The status is the record's: ``accepted`` for Correcto and
         AceptadoConErrores (the message says which, and ``raw`` carries the
-        whole answer), ``rejected`` for Incorrecto.
+        whole answer), ``rejected`` for Incorrecto. Un registro che l'AEAT ha
+        già, valido (codice 3000), è ``accepted``: è quello mandato prima.
         """
         if rendered.standard != "verifactu":
             raise ProviderConfigError(
@@ -193,10 +240,13 @@ class VerifactuTransport(Transport):
                 f"'{rendered.standard}': renderizzare con VerifactuRenderer")
         answer = await self.send(rendered.content)
         line = answer.records[0] if answer.records else None
-        status = STATUS_ACCEPTED if line is not None and line.accepted else STATUS_REJECTED
+        held = _held(line)
+        status = STATUS_ACCEPTED if held or (line is not None and line.accepted) else STATUS_REJECTED
         message = None
         if line is not None and line.error_code is not None:
             message = f"{line.status} [{line.error_code}] {line.error_description or ''}".strip()
+        if held:
+            message = f"Registro già presente all'AEAT, {line.duplicate_status if line else ''} [{_DUPLICATE}]"
         return SubmissionResult(
             transport=self.name, status=status, provider_id=answer.csv,
             filename=rendered.filename, message=message or answer.status,
@@ -204,9 +254,18 @@ class VerifactuTransport(Transport):
                  "csv": answer.csv,
                  "records": [{"number": r.invoice.number if r.invoice else None,
                               "status": r.status, "error_code": r.error_code,
-                              "error_description": r.error_description}
+                              "error_description": r.error_description,
+                              "duplicate_status": r.duplicate_status,
+                              "duplicate_request_id": r.duplicate_request_id}
                              for r in answer.records]},
         )
+
+    async def recover(self, rendered: RenderedDocument, invoice: Invoice, *,
+                      raw: dict | None = None) -> Recovery:
+        """L'AEAT riconosce un registro che ha già: si rimanda lo stesso."""
+        return Recovery.unknown(
+            "VERI*FACTU: rimandare gli stessi registri. L'AEAT risponde a un registro che ha già con lo "
+            f"stato registrato (codice {_DUPLICATE}) e non ne crea un secondo.", safe_to_resend=True)
 
     async def fetch_status(self, provider_id: str) -> TransportStatus:
         """VERI*FACTU answers synchronously: the outcome is in the answer to
@@ -215,3 +274,8 @@ class VerifactuTransport(Transport):
         return TransportStatus(
             transport=self.name, provider_id=provider_id, status=STATUS_UNKNOWN,
             message="VERI*FACTU risponde in modo sincrono: l'esito è nella risposta all'invio")
+
+
+def _soap_fault(response: Any) -> bool:
+    """Un ``Fault`` arriva con HTTP 500, ed è una risposta da leggere."""
+    return b"Fault" in response.content

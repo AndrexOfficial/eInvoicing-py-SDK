@@ -36,7 +36,7 @@ from einvoice import (
     refund,
     translate,
 )
-from einvoice.i18n import LOCALES
+from einvoice.i18n import LOCALES, number_marks
 from einvoice.mock import check_sdi_file
 
 SELLER = Party(name="Trattoria Da Mario Srl", vat_number="07643520567",
@@ -159,10 +159,12 @@ def test_deposits_round_trip_through_json():
 def test_the_deposit_receipt_says_what_it_is_in_every_language(locale):
     deposit = Deposit("C-4", DAY, "300", DepositKind.CONFIRMATORY, method="card", locale=locale)
     lines = deposit_lines(deposit, width=32)
-    text = "\n".join(lines)
-    assert translate("deposit.receipt_title", locale)[:32] in text
-    assert translate("receipt.not_fiscal", locale)[:32] in text
+    # Le parole intere: in russo e in maltese «non fiscale» occupa due righe.
+    text = " ".join(" ".join(lines).split())
+    assert translate("deposit.receipt_title", locale) in text
+    assert translate("receipt.not_fiscal", locale) in text
     assert all(len(line) <= 32 for line in lines)
-    assert any(line.endswith("300.00 EUR") for line in lines)
+    mark = number_marks(locale)[1]
+    assert any(line.endswith(f"300{mark}00 EUR") for line in lines)
     doubled = refund(deposit, number="R-1", date=EVENT, doubled=True)
-    assert any(line.endswith("600.00 EUR") for line in deposit_lines(doubled, locale=locale))
+    assert any(line.endswith(f"600{mark}00 EUR") for line in deposit_lines(doubled, locale=locale))

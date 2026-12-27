@@ -83,7 +83,30 @@ def test_a_rate_the_table_does_not_have_is_asked_for_not_guessed():
     with pytest.raises(ValidationError, match="non in tabella"):
         late_payment_rate(date(2023, 3, 1))
     with pytest.raises(ValidationError, match="non in tabella"):
-        late_payment_rate(date(2027, 2, 1), InterestBasis.LEGAL)
+        late_payment_rate(date(2028, 2, 1), InterestBasis.LEGAL)
+
+
+def test_the_2027_legal_rate_is_the_one_in_the_gazette():
+    """DM 14/12/2026, GU n. 291 del 15/12/2026: 3,40% dal 1° gennaio 2027. Un
+    privato in ritardo a cavallo d'anno paga due tassi, ognuno per i suoi giorni."""
+    assert late_payment_rate(date(2026, 12, 31), InterestBasis.LEGAL) == D("1.60")
+    assert late_payment_rate(date(2027, 1, 1), InterestBasis.LEGAL) == D("3.40")
+    interest = late_interest(D("1000"), date(2026, 12, 21), date(2027, 1, 10),
+                             basis=InterestBasis.LEGAL)
+    # 1000 × 1,60% × 10/365 = 0,44 · 1000 × 3,40% × 10/365 = 0,93
+    assert [(p.rate, p.days, p.amount) for p in interest.periods] == [
+        (D("1.60"), 10, D("0.44")), (D("3.40"), 10, D("0.93"))]
+
+
+def test_the_ecb_rate_of_2027_is_not_there_before_the_ministry_publishes_it():
+    """Il comunicato del primo semestre esce in Gazzetta a gennaio. Quando esce,
+    si aggiungono il valore e la fonte in ``payments.py`` e questa prova si
+    aggiorna: finché non c'è, il tasso si chiede."""
+    if (2027, 1) in ECB_REFERENCE_RATES:
+        assert "ecb:2027-1" in RATE_SOURCES
+        return
+    with pytest.raises(ValidationError, match=r"1° semestre 2027 non in tabella.*rate="):
+        late_payment_rate(date(2027, 1, 11))
 
 
 def test_every_rate_names_its_gazette_and_the_table_is_fresh():

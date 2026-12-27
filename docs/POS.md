@@ -123,8 +123,9 @@ dal totale. Il riepilogo che ne viene fuori è `daily_takings(…).register`: ve
 
 ## Cosa **non** c'è qui
 
-Nessun protocollo di stampante. I driver Epson ePOS-Print, Custom, la coda di
-stampa e la chiusura di cassa restano nel prodotto, che è l'unico a sapere
+Nessun protocollo di stampante. I comandi di Epson, RCH e Custom e la chiusura di
+cassa stanno in `einvoice.registers`, descritto in [REGISTERS.md](REGISTERS.md);
+la connessione e la coda di stampa restano nel prodotto, che è l'unico a sapere
 quale hardware ha in sala. Qui c'è solo ciò che è vero indipendentemente dal
 modello: la traduzione fra i due vocabolari, e le verifiche che dicono quando i
 due documenti stanno raccontando storie diverse.
@@ -141,6 +142,10 @@ doc = CommercialDocument(number="0002-0041", date=date.today(),
                          lines=[...], country="DE")
 print("\n".join(receipt_lines(doc, width=42)))
 ```
+
+Importi, quantità e aliquote hanno il segno decimale della lingua («12,20» in italiano,
+«12.20» in inglese). Una descrizione, un'intestazione o un piede più larghi del rotolo
+vanno a capo, e un articolo scontato mostra lo sconto sotto la sua riga.
 
 **Una cassa e una fattura arrotondano in versi opposti**, ed è la cosa che il
 modulo esiste per rendere esplicita. Il banco vende a prezzi *lordi*: il totale
@@ -160,7 +165,9 @@ receipt_invoice_total_drift — La fattura per queste stesse righe totalizzerebb
 netti di riga arrotondati.
 ```
 
-Gli altri rilievi: incassato meno del dovuto, codice lotteria malformato,
+Gli altri rilievi: incassato meno del dovuto, contanti dal limite di legge in su
+(`receipt_cash_limit`: 5.000 € in Italia dal 2023, art. 49 D.Lgs. 231/2007; lo dà
+`cash_limit(giorno)`), codice lotteria malformato,
 **codice lotteria su un incasso non interamente elettronico** (la lotteria
 degli scontrini vuole il cashless, e stamparlo su un pagamento in contanti
 promette al cliente una partecipazione che non ci sarà), documento dichiarato
@@ -239,7 +246,8 @@ einvoice pdf fattura.json -o fattura.pdf --logo logo.png --lang de
   sulla stessa vendita è il difetto da non introdurre.
 - **Lo scontrino PDF usa le stesse righe della termica**, non un secondo
   layout: comporne uno qui sarebbe il modo più veloce per farli divergere. La
-  pagina è larga come il rotolo e alta quanto serve.
+  pagina è larga come il rotolo e alta quanto serve. `document_pdf` con uno
+  scontrino solleva e rimanda a `receipt_pdf`.
 - **ReportLab è l'extra `[pdf]`**, come `cryptography` per la firma. Se manca,
   `PdfUnavailable` dice che è un problema di deploy e non un dato rotto: chi la
   cattura risponde «PDF non disponibile» e continua a emettere l'XML, che è la
@@ -317,13 +325,15 @@ from einvoice.devices import devices_for_country, terminals_for_country
 from einvoice.reference import fiscal_device_catalogue, pos_terminal_catalogue
 ```
 
-**Questo pacchetto non parla con nessuna stampante e con nessun terminale**, e
-non lo farà: il trasporto verso il ferro è locale, dipende dalla rete della
-sala, e va tenuto nel prodotto. Qui c'è l'anagrafica — chi produce cosa, che
-protocollo parla, come si collega, dove sta la documentazione — perché quella è
-la parte che non cambia da un prodotto all'altro. Nessuna voce dichiara di
-essere implementata: sarebbe una promessa che il pacchetto non può mantenere, e
-chi lo incorpora la leggerebbe come propria.
+Qui c'è l'anagrafica: chi produce cosa, che protocollo parla, come si collega,
+dove sta la documentazione. È la parte che non cambia da un prodotto all'altro.
+
+**I registratori si comandano dalla 0.13.0** con `einvoice.registers`
+([REGISTERS.md](REGISTERS.md)), e `register_maker` dice quali voci
+dell'elenco: il pacchetto scrive i comandi e legge le risposte, mentre il
+trasporto verso il ferro è locale, dipende dalla rete della sala, e resta nel
+prodotto. **Con i terminali di pagamento il pacchetto non parla**: nessuna di
+quelle voci dichiara di essere implementata.
 
 ### Dispositivi fiscali
 
@@ -334,11 +344,12 @@ italiano a un negozio tedesco.
 
 | Chiave | Produttore | Modelli | Protocollo | Collegamento | Mercati |
 |---|---|---|---|---|---|
-| `epson_rt` | Epson | FP-81II, FP-90III | ePOS-Print Fiscal XML (`/cgi-bin/fpmate.cgi`) — **pubblico** | LAN, USB, seriale | IT |
-| `custom_rt` | Custom S.p.A. | Q3X, KUBE II | XML fiscale Custom (SDK Custom4Innovation), TCP 9100 | LAN, USB | IT |
-| `rch_rt` | RCH | Print!F, ONDA, ABC | protocollo RCH (SDK del produttore) | LAN, seriale, USB | IT |
+| `epson_rt` | Epson | FP-81II, FP-90III | ePOS-Print Fiscal XML (`/cgi-bin/fpmate.cgi`) — **pubblico**; si comanda da qui | LAN, USB, seriale | IT |
+| `custom_rt` | Custom S.p.A. | Q3X, KUBE II, K3-F, K3-N, Q3X-F, KUBEX-F, JSMART, BIG PLUS, VKP80III-F (RT) | XML fiscale Custom (`/xml/printer.htm`); si comanda da qui | LAN, USB, seriale | IT |
+| `italretail_rt` | Italretail | PR2, PR3 | protocolli di Custom; si comanda da qui, dopo una prova con il tecnico | LAN, seriale | IT |
+| `rch_rt` | RCH | Print!F, ONDA, ABC, Print! RT, PRINT! 3.0 RT | protocollo RCH in XML (`/service.cgi`) — **pubblico** nell'edizione del 2019; si comanda da qui | LAN, seriale, USB | IT |
 | `ditron_rt` | Ditron | Quadra, Labo | protocollo Ditron (SDK) | LAN, seriale | IT |
-| `olivetti_rt` | Olivetti | Nettuna, Form 100 | protocollo Olivetti (SDK) | LAN, seriale, USB | IT |
+| `olivetti_rt` | Olivetti | Nettuna, Form 100 | ELA, o OliWeb in XML (`/oli_webservice.cgi`): la guida dai centri di assistenza | LAN, seriale, USB | IT |
 | `swissbit_tse` | Swissbit | TSE microSD, TSE USB | modulo TSE hardware | USB | DE |
 | `fiskaly_tse` | fiskaly | TSE cloud | REST — **pubblico** | cloud | DE, AT |
 | `escpos_generic` | Epson, Star, Citizen, Bixolon | TM-T20III, TM-T88VII, TM-m30III, TSP143III, CT-S310II, SRP-330II | ESC/POS (TCP 9100) — **pubblico** | LAN, USB, Bluetooth | EU |
@@ -507,12 +518,26 @@ TSE firma e non stampa) e `cash_drawer`.
 
 ### Il collegamento POS ↔ registratore
 
-In Italia è obbligatorio **dal 1° gennaio 2026**, in Grecia lo è già. Quali
-firmware lo supportino cambia da modello a modello e da mese a mese, quindi il
-catalogo **non lo dichiara per terminale**: sarebbe il campo che invecchia per
-primo e su cui qualcuno prenderebbe una decisione d'acquisto. La domanda
-«questo modello è già collegabile?» va fatta al fornitore; quella «il mio paese
-lo pretende?» ha una risposta qui:
+In Italia è obbligatorio **dal 1° gennaio 2026** (art. 2 c.3 D.Lgs. 127/2015; dal 2027
+art. 82 c.5 D.Lgs. 10/2026). Il collegamento è una **comunicazione** che l'esercente, o chi ha
+la delega, fa nel portale «Fatture e Corrispettivi»: abbina la matricola del registratore al
+terminal id del POS e al codice fiscale dell'acquirer, con l'indirizzo del negozio. Non
+servono cavi né un aggiornamento del registratore. Si registrano anche i POS virtuali e le
+app.
+
+| Caso | Termine |
+|---|---|
+| POS attivi a gennaio 2026 | entro 45 giorni dall'apertura della procedura |
+| POS nuovo, dismesso o passato a un altro registratore | dal 6 all'ultimo giorno del **secondo mese successivo**: marzo → dal 6 al 31 maggio |
+
+Fonti, lette il 26 dicembre 2026: provvedimento n. 424470 del 31 ottobre 2025
+([testo](https://www.agenziaentrate.gov.it/portale/documents/20143/9354005/provvedimento-del-31-ottobre-2025.pdf/ee343555-e60b-e78b-03ab-5ab834afcae8?t=1761926865602))
+e la [guida operativa](https://www.agenziaentrate.gov.it/portale/documents/d/guest/guidaoperativa_pos-rt)
+dell'Agenzia. Un gestionale può ricordare la scadenza quando si aggiunge un terminale: la
+comunicazione resta sul portale, e il pacchetto non la fa.
+
+In Grecia l'obbligo c'è già, con regole diverse. La domanda «il mio paese lo pretende?» ha
+una risposta qui:
 
 ```python
 device_regime("IT").pos_link_required   # True

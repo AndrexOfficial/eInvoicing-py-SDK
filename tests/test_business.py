@@ -76,6 +76,43 @@ def test_a_category_the_country_does_not_map_falls_to_the_standard_rate():
     assert palestra["supplies"][0]["rate"] == str(standard_rate("IT"))
 
 
+@pytest.mark.parametrize("country", ["NL", "BE", "LU", "AT", "SE", "PL"])
+def test_a_garage_does_not_take_the_reduced_rate_of_shoe_repairs(country):
+    """L'allegato III riduce le riparazioni di biciclette, scarpe, vestiti e
+    biancheria. Un'officina meccanica sta all'aliquota ordinaria."""
+    garage = business_profile(BusinessType.VEHICLE_REPAIR, country)
+    assert garage["supplies"][0]["rate"] == str(standard_rate(country))
+    assert rate_for(country, ProductCategory.REPAIR_SERVICES) < standard_rate(country)
+
+
+def test_in_ireland_the_reduced_rate_covers_every_repair():
+    """VATCA 2010, allegato 3, par. 20: ogni bene mobile, veicoli compresi."""
+    garage = business_profile(BusinessType.VEHICLE_REPAIR, "IE")
+    assert garage["supplies"][0]["rate"] == "13.5"
+
+
+@pytest.mark.parametrize("country", ["AT", "FR", "HR"])
+@pytest.mark.parametrize("business", [BusinessType.GYM, BusinessType.SPORTS_CLUB])
+def test_a_gym_is_not_a_ticket_to_a_match(business, country):
+    """In questi Paesi l'aliquota ridotta è per chi entra a vedere una gara."""
+    gym = business_profile(business, country)
+    assert gym["supplies"][0]["rate"] == str(standard_rate(country))
+
+
+@pytest.mark.parametrize(("country", "rate"), [
+    ("NL", "9"), ("BE", "6"), ("IE", "9"), ("SE", "6"), ("FI", "13.5"), ("SK", "5"),
+    ("GR", "13"), ("MT", "7"),
+])
+def test_where_the_use_of_the_facilities_is_reduced_the_gym_follows(country, rate):
+    assert business_profile(BusinessType.GYM, country)["supplies"][0]["rate"] == rate
+
+
+def test_a_dutch_campsite_keeps_the_rate_hotels_lost():
+    """Dal 1° gennaio 2026 l'alloggio è al 21%, i campeggi restano al 9%."""
+    assert business_profile(BusinessType.HOTEL, "NL")["supplies"][0]["rate"] == "21"
+    assert business_profile(BusinessType.CAMPSITE, "NL")["supplies"][0]["rate"] == "9"
+
+
 def test_an_exempt_activity_has_no_rate_and_says_why():
     medico = business_profile(BusinessType.MEDICAL_PRACTICE, "IT")
     cura = medico["supplies"][0]

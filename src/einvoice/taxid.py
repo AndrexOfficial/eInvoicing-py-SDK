@@ -27,9 +27,11 @@ number is far worse than accepting a typo.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 
 __all__ = [
+    "ascii_code",
     "normalize_tax_id",
     "validate_tax_id_full",
     "validation_level",
@@ -51,6 +53,30 @@ _CH_SUFFIX = re.compile(r"(MWST|TVA|IVA|VAT)$")
 _MIN_BARE_LENGTH = {"FR": 11}
 
 
+def ascii_code(value: str) -> str:
+    """``value`` with the digits, the capitals and the dashes of ASCII.
+
+    A Japanese keyboard types «１２３» and an Arabic one «١٢٣»; a number copied from
+    a chat brings along marks nobody sees. To Python they are digits like the others,
+    to whoever receives the file they are not. What has no ASCII form stays as it is,
+    for the checks to refuse.
+    """
+    if value.isascii():
+        return value
+    out: list[str] = []
+    for ch in value:
+        category = unicodedata.category(ch)
+        if category == "Nd":
+            out.append(str(unicodedata.digit(ch)))
+        elif category == "Pd":
+            out.append("-")
+        elif "\uff01" <= ch <= "\uff5e":        # the full-width forms of ASCII
+            out.append(chr(ord(ch) - 0xFEE0))
+        elif category != "Cf":                  # marks with no shape of their own
+            out.append(ch)
+    return "".join(out)
+
+
 def normalize_tax_id(country_code: str, value: str | None) -> str:
     """Strip decoration and any country prefix, upper-case the rest.
 
@@ -61,7 +87,7 @@ def normalize_tax_id(country_code: str, value: str | None) -> str:
     """
     if not value:
         return ""
-    v = _NOISE.sub("", value).upper()
+    v = _NOISE.sub("", ascii_code(value)).upper()
     country = (country_code or "").upper()
     if country == "CH":
         v = _CH_SUFFIX.sub("", v)
@@ -392,7 +418,7 @@ def validate_codice_fiscale(value: str | None) -> bool:
     """
     if not value:
         return False
-    cf = _NOISE.sub("", value).upper()
+    cf = _NOISE.sub("", ascii_code(value)).upper()
     if len(cf) == 11:
         return cf.isdigit() and _it(cf)
     if len(cf) != 16 or _CF_PERSON.fullmatch(cf) is None:

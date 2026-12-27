@@ -1,0 +1,30 @@
+name: Un'aliquota, un obbligo o la scheda di un fornitore non è più vera
+description: Un dato è cambiato nella legge o nella documentazione di un fornitore.
+labels: ["dati"]
+body:
+  - type: input
+    id: what
+    attributes:
+      label: Quale dato
+      placeholder: "FI, aliquota ridotta; oppure il preset «edicom»"
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: Che cosa dice oggi il pacchetto, e che cosa dovrebbe dire
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Fonte ufficiale
+      description: La legge, l'amministrazione, o la documentazione pubblica del fornitore. Un articolo di giornale non basta.
+      placeholder: https://
+    validations:
+      required: true
+  - type: input
+    id: since
+    attributes:
+      label: Da quando vale
+      placeholder: AAAA-MM-GG

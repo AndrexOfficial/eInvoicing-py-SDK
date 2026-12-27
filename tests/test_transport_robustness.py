@@ -15,14 +15,14 @@ import httpx
 import pytest
 
 from einvoice.enums import NotificationType
-from einvoice.errors import ProviderConfigError, ProviderError
+from einvoice.errors import OutcomeUnknown, ProviderConfigError, ProviderError
 from einvoice.formats.base import RenderedDocument
 from einvoice.mock.model import Finding
 from einvoice.mock.sdi import build_receipt
 from einvoice.signer import extract_p7m, is_p7m, sign_cades, unwrap_signed_file
 from einvoice.transport import TransportConfig, _http, get_transport
+from einvoice.transport._tokens import forget_tokens
 from einvoice.transport.aruba import ArubaTransport
-from einvoice.transport.fattureincloud import FattureInCloudTransport
 
 XML = b"<?xml version='1.0'?><p:FatturaElettronica xmlns:p='x'/>"
 FILENAME = "IT01234567897_00001.xml"
@@ -32,12 +32,18 @@ class _NoInvoice:
     def validate(self):
         return None
 
-    # FattureInCloudTransport maps the model: give it the little it reads.
-    buyer = None
 
 
 def _rendered(filename=FILENAME, content=XML):
     return RenderedDocument(standard="fatturapa", content=content, mime="application/xml", filename=filename)
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_tokens():
+    """I token vivono nel processo: una prova non deve usare quello di un'altra."""
+    forget_tokens()
+    yield
+    forget_tokens()
 
 
 @pytest.fixture
@@ -130,7 +136,8 @@ def test_redirects_are_not_followed(wire):
     seen, routes = wire
     routes.append(httpx.Response(302, headers={"Location": "https://elsewhere.example/"}))
 
-    asyncio.run(_http.request_json("POST", "https://x/upload", json={}))
+    with pytest.raises(OutcomeUnknown, match="un redirect non si segue"):
+        asyncio.run(_http.request_json("POST", "https://x/upload", json={}))
     assert len(seen) == 1
 
 
@@ -227,7 +234,7 @@ def test_aruba_renews_an_expired_token_before_calling(wire, monkeypatch):
     routes.extend([_token("tok-1", expires_in=1800), ok, _token("tok-2"), ok])
     transport = _aruba()
     asyncio.run(transport.fetch_status("a"))
-    transport._expires_at = 0          # thirty minutes later
+    transport._shelf.token.expires_at = 0          # thirty minutes later
 
     asyncio.run(transport.fetch_status("a"))
 
@@ -277,30 +284,14 @@ def test_aruba_simulator_only_exists_in_demo(wire):
         asyncio.run(live.simulate_sdi_notification("IT01_x.xml", "RC"))
 
 
-# ── Fatture in Cloud: created is not sent ───────────────────────────────────
-
-
-def test_fic_reports_a_failed_hand_off_to_sdi_instead_of_success(wire, monkeypatch):
-    seen, routes = wire
-    routes.extend([httpx.Response(200, json={"data": {"id": 42}}), httpx.Response(500, text="errore SdI")])
-    transport = FattureInCloudTransport(TransportConfig(name="fattureincloud", api_key="k", company_id="7"))
-    monkeypatch.setattr(transport, "_payload", lambda invoice: {"data": {}})
-
-    result = asyncio.run(transport.transmit(_rendered(), _NoInvoice()))
-
-    assert result.status == "error"
-    assert result.provider_id == "42", "the document exists: its id must not be lost"
-    assert "send_existing" in result.message and "inviato a SdI" not in result.message
-    assert seen[1].url.path == "/c/7/issued_documents/42/e_invoice/send"
-
-
 # ── the configurable hub ────────────────────────────────────────────────────
 
 
 def test_a_document_id_cannot_walk_the_status_path(wire):
     seen, routes = wire
     routes.append(httpx.Response(200, json={"status": "sent"}))
-    hub = get_transport("hub", TransportConfig(name="hub", base_url="https://hub.example/api", api_key="k"))
+    hub = get_transport("hub", TransportConfig(name="hub", base_url="https://hub.example/api", api_key="k",
+                                               environment="production"))
 
     asyncio.run(hub.fetch_status("../admin"))
 
@@ -378,7 +369,8 @@ def test_hub_reads_the_outcomes_of_the_pa_flow(reported, ntype, positive, status
     from einvoice.enums import InvoiceState
     from einvoice.lifecycle import Lifecycle
 
-    hub = get_transport("hub", TransportConfig(name="hub", base_url="https://hub.example", api_key="k"))
+    hub = get_transport("hub", TransportConfig(name="hub", base_url="https://hub.example", api_key="k",
+                                               environment="production"))
     notification = hub.parse_notification({"esito": reported, "identificativoSdi": "9"})
 
     assert (notification.type, notification.positive) == (ntype, positive)

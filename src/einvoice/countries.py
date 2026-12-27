@@ -45,9 +45,10 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+from .deadlines import IMMEDIATE_INVOICE_DAYS
 from .errors import ValidationError
 from .rates import COUNTRY_RATES, ProductCategory, categories_for, rate_for, rates_for
-from .taxid import normalize_tax_id, validate_tax_id_full, validation_level
+from .taxid import ascii_code, normalize_tax_id, validate_tax_id_full, validation_level
 
 if TYPE_CHECKING:  # pragma: no cover
     from .formats.base import InvoiceRenderer
@@ -63,7 +64,11 @@ __all__ = [
 
 #: When the regulatory fields in this module were last reviewed. Surfaced by
 #: the CLI (``einvoice countries``) so nobody mistakes stale policy for fact.
-MANDATES_VERIFIED_AS_OF = date(2026, 8, 24)
+#: The EU states were read on the «2026 eInvoicing Country Factsheets» of the
+#: European Commission (updated September–October 2026), and on national law or
+#: the tax authority's site where a note names it. The addresses are in
+#: ``docs/COUNTRIES.md``.
+MANDATES_VERIFIED_AS_OF = date(2026, 12, 26)
 
 # ── CIUS / customization identifiers ────────────────────────────────────────
 # The CustomizationID is what tells a receiver which rule set the document
@@ -166,14 +171,15 @@ EU_OSS_THRESHOLD = Decimal("10000")
 _FISCAL_RULES: dict[str, FiscalRules] = {
     "IT": FiscalRules(
         retention_years=10, simplified_invoice_threshold=Decimal("400"),
-        issue_deadline_days=12, domestic_reverse_charge=True,
+        issue_deadline_days=IMMEDIATE_INVOICE_DAYS, domestic_reverse_charge=True,
         notes="Fattura immediata entro 12 giorni; differita entro il 15 del mese "
               "successivo (TD24). Conservazione a norma decennale. Reverse charge "
               "interno per edilizia, rottami, elettronica (Natura N6.x)."),
     "DE": FiscalRules(
-        retention_years=10, simplified_invoice_threshold=Decimal("250"),
+        retention_years=8, simplified_invoice_threshold=Decimal("250"),
         issue_deadline_days=180, domestic_reverse_charge=True,
         notes="Kleinbetragsrechnung fino a 250 €. Rechnung entro 6 mesi. "
+              "Conservazione 8 anni dal 2025 (§ 14b UStG), prima 10. "
               "§13b UStG per costruzioni e alcuni beni."),
     "FR": FiscalRules(
         retention_years=10, simplified_invoice_threshold=Decimal("150"),
@@ -214,7 +220,9 @@ _FISCAL_RULES: dict[str, FiscalRules] = {
     "HU": FiscalRules(retention_years=8,
                       notes="Reporting NAV RTIR in tempo reale, separato dalla fattura."),
     "RO": FiscalRules(retention_years=10,
-                      notes="e-Factura obbligatoria; trasmissione entro 5 giorni."),
+                      notes="e-Factura obbligatoria; trasmissione entro 5 giorni "
+                            "lavorativi dall'emissione (OUG 120/2021 art. 10 c. 7, "
+                            "modificata dalla OUG 89/2025, dal 2026-01-01)."),
     "GR": FiscalRules(retention_years=5, notes="Reporting myDATA obbligatorio."),
     "SI": FiscalRules(retention_years=10),
     "SK": FiscalRules(retention_years=10),
@@ -247,9 +255,12 @@ class EInvoicingRegime:
     #: ``peppol`` | ``sdi`` | ``ksef`` | ``chorus`` | ``facturae`` | ``efactura``
     #: | ``mydata`` | ``rtir`` | ``none``. The dominant national channel.
     network: str = "peppol"
-    #: ``mandatory`` | ``voluntary`` | ``none``
+    #: ``mandatory`` | ``voluntary`` | ``none``. The obligation of the
+    #: **supplier**: every EU contracting authority must accept an EN 16931
+    #: invoice anyway (Directive 2014/55/EU, art. 7).
     b2g: str = "voluntary"
-    #: ``mandatory`` | ``phased`` | ``voluntary`` | ``none``
+    #: ``mandatory`` | ``phased`` | ``voluntary`` | ``none``. What the law asks
+    #: today; an obligation that starts later is in :attr:`notes`.
     b2b: str = "voluntary"
     #: CustomizationID a domestic document should declare, when it differs from
     #: plain Peppol BIS.
@@ -273,6 +284,12 @@ class EInvoicingRegime:
 
 @dataclass(frozen=True)
 class CountryProfile:
+    """Un paese: formato e rete delle fatture, partita IVA, aliquote, obblighi.
+
+    Si ottiene con :func:`profile_for`. Un paese senza regole scritte qui riceve un
+    profilo generico, che produce comunque un documento EN 16931.
+    """
+
     code: str
     name: str
     default_standard: str = "ubl"       # renderer key for a domestic seller
@@ -363,8 +380,7 @@ class CountryProfile:
         if (invoice.seller.vat_number and own_seller
                 and not self.validate_tax_id(invoice.seller.vat_number)):
             raise ValidationError(
-                f"Cedente/Prestatore: {self.tax_id_label} '{invoice.seller.vat_number}' "
-                f"non valida per {self.code}"
+                f"Cedente/Prestatore: {self.tax_id_label} non valida per {self.code}"
             )
         if seller_id is None:
             raise ValidationError("Cedente/Prestatore: identificativo fiscale mancante")
@@ -378,10 +394,10 @@ class CountryProfile:
     def advisories(self, invoice: Invoice) -> list[str]:
         """Non-fatal findings for :meth:`~einvoice.models.Invoice.check`."""
         out: list[str] = []
-        for ln in invoice.lines:
+        for number, ln in enumerate(invoice.lines, start=1):
             if not self.is_known_vat_rate(ln.vat_rate):
                 out.append(
-                    f"Riga '{ln.description}': aliquota {ln.vat_rate}% non è fra quelle "
+                    f"Riga {number}: aliquota {ln.vat_rate}% non è fra quelle "
                     f"note per {self.code} ({', '.join(self.vat_rates)}) — "
                     "verificare che non sia un errore di battitura"
                 )
@@ -408,8 +424,8 @@ class CountryProfile:
             invoice.buyer.country_code
         ).validate_tax_id(invoice.buyer.vat_number):
             out.append(
-                f"Cessionario/Committente: {invoice.buyer.vat_number} non supera la "
-                f"validazione per {invoice.buyer.country_code}"
+                "Cessionario/Committente: la partita IVA non supera la validazione per "
+                f"{invoice.buyer.country_code}"
             )
         return out
 
@@ -441,25 +457,21 @@ class _ItalyProfile(CountryProfile):
         for role, party in (("Cedente/Prestatore", invoice.seller),
                             ("Cessionario/Committente", invoice.buyer)):
             a = party.address
-            if a and a.country == "IT" and not (
-                len(a.postcode) == 5 and a.postcode.isdigit()
-            ):
-                raise ValidationError(f"{role}: CAP '{a.postcode}' non valido (5 cifre)")
+            if a and a.country == "IT" and not re.fullmatch("[0-9]{5}", ascii_code(a.postcode)):
+                raise ValidationError(f"{role}: CAP non valido (5 cifre)")
         doc_type = invoice.document_type.value
-        for ln in invoice.lines:
+        for number, ln in enumerate(invoice.lines, start=1):
             if ln.vat_rate == 0 and ln.nature is None:
-                raise ValidationError(
-                    f"Riga '{ln.description}': aliquota 0 richiede una Natura IVA"
-                )
+                raise ValidationError(f"Riga {number}: aliquota 0 richiede una Natura IVA")
             # 00401: TD16 is the one exception — the buyer integrating a
             # reverse-charge invoice repeats the supplier's N6 code beside
             # the rate it applies (Guida alla compilazione v1.10, TD16).
             if ln.vat_rate > 0 and ln.nature is not None and doc_type != "TD16":
                 raise ValidationError(
-                    f"Riga '{ln.description}': Natura e aliquota > 0 sono mutuamente esclusive "
+                    f"Riga {number}: Natura e aliquota > 0 sono mutuamente esclusive "
                     "(SdI scarta con codice 00401; solo il TD16 le ammette insieme)"
                 )
-            self._check_percentage(ln.vat_rate, f"Riga '{ln.description}'")
+            self._check_percentage(ln.vat_rate, f"Riga {number}")
         self._validate_funds(invoice)
         self._validate_sdi_content(invoice)
 
@@ -518,18 +530,27 @@ class _ItalyProfile(CountryProfile):
         out.extend(self._legal_reference_advisories(invoice))
         return out
 
-    #: The two decrees the testi unici replace from 1 January 2027, as they are
-    #: written in a reference («DPR 633/72», «D.P.R. 26 ottobre 1972, n. 633»,
-    #: «DPR 642/1972»), and the testi unici that replace them.
-    _REPEALED_DECREE = re.compile(r"\b(?:633|642)\s*/\s*(?:19)?72\b|\bn\.\s*(?:633|642)\b")
-    _TESTO_UNICO = re.compile(r"\b10\s*/\s*2026\b|\b123\s*/\s*2025\b|testo unico", re.I)
+    #: The laws the testi unici replace from 1 January 2027, as they are written
+    #: in a reference («DPR 633/72», «D.P.R. 26 ottobre 1972, n. 633», «L.
+    #: 190/2014»): the pattern, the name for the message, where the rule is now.
+    _REPEALED_LAWS = (
+        (re.compile(r"\b(?:633|642)\s*/\s*(?:19)?72\b|\bn\.\s*(?:633|642)\b"),
+         "il DPR 633/72 o 642/72", "IVA: D.Lgs. 10/2026; bollo: D.Lgs. 123/2025"),
+        (re.compile(r"\b331\s*/\s*(?:19)?93\b|\b41\s*/\s*(?:19)?95\b"),
+         "il DL 331/93 o il DL 41/95", "IVA: D.Lgs. 10/2026"),
+        (re.compile(r"\b190\s*/\s*(?:20)?14\b|\bn\.\s*190\b"),
+         "la L. 190/2014 (regime forfetario)", "redditi: D.Lgs. 117/2026, artt. 232-243"),
+    )
+    _TESTO_UNICO = re.compile(
+        r"\b(?:10|117)\s*/\s*2026\b|\b123\s*/\s*2025\b|testo unico", re.I)
 
     def _legal_reference_advisories(self, invoice: Invoice) -> list[Advisory]:
         """``legal_reference_repealed``: a reference the caller wrote that cites
-        the DPR 633/72 or 642/72 on a document dated from 1 January 2027.
+        a law of :attr:`_REPEALED_LAWS` on a document dated from 1 January 2027.
 
-        Both are repealed from that day (D.Lgs. 10/2026, art. 170; D.Lgs.
-        123/2025, art. 204) and the testi unici apply (art. 171; art. 205). The
+        They are repealed from that day (D.Lgs. 10/2026, art. 170; D.Lgs.
+        123/2025, art. 204; D.Lgs. 117/2026, art. 376) and the testi unici apply
+        (art. 171; art. 205; art. 377). The
         package's own default texts follow the date by themselves; a text a
         host stored — «Esente art. 10 n. 18 DPR 633/72» — is written as it is,
         and this is the reminder. Never blocking: SdI does not read the text,
@@ -544,22 +565,23 @@ class _ItalyProfile(CountryProfile):
             return []
         out: list[Advisory] = []
         seen: set[str] = set()
-        for ln in invoice.lines:
+        for number, ln in enumerate(invoice.lines, start=1):
             text = (ln.exemption_reason or "").strip()
             # The package's own default is rewritten by the renderer itself.
             if (not text or text in seen or ln.nature is None
                     or _same_text(text, ln.nature.default_exemption_reason)):
                 continue
             seen.add(text)
-            if self._REPEALED_DECREE.search(text) and not self._TESTO_UNICO.search(text):
+            law = next((law for law in self._REPEALED_LAWS if law[0].search(text)), None)
+            if law is not None and not self._TESTO_UNICO.search(text):
                 out.append(Advisory(
                     "legal_reference_repealed",
-                    f"Riga '{ln.description}': il riferimento normativo «{text}» cita il DPR "
-                    f"633/72 o 642/72, i cui articoli sono abrogati dal "
-                    f"{TESTO_UNICO_IVA_FROM:%d/%m/%Y} e ripresi dai testi unici (IVA: D.Lgs. "
-                    "10/2026; bollo: D.Lgs. 123/2025). Ogni articolo del testo unico indica "
-                    "nel titolo la norma che riprende; lasciando vuoto exemption_reason il "
-                    f"pacchetto scrive {ln.nature.testo_unico_reason!r}."))
+                    f"Riga {number}: il riferimento normativo (exemption_reason) cita "
+                    f"{law[1]}, i cui articoli sono abrogati dal "
+                    f"{TESTO_UNICO_IVA_FROM:%d/%m/%Y} e ripresi dai testi unici ({law[2]}). "
+                    "Ogni articolo del testo unico indica nel titolo la norma che riprende; "
+                    "lasciando vuoto exemption_reason il pacchetto scrive "
+                    f"{ln.nature.testo_unico_reason!r}."))
         return out
 
     #: TipoDocumento for which SdI refuses a seller equal to the buyer (00471,
@@ -634,7 +656,7 @@ class _ItalyProfile(CountryProfile):
         """The SdI content checks this package can reproduce before sending.
 
         Each one is a *scarto* — a rejected file — with its code from the
-        official list («Elenco dei controlli», v1.8), so failing here costs a
+        official list («Elenco controlli», 2.1), so failing here costs a
         form error instead of a round trip to SdI and a notice days later.
         """
         # 2.1.1.4 <Numero>: String20 (Basic Latin), and 00425 — at least one
@@ -716,7 +738,7 @@ class _ItalyProfile(CountryProfile):
         # 00330: the PEC boxes of SdI itself cannot be a recipient.
         if pec and pec.strip().lower().rsplit("@", 1)[-1] == "pec.fatturapa.it":
             raise ValidationError(
-                f"PECDestinatario '{pec}': è una casella del Sistema di Interscambio "
+                "PECDestinatario: è una casella del Sistema di Interscambio "
                 "(sdixx@pec.fatturapa.it), non un destinatario (SdI scarta con codice 00330)")
         # 00474: an autofattura per splafonamento exists to add VAT.
         if doc_type == "TD21" and any(ln.vat_rate == 0 for ln in invoice.lines):
@@ -741,10 +763,10 @@ class _NoVatNatureProfile(CountryProfile):
 
     def validate_invoice(self, invoice: Invoice) -> None:
         super().validate_invoice(invoice)
-        for ln in invoice.lines:
+        for number, ln in enumerate(invoice.lines, start=1):
             if ln.nature is not None:
                 raise ValidationError(
-                    f"Riga '{ln.description}': le Nature IVA italiane non si applicano "
+                    f"Riga {number}: le Nature IVA italiane non si applicano "
                     f"a un venditore {self.code} (usare aliquota 0 per le righe esenti)"
                 )
 
@@ -813,6 +835,13 @@ _TAX_ID_LABELS: dict[str, str] = {
 }
 
 
+def _accepted_only(notes: str = "", network: str = "peppol") -> EInvoicingRegime:
+    """Where the public sector must accept the invoice and nobody must send it."""
+    text = ("B2G: le amministrazioni devono accettare la fattura EN 16931, chi vende "
+            "non è obbligato a mandarla.")
+    return EInvoicingRegime(network=network, b2g="voluntary", notes=f"{text} {notes}".strip())
+
+
 def _eu(code: str, currency: str = "EUR", *, regime: EInvoicingRegime | None = None,
         **kw) -> CountryProfile:
     return CountryProfile(
@@ -837,17 +866,24 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
         regime=EInvoicingRegime(
             network="sdi", b2g="mandatory", b2b="mandatory",
             notes="SdI obbligatorio B2B e B2G; dal 2024 anche per i forfettari. "
-                  "Peppol BIS resta usabile per l'estero.",
+                  "Peppol BIS resta usabile per l'estero. L'autorizzazione del "
+                  "Consiglio UE all'obbligo vale fino al 2027-12-31 (decisione "
+                  "(UE) 2024/3150).",
         ),
         notes="FatturaPA/SdI obbligatoria; UBL per Peppol B2G/estero.",
     ),
 
     # ── EU-27 ─────────────────────────────────────────────────────────
-    "AT": _eu("AT"),
+    "AT": _eu("AT", regime=EInvoicingRegime(
+        b2g="mandatory", notes="B2G obbligatorio verso l'amministrazione federale. "
+                               "B2B volontario.")),
     "BE": _eu("BE", regime=EInvoicingRegime(
         b2g="mandatory", b2b="mandatory",
-        notes="B2B obbligatorio dal 2026-01-01 via Peppol (legge 2024).")),
-    "BG": _eu("BG", "BGN"),
+        notes="B2B obbligatorio dal 2026-01-01 via Peppol fra soggetti IVA "
+              "(legge del 6 febbraio 2024).")),
+    "BG": _eu("BG", regime=_accepted_only(
+        "B2B volontario: una legge è in preparazione, con il sistema nazionale "
+        "previsto entro la fine del 2029. Euro dal 2026-01-01.")),
     "HR": _eu("HR", regime=EInvoicingRegime(
         b2g="mandatory", b2b="mandatory",
         national_format="EN 16931 con le estensioni croate (specifica eRačun)",
@@ -857,41 +893,73 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
               "16931 con le estensioni croate, che questo pacchetto non scrive: "
               "un access point non accetta un eRačun che ne è privo. "
               "(Verificato sul sito della Porezna uprava il 2026-12-04.)")),
-    "CY": _eu("CY"),
-    "CZ": _eu("CZ", "CZK"),
+    "CY": _eu("CY", regime=_accepted_only()),
+    "CZ": _eu("CZ", "CZK", regime=_accepted_only()),
     "DK": _eu("DK", "DKK", regime=EInvoicingRegime(
         b2g="mandatory", notes="B2G via NemHandel/Peppol; obblighi di "
-                               "contabilità digitale in fasi (bogføringsloven).")),
-    "EE": _eu("EE"),
-    "FI": _eu("FI"),
+                               "contabilità digitale in fasi (bogføringsloven). "
+                               "OIOUBL esce entro il 2029 a favore di NemHandel "
+                               "BIS 4, basato su Peppol.")),
+    "EE": _eu("EE", regime=EInvoicingRegime(
+        b2g="mandatory",
+        notes="Decide chi compra: dal luglio 2025 chi è registrato nel registro "
+              "delle imprese come destinatario di fatture elettroniche ha diritto a "
+              "riceverle in EN 16931, amministrazione o impresa che sia.")),
+    "FI": _eu("FI", regime=EInvoicingRegime(
+        b2g="mandatory",
+        notes="B2B volontario, ma un'impresa sopra 10.000 € di fatturato può "
+              "pretendere la fattura elettronica dai fornitori (legge 241/2019).")),
     "FR": _eu("FR", regime=EInvoicingRegime(
         network="chorus", b2g="mandatory", b2b="phased",
-        notes="B2G via Chorus Pro. Riforma B2B: ricezione obbligatoria per tutti "
-              "dal 2026-09, emissione in fasi 2026-09 / 2027-09. Formati ammessi: "
-              "Factur-X (CII), UBL, CII — vedi il renderer 'cii'.")),
+        notes="B2G via Chorus Pro. B2B fra soggetti IVA francesi: dal 2026-09-01 "
+              "ricezione per tutti ed emissione per grandi e medie imprese, dal "
+              "2027-09-01 emissione anche per piccole e micro (loi 2023-1322, art. "
+              "91), attraverso una piattaforma autorizzata («plateforme agréée»). "
+              "Formati ammessi: Factur-X (CII), UBL, CII — vedi il renderer 'cii'.")),
     "DE": _eu("DE", regime=EInvoicingRegime(
         b2g="mandatory", b2b="phased", customization=XRECHNUNG_CUSTOMIZATION,
         notes="B2G: XRechnung obbligatoria. B2B: ricezione obbligatoria dal "
-              "2025-01-01, emissione in fasi fino al 2028. XRechnung e "
-              "ZUGFeRD/Factur-X (CII) sono entrambi ammessi.")),
+              "2025-01-01. Emissione (§ 27 Abs. 38 UStG): carta e altri formati "
+              "ammessi per le operazioni fino al 2026-12-31; per quelle del 2027 "
+              "solo a chi nell'anno prima non ha superato 800.000 € di fatturato, "
+              "o con un EDI concordato; dal 2028-01-01 obbligo per tutti. XRechnung "
+              "e ZUGFeRD/Factur-X (CII) sono entrambi ammessi.")),
     "GR": _eu("GR", regime=EInvoicingRegime(
-        network="mydata", b2g="mandatory", b2b="phased",
-        notes="Reporting myDATA obbligatorio; e-invoicing B2B in introduzione "
-              "graduale. Prefisso VIES 'EL' gestito automaticamente.")),
+        network="mydata", b2g="mandatory", b2b="mandatory",
+        notes="B2B obbligatorio fra imprese greche e verso Paesi terzi: dal "
+              "2026-03-02 per chi supera 1 milione di euro di ricavi, dal 2026-10-01 "
+              "per gli altri (scheda della Commissione; fonti secondarie riportano "
+              "un rinvio della seconda fase al 2026-11-02, da controllare su "
+              "aade.gr). Passa da un fornitore certificato, che trasmette a myDATA: "
+              "questo pacchetto non lo fa. Prefisso VIES 'EL' gestito "
+              "automaticamente.")),
     "HU": _eu("HU", "HUF", regime=EInvoicingRegime(
-        network="rtir", b2g="mandatory", b2b="voluntary",
-        notes="Nessun obbligo di e-invoice, ma reporting NAV RTIR in tempo "
+        network="rtir", b2g="voluntary", b2b="voluntary",
+        notes="Nessun obbligo generale di e-invoice (sì per elettricità e gas); le "
+              "amministrazioni devono accettarla. Reporting NAV RTIR in tempo "
               "reale obbligatorio: è un adempimento separato da questo pacchetto.")),
-    "IE": _eu("IE"),
-    "LV": _eu("LV"),
-    "LT": _eu("LT"),
-    "LU": _eu("LU"),
-    "MT": _eu("MT"),
+    "IE": _eu("IE", regime=_accepted_only(
+        "B2B fra imprese irlandesi, in programma: dal 2028-11-01 ricezione per tutti "
+        "ed emissione per le grandi imprese; dal 2029-11-01 gli scambi UE.")),
+    "LV": _eu("LV", regime=EInvoicingRegime(
+        b2g="mandatory",
+        notes="B2G obbligatorio dal 2025-01-01. B2B obbligatorio dal 2028-01-01 "
+              "(legge sulla contabilità, modifiche del 5 giugno 2025).")),
+    "LT": _eu("LT", regime=EInvoicingRegime(
+        b2g="mandatory", notes="B2G obbligatorio, via SABIS. B2B volontario; "
+                               "l'obbligo è previsto per il 2028-01-01.")),
+    "LU": _eu("LU", regime=EInvoicingRegime(
+        b2g="mandatory",
+        notes="B2G obbligatorio. B2B in arrivo: ricezione per tutti dal 2028-01-01, "
+              "emissione dal 2028-07-01 (grandi e medie) e dal 2029-01-01 (gli "
+              "altri).")),
+    "MT": _eu("MT", regime=_accepted_only()),
     "NL": _eu("NL", regime=EInvoicingRegime(
         b2g="mandatory", customization=NLCIUS_CUSTOMIZATION,
-        notes="B2G: NLCIUS via Peppol/Digipoort. B2B volontario.")),
+        notes="B2G: NLCIUS via Peppol (Digipoort prende la UBL-OHNL). B2B volontario; l'11 settembre "
+              "2026 il governo ha annunciato l'obbligo dal 2030-07-01.")),
     # Polonia: il documento è FA(3) e va a KSeF (renderer "ksef", trasporto
-    # "ksef"). Date e regole verificate su ksef.podatki.gov.pl l'08/12/2026.
+    # "ksef"). Regole e fonti in docs/KSEF.md.
     "PL": _PolandProfile(**{**vars(_eu("PL", "PLN", regime=EInvoicingRegime(
         network="ksef", b2g="mandatory", b2b="mandatory",
         notes="KSeF 2.0 obbligatorio dal 2026-02-01 per chi nel 2024 ha superato "
@@ -901,23 +969,37 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
               "registratore di cassa restano fuori fino alla stessa data. Ricezione "
               "via KSeF dal 2026-02-01. Fuori dall'obbligo: le fatture ai "
               "consumatori (B2C, facoltative in KSeF) e i soggetti esteri senza "
-              "stabile organizzazione in Polonia. Il 2026 è un periodo transitorio "
-              "senza sanzioni. Modi offline24, offline (indisponibilità annunciata) "
+              "stabile organizzazione in Polonia. Sanzioni dal 2028-01-01. Dal "
+              "2027-01-01 il numero KSeF va indicato nei pagamenti fra soggetti "
+              "IVA. Modi offline24, offline (indisponibilità annunciata) "
               "e di emergenza: la fattura FA(3) si invia dopo, con i codici QR "
               "KOD I e KOD II. Questo pacchetto scrive FA(3) e lo invia (renderer e "
-              "trasporto 'ksef'). (Verificato su ksef.podatki.gov.pl il "
-              "2026-12-08.)"))), "default_standard": "ksef"}),
+              "trasporto 'ksef'). (Verificato sulla legge IVA polacca il "
+              "2026-12-26; docs/KSEF.md.)"))), "default_standard": "ksef"}),
     "PT": _eu("PT", regime=EInvoicingRegime(
         b2g="mandatory",
-        notes="B2G obbligatorio. Servono anche ATCUD + QR code e SAF-T (PT): "
-              "adempimenti nazionali fuori dal perimetro di questo pacchetto.")),
+        notes="B2G obbligatorio per le grandi imprese; per PMI e microimprese dal "
+              "2027-01-01 secondo la legge in vigore (il bilancio 2027 votato a "
+              "novembre lo sposterebbe di un anno: controllare la pubblicazione). "
+              "Servono anche ATCUD + QR code e SAF-T (PT): adempimenti nazionali "
+              "fuori dal perimetro di questo pacchetto.")),
     "RO": _eu("RO", "RON", regime=EInvoicingRegime(
         network="efactura", b2g="mandatory", b2b="mandatory",
         customization=CIUS_RO_CUSTOMIZATION,
-        notes="e-Factura obbligatoria B2G e B2B; CIUS-RO su UBL, trasmissione "
-              "via il sistema ANAF.")),
-    "SK": _eu("SK"),
-    "SI": _eu("SI"),
+        notes="e-Factura obbligatoria B2G, B2B e B2C; CIUS-RO su UBL, trasmissione "
+              "via il sistema ANAF entro 5 giorni lavorativi dall'emissione.")),
+    "SK": _eu("SK", regime=EInvoicingRegime(
+        b2g="mandatory", b2b="mandatory",
+        notes="Dal 2027-01-01 obbligatoria per le operazioni interne fra soggetti "
+              "IVA e verso la PA (§ 85o della legge 222/2004, introdotto dalla "
+              "385/2025): EN 16931/Peppol BIS 3 attraverso un fornitore certificato. "
+              "Fuori le fatture semplificate fino a 400 € e le operazioni esenti; "
+              "gli scambi UE dal 2030-07-01. (FAQ di Finančná správa del "
+              "2026-11-20.)")),
+    "SI": _eu("SI", regime=EInvoicingRegime(
+        b2g="mandatory",
+        notes="B2G obbligatorio dal 2015. B2B obbligatorio dal 2028-01-01 (legge "
+              "sullo scambio delle fatture elettroniche, ZIERDED, dicembre 2025).")),
     "ES": _eu("ES", regime=EInvoicingRegime(
         network="facturae", b2g="mandatory", b2b="phased", b2g_standard="facturae",
         notes="B2G: Facturae 3.2.x firmata XAdES verso FACe (Ley 25/2013, art. 4 e "
@@ -928,11 +1010,15 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
               "6/10/2027 e dal 6/10/2028; sintassi UBL, CII, EDIFACT o Facturae, "
               "copia UBL alla solución pública dell'AEAT col profilo AEAT, che "
               "questo pacchetto non scrive. VERI*FACTU (RD 1007/2023, modificato "
-              "dal RDL 43/2026): sistemi adeguati entro il 6/10/2028, vedi "
+              "dal RDL 43/2026, convalidato dal Congresso il 22/12/2026): sistemi "
+              "adeguati entro il 6/10/2028, vedi "
               "einvoice.verifactu. Fuori perimetro: SII, TicketBAI (Paesi Baschi) "
               "e Navarra. (Verificato su BOE, AEAT e facturae.gob.es il "
               "2026-12-08; docs/SPAIN.md.)")),
-    "SE": _eu("SE", "SEK"),
+    "SE": _eu("SE", "SEK", regime=EInvoicingRegime(
+        b2g="mandatory",
+        notes="B2G obbligatorio dal 2019 (legge 2018:1277). B2B volontario: "
+              "un'inchiesta del governo ne riferisce entro il 2027-11-30.")),
 
     # ── United Kingdom ────────────────────────────────────────────────
     "GB": CountryProfile(
@@ -943,10 +1029,13 @@ COUNTRY_PROFILES: dict[str, CountryProfile] = {
         fiscal_rules=_FISCAL_RULES["GB"],
         regime=EInvoicingRegime(
             b2g="voluntary", b2b="voluntary",
-            notes="Nessun obbligo di e-invoicing. Making Tax Digital riguarda i "
+            notes="Nessun obbligo oggi. Dal 2029-04-01 le fatture IVA fra soggetti "
+                  "registrati, PA compresa, saranno elettroniche su Peppol; i "
+                  "requisiti sono attesi fra ottobre 2027 e aprile 2028 (HMRC, "
+                  "roadmap del 28 ottobre 2026). Making Tax Digital riguarda i "
                   "registri IVA, non il formato della fattura. Peppol (EAS 9932) "
                   "è usato dal NHS e da parte del settore pubblico."),
-        notes="UBL EN 16931 per l'interscambio; nessun mandato nazionale.",
+        notes="UBL EN 16931 per l'interscambio; obbligo nazionale dal 2029-04-01.",
     ),
 
     # ── Switzerland ───────────────────────────────────────────────────
@@ -1000,6 +1089,9 @@ def profile_for(country_code: str | None) -> CountryProfile:
 
 
 def validate_tax_id(country_code: str, value: str | None) -> bool:
+    """La partita IVA ha la forma giusta per il paese, e la cifra di controllo dove è
+    nota. Non dice se esiste: quello lo sa VIES."""
+
     return profile_for(country_code).validate_tax_id(value)
 
 

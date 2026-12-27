@@ -341,7 +341,7 @@ def test_the_same_ddt_twice_is_refused():
 
 def test_unpriced_lines_are_named_or_priced_by_the_caller():
     bare = _ddt("DDT-1", date(2026, 9, 3), priced=False)
-    with pytest.raises(ValidationError, match="Vassoi finger food"):
+    with pytest.raises(ValidationError, match="DDT DDT-1, riga 1"):
         deferred_invoice([bare], number="15/2026", date=date(2026, 9, 30))
 
     invoice = deferred_invoice([bare], number="15/2026", date=date(2026, 9, 30),

@@ -16,12 +16,16 @@ from einvoice.sdi_codes import SDI_ERRORS_VERIFIED_AGAINST
 OFFICIAL = ["00001", "00002", "00003", "00100", "00101", "00102", "00103", "00104", "00105", "00106", "00107", "00200", "00201", "00300", "00301", "00303", "00305", "00306", "00311", "00312", "00313", "00320", "00321", "00322", "00323", "00324", "00325", "00326", "00327", "00330", "00400", "00401", "00403", "00404", "00409", "00411", "00413", "00414", "00415", "00417", "00418", "00419", "00420", "00421", "00422", "00423", "00424", "00425", "00427", "00428", "00429", "00430", "00437", "00438", "00443", "00444", "00445", "00460", "00471", "00472", "00473", "00474", "00475", "00476", "00477"]
 
 
+#: I codici che l'«Elenco controlli» 2.1 del 20/11/2026 prevede solo verso la PA.
+OFFICIAL_PA = ["00302", "00304", "00398", "00399"]
+
+
 def test_the_catalogue_is_the_official_list_no_more_and_no_less():
-    assert sorted(SDI_ERRORS) == sorted(OFFICIAL)
-    assert "1.9" in SDI_ERRORS_VERIFIED_AGAINST
+    assert sorted(SDI_ERRORS) == sorted(OFFICIAL + OFFICIAL_PA)
+    assert "1.9" in SDI_ERRORS_VERIFIED_AGAINST and "2.1" in SDI_ERRORS_VERIFIED_AGAINST
 
 
-@pytest.mark.parametrize("code", OFFICIAL)
+@pytest.mark.parametrize("code", OFFICIAL + OFFICIAL_PA)
 def test_every_code_says_what_is_wrong_and_what_to_do(code):
     info = SDI_ERRORS[code]
     assert info.code == code and re.fullmatch(r"\d{5}", code)

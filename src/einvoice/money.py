@@ -6,12 +6,21 @@ has to re-check.
 """
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, getcontext
 
-from .errors import ValidationError
+from ._messages import shown
+from .errors import EInvoiceError, ValidationError
 
 CENTS = Decimal("0.01")
 MICRO = Decimal("0.000001")
+
+#: The digits the arithmetic of the package counts on: the default of ``decimal``.
+_PRECISION = 28
+
+#: No amount reaches 10^15, and none starts a hundred places after the point.
+#: ``1E+999999999`` fits in twelve characters of a received file, and written out
+#: as a quantity it is a text of a gigabyte.
+_MAX_EXPONENT, _MIN_EXPONENT = 15, -100
 
 
 def D(value) -> Decimal:
@@ -26,20 +35,38 @@ def D(value) -> Decimal:
     try:
         result = value if isinstance(value, Decimal) else Decimal(str(value))
     except (InvalidOperation, ValueError, TypeError) as exc:
-        raise ValidationError(f"Importo non valido: {value!r}") from exc
+        raise ValidationError(f"Importo non valido: {shown(value)}") from exc
     if not result.is_finite():
         raise ValidationError(
-            f"Importo non finito: {value!r}. Gli importi devono essere numeri reali."
+            f"Importo non finito: {shown(value)}. Gli importi devono essere numeri reali."
         )
+    if not _MIN_EXPONENT < result.adjusted() < _MAX_EXPONENT:
+        raise ValidationError(f"Importo fuori scala: {shown(value)}")
     return result
 
 
+def _rounded(value, step: Decimal) -> Decimal:
+    """``value`` rounded half up to ``step``.
+
+    The products and the sums that come here were made with the precision of the
+    thread, which belongs to the host: with ``getcontext().prec = 6``, the example
+    of the Python tutorial, 3 pieces at 12,345.67 are 37,037.00 and not 37,037.01.
+    Every total passes through here, so this is where it is refused.
+    """
+    if (precision := getcontext().prec) < _PRECISION:
+        raise EInvoiceError(
+            f"Il contesto decimal di questo thread ha {precision} cifre e gli importi ne "
+            f"vogliono almeno {_PRECISION}: racchiudere i propri calcoli in "
+            "decimal.localcontext() invece di cambiare getcontext().prec")
+    return D(value).quantize(step, rounding=ROUND_HALF_UP)
+
+
 def q2(value) -> Decimal:
-    return D(value).quantize(CENTS, rounding=ROUND_HALF_UP)
+    return _rounded(value, CENTS)
 
 
 def q6(value) -> Decimal:
-    return D(value).quantize(MICRO, rounding=ROUND_HALF_UP)
+    return _rounded(value, MICRO)
 
 
 def fmt2(value) -> str:

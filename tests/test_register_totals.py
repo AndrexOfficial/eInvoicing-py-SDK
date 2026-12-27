@@ -31,7 +31,7 @@ from einvoice import (
     receipt_to_dict,
     translate,
 )
-from einvoice.i18n import LOCALES
+from einvoice.i18n import LOCALES, number_marks
 
 DAY = date(2026, 12, 1)
 SELLER = Party(name="Trattoria Da Mario Srl", vat_number="07643520567",
@@ -150,8 +150,9 @@ def test_the_tip_prints_under_the_payments_outside_the_total(locale):
                  locale=locale)
     lines = receipt_lines(bill, width=32)
     tip = next(i for i, line in enumerate(lines) if line.startswith(translate("receipt.tip", locale)[:10]))
-    total = next(i for i, line in enumerate(lines) if "55.00 EUR" in line)
-    assert tip > total and lines[tip].endswith("5.00")
+    mark = number_marks(locale)[1]
+    total = next(i for i, line in enumerate(lines) if f"55{mark}00 EUR" in line)
+    assert tip > total and lines[tip].endswith(f"5{mark}00")
     assert all(len(line) <= 32 for line in lines)
 
 

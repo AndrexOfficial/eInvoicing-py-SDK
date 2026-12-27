@@ -208,8 +208,8 @@ def split_bill(bill: CommercialDocument, parts: int | Sequence[SplitPart], *,
         claimed = sum((q for _, q in claimants), Decimal("0"))
         if claimed > line.quantity:
             raise ValidationError(
-                f"Conto diviso: della riga {index + 1} ('{line.description}') sono state "
-                f"assegnate {claimed} unità su {line.quantity}")
+                f"Conto diviso: della riga {index + 1} sono state assegnate {claimed} unità "
+                f"su {line.quantity}")
         line_gross = bill.line_gross(line)
         weights = [q for _, q in claimants] + [line.quantity - claimed]
         cut = _allocate_cents(line_gross, weights) if line_gross > 0 else [Decimal("0")] * len(weights)
@@ -218,10 +218,11 @@ def split_bill(bill: CommercialDocument, parts: int | Sequence[SplitPart], *,
         for (p, quantity), share in zip(claimants, cut, strict=False):
             if share <= 0:
                 continue
-            item = LineItem.from_gross(line.description, quantity, share / quantity,
-                                       line.vat_rate, line.unit_of_measure, line.nature)
-            item.article_code = line.article_code
-            share_lines[p].append(item)
+            priced = LineItem.from_gross(line.description, quantity, share / quantity,
+                                         line.vat_rate)
+            # The share already has the line's discount inside.
+            share_lines[p].append(line.with_changes(
+                quantity=quantity, unit_price=priced.unit_price, discounts=[]))
             pool[key] -= share
 
     # 2. gli importi

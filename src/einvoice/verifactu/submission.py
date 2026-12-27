@@ -21,8 +21,10 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
-from .._xml import parse_untrusted, reader
+from .._xml import parse_untrusted as parse_untrusted
+from .._xml import read_root, reader, serialize
 from ..errors import ProviderError, ValidationError
+from ..formats.base import xml_text
 from .records import (
     CancellationRecord,
     Counterparty,
@@ -52,6 +54,7 @@ NS_LR = f"{_BASE}/SuministroLR.xsd"
 NS_SI = f"{_BASE}/SuministroInformacion.xsd"
 NS_RESPONSE = f"{_BASE}/RespuestaSuministro.xsd"
 SOAP_NS = "http://schemas.xmlsoap.org/soap/envelope/"
+_PREFIXES = {"sum": NS_LR, "sum1": NS_SI, "soapenv": SOAP_NS}
 
 #: The VERI*FACTU ports of ``SistemaFacturacion.wsdl`` (tikeV1.0). The «sello»
 #: hosts are for a seal certificate (certificado de sello electrónico) instead
@@ -100,9 +103,9 @@ def error_category(code: int | None) -> str | None:
 
 
 def _sf(parent: ET.Element, tag: str, text: str | None = None) -> ET.Element:
-    el = ET.SubElement(parent, f"{{{NS_SI}}}{tag}")
+    el = ET.SubElement(parent, f"sum1:{tag}")
     if text is not None:
-        el.text = text
+        el.text = xml_text(text)
     return el
 
 
@@ -302,12 +305,10 @@ def build_submission(
     for r in items:
         if r.invoice.issuer_nif != nif:
             raise ValidationError(
-                f"VERI*FACTU: il registro {r.invoice.number} è di {r.invoice.issuer_nif}, "
-                f"l'invio di {nif} (validazioni 3.1.3.1)")
-    ET.register_namespace("sum", NS_LR)
-    ET.register_namespace("sum1", NS_SI)
-    root = ET.Element(f"{{{NS_LR}}}RegFactuSistemaFacturacion")
-    header = ET.SubElement(root, f"{{{NS_LR}}}Cabecera")
+                f"VERI*FACTU: il registro {r.invoice.number} è di un NIF diverso: "
+                "l'invio di ogni NIF va a parte (validazioni 3.1.3.1)")
+    root = ET.Element("sum:RegFactuSistemaFacturacion")
+    header = ET.SubElement(root, "sum:Cabecera")
     obligado = _sf(header, "ObligadoEmision")
     _sf(obligado, "NombreRazon", _check_text(taxpayer_name, 120, "ObligadoEmision: NombreRazon"))
     _sf(obligado, "NIF", nif)
@@ -324,22 +325,26 @@ def build_submission(
         if incident:
             _sf(voluntary, "Incidencia", "S")
     for r in items:
-        holder = ET.SubElement(root, f"{{{NS_LR}}}RegistroFactura")
+        holder = ET.SubElement(root, "sum:RegistroFactura")
         if isinstance(r, InvoiceRecord):
             _registration(holder, r)
         else:
             _cancellation(holder, r)
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return serialize(root, _PREFIXES, indent=False)
 
 
 def soap_envelope(body: bytes) -> bytes:
     """Wrap a ``RegFactuSistemaFacturacion`` message in a SOAP 1.1 envelope."""
     inner = ET.fromstring(body)
-    ET.register_namespace("soapenv", SOAP_NS)
-    envelope = ET.Element(f"{{{SOAP_NS}}}Envelope")
-    ET.SubElement(envelope, f"{{{SOAP_NS}}}Header")
-    ET.SubElement(envelope, f"{{{SOAP_NS}}}Body").append(inner)
-    return ET.tostring(envelope, encoding="UTF-8", xml_declaration=True)
+    prefix_of = {uri: prefix for prefix, uri in _PREFIXES.items()}
+    for el in inner.iter():
+        uri, _, name = el.tag[1:].partition("}")
+        if uri in prefix_of:
+            el.tag = f"{prefix_of[uri]}:{name}"
+    envelope = ET.Element("soapenv:Envelope")
+    ET.SubElement(envelope, "soapenv:Header")
+    ET.SubElement(envelope, "soapenv:Body").append(inner)
+    return serialize(envelope, _PREFIXES, indent=False)
 
 
 # ── reading the answer ─────────────────────────────────────────────────────
@@ -444,10 +449,7 @@ def parse_response(xml: bytes | str) -> SubmissionResponse:
     :raises VerifactuFault: the answer is a SOAP Fault.
     :raises ValidationError: the answer is not one of the two.
     """
-    try:
-        root = parse_untrusted(xml.encode("utf-8") if isinstance(xml, str) else xml)
-    except ET.ParseError as exc:
-        raise ValidationError(f"Risposta AEAT non leggibile: {exc}") from exc
+    root = read_root(xml)
     fault = _find(root, "Fault")
     if fault is not None:
         faultcode = (_child_text(fault, "faultcode") or "").strip()

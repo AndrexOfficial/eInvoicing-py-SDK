@@ -1,124 +1,135 @@
-# CLI e formato JSON
+# Riga di comando e formato JSON
 
-Due facce della stessa cosa: `einvoice.serde` definisce **una forma JSON
-portabile** per il modello di dominio, e la CLI è il modo di lavorarci sopra da
-shell — validare, calcolare i totali, generare l'XML, firmarlo.
-
-Serve a controllare la risposta del motore contro le attese di un
-commercialista **senza tirare su un'applicazione**: stampa esattamente i byte
-che un transport spedirebbe.
-
----
-
-## La riga di comando
+Il comando `einvoice` lavora sulle fatture da shell: le controlla, ne calcola i totali, genera l'XML e lo
+firma. Scrive gli stessi byte che un trasporto spedirebbe, senza bisogno di un'applicazione. Le fatture si
+danno in JSON, nella forma descritta [più sotto](#il-formato-json). Il comando arriva col pacchetto
+([QUICKSTART.md](QUICKSTART.md#installazione)).
 
 ```bash
-pip install einvoice        # installa anche il comando `einvoice`
 einvoice --help
-python -m einvoice --help   # equivalente, senza dipendere dal PATH
+python -m einvoice --help   # lo stesso, se il comando non è nel PATH
 ```
 
-| Comando | Cosa fa |
+## I comandi
+
+| Comando | Che cosa fa |
 |---|---|
-| `validate FILE` | Valida secondo le regole del paese del cedente e stampa i totali |
-| `check FILE` | Rilievi **non bloccanti** (aliquote, regimi, date). `--strict` per uscire con 1 |
-| `parse FILE` | Legge una fattura **ricevuta** (XML) e la restituisce in JSON (`--standard`, `-o`) |
-| `inspect FILE` | Riepiloga un documento ricevuto; esce **1** se il totale dichiarato contraddice le righe (un totale che supera le righe esattamente del bollo dichiarato è il bollo riaddebitato senza riga: lo stampa ed esce 0) |
-| `totals FILE` | Riepiloghi IVA calcolati, in JSON |
-| `render FILE` | Genera l'XML (`--standard`, `--country`, `--xrechnung`, `-o`) |
+| `validate FILE` | Applica le regole del paese del cedente e stampa i totali |
+| `check FILE` | Elenca i rilievi che non bloccano: aliquote, regimi, date. Con `--strict` esce con 1 se ce ne sono |
+| `totals FILE` | I riepiloghi IVA, in JSON |
+| `render FILE` | L'XML (`--standard`, `--country`, `--xrechnung`, `-o`) |
 | `normalize FILE` | Riscrive il JSON in forma canonica |
-| `sign FILE.xml` | Firma CAdES `.p7m` (`--p12`, `--passphrase`, `-o`) |
-| `countries [CODE]` | Elenca o descrive i profili paese: formato, rete, obblighi B2G/B2B, forza della validazione, aliquote (`--tax-id` per verificarne uno) |
-| `rates CC` | Aliquote IVA di un paese e cosa coprono (`--category` per una sola) |
-| `rules CC` | Obblighi non-aliquota: conservazione, soglie, termini, reverse charge |
-| `providers [KEY]` | Piattaforme di e-invoicing (`--country`, `--kind`, `--kinds`, `--setup`, `--lang`) |
-| `transports` | Elenca i canali registrati |
-| `renderers [KEY]` | Descrive i formati documentali (`--country`, `--lang`) |
-| `locales` | Lingue disponibili per le etichette di setup |
-| `pdf PATH` | La fattura come PDF leggibile (`--logo`, `--lang`, `-o`) — extra `[pdf]` |
-| `devices [PAESE]` | Regimi di cassa per paese; `--models` per il catalogo dei dispositivi |
-| `pos` | Incassi di cassa → `ModalitaPagamento`; `--terminals` per i terminali |
-| `mock [FILE]` | Simula la rete: regole, percorso ed esito, per paese (`--scenario`, `--all`, `--b2g`, `--xml`, `--receipts DIR`, `--json`, `--workflows`, `--code`). Esce **1** se il documento è scartato — vedi [MOCK.md](MOCK.md) |
+| `parse FILE` | Legge una fattura **ricevuta** e la restituisce in JSON (`--standard`, `-o`) |
+| `inspect FILE` | Riepiloga una fattura ricevuta. Esce con 1 se il totale dichiarato contraddice le righe. Un totale che le supera esattamente del bollo dichiarato è il bollo riaddebitato senza una riga: lo scrive, ed esce con 0 |
+| `sign FILE.xml` | La firma CAdES, `.p7m` (`--p12`, `--passphrase`, `-o`) |
+| `pdf FILE` | La fattura in PDF, da leggere (`--logo`, `--lang`, `-o`). Vuole l'extra `[pdf]` |
+| `countries [CODICE]` | I profili dei paesi: formato, rete, obblighi, aliquote (`--tax-id` per controllare un identificativo) |
+| `rates PAESE` | Le aliquote IVA e che cosa coprono (`--category` per una sola) |
+| `rules PAESE` | Gli altri obblighi: conservazione, soglie, termini, reverse charge |
+| `providers [CHIAVE]` | Le piattaforme (`--country`, `--kind`, `--kinds`). Di ognuna l'ambiente di prova con la fonte (`--sandbox`), la guida di configurazione (`--setup`, `--lang`), tutto in JSON (`--json`) |
+| `check-provider CHIAVE` | Che cosa farebbe un invio, senza mandare niente ([sotto](#controllare-un-fornitore)) |
+| `transports` | I canali registrati |
+| `renderers [CHIAVE]` | I formati (`--country`, `--lang`) |
+| `locales` | Le lingue delle guide di configurazione |
+| `devices [PAESE]` | I regimi di cassa per paese. `--models` per i dispositivi |
+| `pos` | Dagli incassi di cassa alla `ModalitaPagamento`. `--terminals` per i terminali |
+| `mock [FILE]` | Simula la rete: regole, percorso ed esito per paese (`--scenario`, `--all`, `--b2g`, `--xml`, `--receipts DIR`, `--json`, `--workflows`, `--code`). Esce con 1 se il documento è scartato. Vedi [MOCK.md](MOCK.md) |
+| `simulator` | Un fornitore simulato su `127.0.0.1`, coi guasti a richiesta (`--provider`, `--port`, `--scenario`, `--step`, `--log`, `--list`, `--scenarios`). Vedi [SIMULATOR.md](SIMULATOR.md#da-altri-linguaggi) |
 
-`FILE` può essere `-` per leggere da stdin, così la CLI si compone in pipeline.
+`FILE` può essere `-`, per leggere da stdin: così i comandi si mettono in fila. `einvoice COMANDO --help` elenca tutte
+le opzioni.
 
-### Exit code
+### Codici di uscita
 
-| Codice | Significato |
+| Codice | Significa |
 |---|---|
 | `0` | Riuscito |
-| `1` | Input non valido — fattura rifiutata, JSON malformato, firma fallita |
-| `2` | Uso errato della CLI — opzione o comando inesistente |
+| `1` | L'input non va: fattura rifiutata, JSON malformato, firma fallita, fornitore con cui non si può inviare |
+| `2` | Il comando è scritto male: un'opzione o un comando che non esiste |
 
-La distinzione è deliberata: in CI **un rilievo fiscale non va confuso con un
-typo nel comando**. `validate` che esce `1` è il tool che funziona; `2` vuol
-dire che la pipeline stessa è sbagliata.
+In CI un rilievo fiscale resta così distinto da un errore di battitura: con `1` `validate` ha fatto il suo lavoro, con `2`
+è sbagliata la pipeline.
 
 ### Esempi
 
 ```bash
-# La fattura passa le regole SdI?
+# La fattura passa le regole del paese? Quali sono i totali, quelli che guarda il commercialista?
 einvoice validate fattura.json
-
-# I numeri che controlla il commercialista
 einvoice totals fattura.json
 
-# L'XML esatto che verrebbe trasmesso
-einvoice render fattura.json -o IT01234567890_00001.xml
-
-# Un cedente tedesco B2G: UBL con CIUS XRechnung, non FatturaPA
-einvoice render fattura-de.json --country DE --xrechnung
-
-# Un cedente francese: CII / Factur-X, la sintassi che Chorus Pro scambia
-einvoice render fattura-fr.json --standard cii -o FR.xml
-
-# Cosa merita un occhio umano prima di spedire
+# Che cosa merita un'occhiata prima di spedire
 einvoice check fattura.json
 
-# Cosa serve per un paese, e quali piattaforme lo servono
-einvoice countries CH
-einvoice providers --country CH
-einvoice providers --kinds
-einvoice providers aruba --setup --lang de   # istruzioni di configurazione
-einvoice renderers --country FR --lang fr    # i formati che la Francia accetta
+# L'XML che verrebbe trasmesso
+einvoice render fattura.json -o IT01234567897_00001.xml
+einvoice render fattura-de.json --country DE --xrechnung      # un ente tedesco: UBL con la CIUS XRechnung
+einvoice render fattura-fr.json --standard cii -o FR.xml      # un cedente francese: CII, che Chorus Pro scambia
 
-# Il ciclo passivo: cosa è arrivato, e se i conti tornano
+# Una fattura ricevuta: che cosa è arrivato, e se i conti tornano
 einvoice inspect ricevuta.xml
-einvoice parse   ricevuta.xml -o ricevuta.json
+einvoice parse ricevuta.xml -o ricevuta.json
 einvoice validate ricevuta.json
 
-# Firma qualificata
-einvoice sign IT01234567890_00001.xml --p12 firma.p12 --passphrase '…'
+# La firma
+einvoice sign IT01234567897_00001.xml --p12 firma.p12 --passphrase '…'
 
-# Verifica di una partita IVA — con cifra di controllo dove esiste
+# Che cosa serve in un paese, e chi lo serve
+einvoice countries CH
+einvoice countries CH --tax-id "CHE-116.281.710 MWST"         # con la cifra di controllo, dove c'è
 einvoice countries DE --tax-id DE136695976
-einvoice countries CH --tax-id "CHE-116.281.710 MWST"
+einvoice providers --country CH
+einvoice providers --kinds
+einvoice providers aruba --setup --lang de                    # le istruzioni per collegarlo
+einvoice renderers --country FR --lang fr                     # i formati che la Francia accetta
 ```
 
----
+## Controllare un fornitore
+
+`check-provider` dice in che ambiente andrebbe un documento, verso quali indirizzi e quali credenziali
+mancano. Dove il fornitore documenta una chiamata di sola lettura, prova anche l'accesso. Non manda mai un
+documento.
+
+```bash
+einvoice check-provider aruba --environment test          # dove si farebbe una prova, e perché lì
+einvoice check-provider aruba --environment simulator
+EINVOICE_USERNAME=… EINVOICE_PASSWORD=… einvoice check-provider aruba
+einvoice check-provider storecove --credentials storecove.json --confirm-test-credentials
+einvoice check-provider edicom --credentials - --sandbox-url https://collaudo.fornitore.example/api < edicom.json
+einvoice check-provider aruba --environment production --credentials aruba.json --json
+```
+
+| Opzione | Significa |
+|---|---|
+| `--environment` | `sandbox` (predefinito), `production`, `simulator` o `test`, che sceglie fra il primo e il terzo ([ENVIRONMENTS.md](ENVIRONMENTS.md)) |
+| `--credentials FILE` | le credenziali in un oggetto JSON, `-` per stdin |
+| `--base-url` | l'indirizzo del tuo account, dove il fornitore ne dà uno a ciascuno |
+| `--sandbox-url` | l'indirizzo di prova avuto dal fornitore |
+| `--confirm-test-credentials` | le credenziali sono di prova: si dichiara dove l'indirizzo è uno solo e la chiave non si riconosce, o dove `--sandbox-url` è sull'host della produzione |
+| `--no-access` | non apre nessuna connessione |
+| `--json`, `--lang` | il risultato in JSON, o le frasi in un'altra lingua |
+
+Le credenziali si leggono dal file e dalle variabili `EINVOICE_<NOME>` (`EINVOICE_API_KEY`,
+`EINVOICE_USERNAME`…); se ci sono tutti e due vale il file. Sulla riga di comando non si scrivono: le
+vedrebbe chiunque elenchi i processi. Il file può avere anche `extra`, con le opzioni dell'adattatore.
+L'ambiente si sceglie solo con `--environment`: scritto fra le credenziali è un errore.
+
+Esce con `0` se si può inviare, con `1` altrimenti: serve in CI prima di un rilascio. Da Python è
+`await check_provider("aruba", …)`, con gli stessi argomenti di `transport_for_provider`, oppure
+`await transport.check()`.
 
 ## Il formato JSON
 
-Tre regole, e sono tutte deliberate.
+`einvoice.serde` traduce una fattura in JSON e viceversa.
 
-**1. I nomi dei campi sono quelli delle dataclass.** Non c'è una tabella di
-corrispondenza da consultare: `Invoice.number` è `"number"`, `Party.vat_number`
-è `"vat_number"`.
+1. **I nomi dei campi sono quelli delle dataclass**: `Invoice.number` è `"number"`, `Party.vat_number` è
+   `"vat_number"`. Non c'è una tabella di corrispondenze da consultare.
+2. **Gli importi si scrivono come stringhe**, perché `0.1 + 0.2` non fa `0.3` e un centesimo basta per uno scarto. In
+   ingresso vanno bene anche i numeri JSON, comodi in un esempio scritto a mano: passano da `Decimal(str(…))` e restano
+   esatti.
+3. **I codici sono quelli degli standard**: `TD01`, `MP05`, `N2.2`, `RF19`, come nell'XML. Il JSON si legge con accanto la
+   documentazione dell'Agenzia delle Entrate.
 
-**2. Gli importi sono stringhe, mai float.** `0.1 + 0.2 != 0.3` è esattamente la
-classe di errore che rende una fattura sbagliata di un centesimo e la fa
-scartare a valle. I numeri JSON *sono accettati* in ingresso — passano da
-`Decimal(str(...))`, quindi restano esatti — perché scrivere fixture a mano
-deve restare comodo; in uscita però si scrivono sempre stringhe.
-
-**3. Gli enum viaggiano col loro codice di standard.** `TD01`, `MP05`, `N2.2`,
-`RF19`: è la stessa stringa che finisce nell'XML, quindi il JSON si legge con
-la documentazione dell'Agenzia delle Entrate accanto.
-
-I campi opzionali omessi mantengono il default della dataclass, perciò la
-fattura valida più piccola è davvero piccola.
-
-### Minimo indispensabile
+Un campo omesso ha il valore predefinito della dataclass. La fattura più piccola è questa:
 
 ```json
 {
@@ -126,12 +137,12 @@ fattura valida più piccola è davvero piccola.
   "date": "2026-06-05",
   "seller": {
     "name": "Trattoria da Mario",
-    "vat_number": "01234567890",
+    "vat_number": "01234567897",
     "address": {"street": "Via Roma 1", "postcode": "20100", "city": "Milano", "province": "MI"}
   },
   "buyer": {
     "name": "ACME Srl",
-    "vat_number": "09876543210",
+    "vat_number": "09876543217",
     "sdi_code": "ABCDEFG",
     "address": {"street": "Via Verdi 9", "postcode": "00100", "city": "Roma", "province": "RM"}
   },
@@ -141,64 +152,57 @@ fattura valida più piccola è davvero piccola.
 }
 ```
 
-### Prezzi al lordo (POS, ristorazione, retail)
+### Prezzi con l'IVA inclusa
 
-FatturaPA e UBL ragionano sull'**imponibile**, ma una cassa conosce il prezzo
-IVA inclusa. Su una riga si indica `gross_unit_price` al posto di `unit_price` e
-lo scorporo avviene esattamente come in `LineItem.from_gross`:
+Una cassa conosce il prezzo al pubblico, FatturaPA e UBL ragionano sull'imponibile. Sulla riga si scrive
+`gross_unit_price` al posto di `unit_price`, e lo scorporo è quello di `LineItem.from_gross`:
 
 ```json
 {"description": "Menu degustazione", "quantity": "2", "gross_unit_price": "55.00", "vat_rate": "10"}
 ```
 
-Indicare **entrambi** è un errore, non una precedenza silenziosa: significa che
-a monte c'è un vero problema di prezzo, e nasconderlo lo farebbe arrivare in
-fattura.
+Scriverli tutti e due è un errore: vuol dire che chi prepara il file ha due prezzi, e sceglierne uno in silenzio
+porterebbe quello sbagliato in fattura.
 
-### Blocchi opzionali
-
-Tutti facoltativi; si impostano solo quando servono.
+### Blocchi facoltativi
 
 | Campo | Tipo | Note |
 |---|---|---|
-| `document_type` | `"TD01"`…`"TD29"` | Default `TD01`. `TD04`/`TD08` = nota di credito, `TD05`/`TD09` = nota di debito — vedi [CORRECTIONS.md](CORRECTIONS.md) |
-| `causale` | stringa | Causale del documento |
-| `currency` | stringa | Default `"EUR"` |
+| `document_type` | `"TD01"`…`"TD29"` | Predefinito `TD01`. `TD04` e `TD08` sono note di credito, `TD05` e `TD09` di debito: [CORRECTIONS.md](CORRECTIONS.md) |
+| `causale` | stringa | |
+| `currency` | stringa | Predefinito `"EUR"` |
 | `payments[]` | `means`, `amount`, `due_date`, `condition`, `account{iban,bic,…}` | `means` = `MP01`…`MP23` |
-| `allowances_charges[]` | `amount`, `is_charge`, `vat_rate`, `reason` | Sconti/maggiorazioni di documento |
-| `lines[].discounts[]` | idem | Sconti di linea |
+| `allowances_charges[]` | `amount`, `is_charge`, `vat_rate`, `reason` | Sconti e maggiorazioni sul documento |
+| `lines[].discounts[]` | gli stessi, più `percent` | Sconti di riga. `amount` è sul totale della riga, `percent` dice da quale percentuale viene |
 | `withholdings[]` | `amount`, `rate`, `kind`, `reason` | Ritenuta d'acconto |
 | `funds[]` | `kind` (`TC01`…), `rate`, `amount`, `vat_rate` | Cassa previdenziale |
-| `stamp_duty` | importo | Bollo virtuale (es. `"2.00"`) |
-| `references[]` | `kind` (`order`/`contract`/`ddt`/`invoice`), `doc_id`, `date` | Documenti collegati |
-| `attachments[]` | `filename`, `content_base64`, `mime` | Allegati |
-| `split_payment` | bool | Scissione dei pagamenti (PA) |
-| `exigibility` | `"I"`/`"D"`/`"S"` | Override esigibilità IVA |
+| `stamp_duty` | importo | Bollo virtuale, per esempio `"2.00"` |
+| `references[]` | `kind` (`order`, `contract`, `ddt`, `invoice`), `doc_id`, `date` | Documenti collegati |
+| `attachments[]` | `filename`, `content_base64`, `mime` | |
+| `split_payment` | booleano | Scissione dei pagamenti |
+| `exigibility` | `"I"`, `"D"`, `"S"` | Esigibilità dell'IVA |
 | `art73`, `rounding`, `buyer_reference`, `payment_terms_note` | | |
 
-Righe: oltre a `description`/`quantity`/prezzo/`vat_rate` accettano
-`unit_of_measure`, `nature` (`N1`…`N7.x`, obbligatoria in Italia con aliquota 0),
-`article_code`, `period_start`/`period_end`, `exemption_reason` e `category`
-(categoria merceologica: alimenta solo `check()`, non finisce in nessun XML —
-vedi [TAXES.md](TAXES.md)).
+Una riga accetta anche `unit_of_measure` (`PZ`, `KG`…: in UBL e CII diventa il codice UN/ECE), `nature`
+(`N1`…`N7.x`, obbligatoria in Italia con aliquota 0), `article_code`, `article_codes[]` (`kind` e `value`:
+EAN, PRODUTTORE, OE…), `period_start`, `period_end`, `exemption_reason` e `category`, la categoria
+merceologica che serve solo ai rilievi di `check` ([TAXES.md](TAXES.md)).
 
 ### Errori
 
-La decodifica indica **il percorso** del campo colpevole, non solo il tipo di
-problema:
+Il messaggio dice il percorso del campo, e non ripete un valore che potrebbe essere un dato personale:
 
-```
-errore: lines[1].unit_price: importo non valido ('cento')
-errore: invoice.date: data non valida ('05/06/2026'), attesa YYYY-MM-DD
+```text
+errore: lines[0].unit_price: Importo non valido: un testo di 5 caratteri
+errore: date: data non valida ('05/06/2026'), attesa YYYY-MM-DD
 errore: document_type: 'TD99' non valido. Ammessi: TD01, TD02, …
 ```
 
-### Round-trip
+### Andata e ritorno
 
-`invoice_to_dict` → `invoice_from_dict` è senza perdite per tutto ciò che i
-renderer leggono (gli allegati passano da base64). Utile per fixture di
-regressione: `einvoice normalize` produce la forma canonica, e due fixture
-equivalenti scritte in modo diverso diventano diffabili.
+`invoice_to_json` e `invoice_from_json` non perdono niente di ciò che i renderer leggono; gli allegati
+passano in base64. `einvoice normalize` dà la forma canonica: due file equivalenti scritti in modo diverso
+diventano uguali, e si possono confrontare. Serve anche per i dati di una prova di regressione.
 
 ```python
 from einvoice import invoice_from_json, invoice_to_json

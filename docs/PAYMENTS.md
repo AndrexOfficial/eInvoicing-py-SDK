@@ -104,9 +104,9 @@ vanno, e `reconcile` lo applica nell'ordine:
 
 1. dove **chi paga ha detto**: «chi ha più debiti della medesima specie verso la
    stessa persona può dichiarare, quando paga, quale debito intende soddisfare»
-   (art. 1193 c.1). La dichiarazione è il numero nella causale del bonifico:
-   `declared_documents(causale, numeri)` lo trova, intero («12/2026» non è dentro
-   «112/2026»);
+   (art. 1193 c.1). La dichiarazione è il numero nella causale del bonifico, e
+   `declared_documents(causale, numeri)` lo trova
+   ([sotto](#il-numero-nella-causale));
 2. poi i **debiti scaduti**, dal più vecchio: «il pagamento deve essere imputato
    al debito scaduto; tra più debiti scaduti, a quello meno garantito; tra più
    debiti ugualmente garantiti, al più oneroso per il debitore; tra più debiti
@@ -132,6 +132,38 @@ esito.unallocated     # ciò che avanza: un anticipo, o da restituire
 ```
 
 Ciò che avanza resta in `unallocated`: non sparisce e non diventa uno sconto.
+
+### Il numero nella causale
+
+```python
+from einvoice import declared_documents
+
+aperte = ["FT-2026-0009", "FT-2026-0010"]          # le fatture aperte di chi ha pagato
+declared_documents("Saldo fatt. 9/2026", aperte)   # ('FT-2026-0009',)
+```
+
+Un numero scritto identico si trova sempre, intero («12/2026» non è dentro
+«112/2026»). Un numero scritto in un altro modo si riconosce solo quando il testo lo
+chiama fattura (`fatt.`, `ft`, `fattura n.`, `invoice`…) o usa la sigla del documento
+(`NC 9/2026`), e numero, anno e sezionale coincidono:
+
+| Nella causale | Con `FT-2026-0009` e `FT-2026-0010` aperte |
+|---|---|
+| `fatt. 9/2026`, `FT2026 0009`, `ft-2026-9`, `fatt. 9/26` | la 9 |
+| `fattura n. 9 del 10/03/2026` | la 9: l'anno è quello della data |
+| `fatt. 9/2026 e 10/2026`, `fatture nn. 9 e 10/2026` | la 9 e la 10 |
+| `canone 9/2026`, `saldo fatture 9/2026` | niente: può essere settembre |
+| `fatt. 9` | niente: manca l'anno |
+| `fatt. 9/2026/B` | niente: è un altro sezionale |
+| `fatt. 9-12/2026` | niente: può essere «dalla 9 alla 12» |
+
+Due candidati che si leggono uguali (`FT-2026-0009` e `FT-9/2026`) non danno
+risultato. Restano due cose a chi chiama:
+
+- passare **solo i documenti aperti di chi ha pagato**: con quelli di tutti i clienti,
+  anche un numero esatto può essere di un altro;
+- mostrare l'abbinamento a una persona quando gli importi non tornano. Un risultato
+  vuoto vuol dire «non lo so», e allora `reconcile` applica i criteri di legge.
 
 ## Interessi di mora
 
@@ -177,7 +209,10 @@ interessi.total     # 5,63
 
 Solo valori letti in Gazzetta Ufficiale, con la fonte accanto (`RATE_SOURCES`) e
 la data di verifica (`PAYMENTS_VERIFIED_AS_OF`). Un semestre o un anno che manca
-**non si indovina**: `late_payment_rate` solleva e chiede il tasso con `rate=`.
+**non si indovina**: `late_interest` e `late_payment_rate(giorno)`, che dà il tasso di un
+giorno solo, sollevano e dicono che cosa manca e che cosa si può fare
+([sotto](#quando-il-tasso-non-è-ancora-uscito)). `rate=` resta la via per un tasso
+concordato.
 
 | Semestre | Tasso BCE | Mora (+8) | Comunicato MEF |
 |---|---|---|---|
@@ -193,11 +228,49 @@ la data di verifica (`PAYMENTS_VERIFIED_AS_OF`). Un semestre o un anno che manca
 | 2024 | 2,50% | DM 29/11/2023, GU n. 288 dell'11/12/2023 (citato nel DM 10/12/2024) |
 | 2025 | 2,00% | DM 10/12/2024, GU n. 294 del 16/12/2024 (24A06721) |
 | 2026 | 1,60% | DM 10/12/2025, GU n. 289 del 13/12/2025 (25A06705) |
+| 2027 | 3,40% | DM 14/12/2026, GU n. 291 del 15/12/2026 (26A06595) |
 
-Il saggio legale del 2027 non è in tabella: il decreto esce entro il 15 dicembre,
-e se non esce resta quello in vigore (art. 1284 c.1 c.c.). Va aggiunto quando
-c'è, insieme al tasso BCE del primo semestre 2027 (comunicato di gennaio).
-`interest_rates_reference()` dà le due tabelle in JSON, con le fonti.
+Il saggio legale del 2028 esce entro il 15 dicembre 2027 (se non esce resta quello in
+vigore, art. 1284 c.1 c.c.). `interest_rates_reference()` dà le due tabelle in JSON,
+con le fonti; `rates_known_until()` dice fino a che giorno bastano.
+
+#### Quando il tasso non è ancora uscito
+
+Il comunicato del MEF esce a semestre iniziato: il 16 gennaio nel 2024, il 17 marzo nel
+2025, il 20 gennaio nel 2026. Quello del **primo semestre 2027 non è in tabella**: fino
+al n. 299 del 24 dicembre 2026 in Gazzetta non c'era. Chi non può aspettare la prossima
+versione del pacchetto ha due strade, tutte e due dichiarate:
+
+```python
+from einvoice import late_interest, rates_known_until
+
+# 1. Il tasso è uscito: si passa, con la chiave di RATE_SOURCES e senza gli 8 punti.
+interessi = late_interest(1000, due=date(2026, 12, 1), until=date(2027, 1, 20),
+                          published_rates={"ecb:2027-1": "2.90"})
+
+# 2. Non è uscito: il conto si ferma all'ultimo giorno noto, e lo dice.
+interessi = late_interest(1000, due=date(2026, 12, 1), until=date(2027, 1, 20),
+                          stop_at_last_rate=True)
+interessi.end            # 31/12/2026, lo stesso giorno di rates_known_until()
+interessi.missing_from   # 01/01/2027: da qui gli interessi non ci sono
+```
+
+- `published_rates` vale per il suo semestre soltanto. `rate=` invece è un tasso per
+  tutto il periodo: a cavallo di due semestri darebbe un conto sbagliato.
+- `{"legal:2028": "…"}` è il saggio legale di un anno.
+- Un valore diverso da quello in tabella è un errore, così un refuso rimasto in
+  configurazione non vince sulla Gazzetta. Un tasso BCE dall'8 per cento in su è
+  rifiutato perché di sicuro comprende già la maggiorazione: dal 1999 il massimo è
+  stato 4,75.
+- Il resto di un conto fermato si chiede dopo, con `due=interessi.end` e il capitale
+  rimasto: la somma è quella che si sarebbe avuta in una volta sola. Nella lettera va
+  scritto fino a che giorno arriva il conto; la nota di debito lo scrive da sé.
+- Prima dell'inizio della tabella (2024) il conto non si ferma e solleva: quei tassi
+  sono usciti da anni e si passano.
+
+La pagina della BCE dà 2,90 per cento dal 23 dicembre 2026: è il tasso in vigore il 1°
+gennaio 2027 se nessuna decisione lo cambia prima, e il comunicato del MEF dovrebbe
+riportarlo. Finché non esce resta una previsione, e il pacchetto non la mette in tabella.
 
 Per le transazioni concluse prima del 2013 la maggiorazione era di sette punti,
 e per i prodotti agricoli e alimentari deperibili valgono regole proprie: in
@@ -230,7 +303,8 @@ niente da scindere. La nota passa lo schema FatturaPA ufficiale nelle prove.
 
 ## Fonti
 
-Verificate l'**8 dicembre 2026** (`PAYMENTS_VERIFIED_AS_OF`):
+Tassi verificati il **25 dicembre 2026** (`PAYMENTS_VERIFIED_AS_OF`), la pagina della
+BCE il 26 dicembre 2026, le altre fonti l'8 dicembre 2026:
 
 - D.Lgs. 231/2002, artt. 2, 3, 4, 5 e 6:
   https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2002-10-09;231
@@ -239,7 +313,11 @@ Verificate l'**8 dicembre 2026** (`PAYMENTS_VERIFIED_AS_OF`):
 - Comunicati MEF sul tasso di riferimento (Gazzetta Ufficiale, serie generale), per
   esempio il secondo semestre 2026:
   https://www.gazzettaufficiale.it/atto/serie_generale/caricaDettaglioAtto/originario?atto.dataPubblicazioneGazzetta=2026-07-16&atto.codiceRedazionale=26A03514
-- Decreti MEF sul saggio degli interessi legali, per esempio quello per il 2026:
+- Tassi della BCE con la data da cui valgono:
+  https://www.ecb.europa.eu/stats/policy_and_exchange_rates/key_ecb_interest_rates/html/index.en.html
+- Decreti MEF sul saggio degli interessi legali, per esempio quello per il 2027:
+  https://www.gazzettaufficiale.it/atto/serie_generale/caricaDettaglioAtto/originario?atto.dataPubblicazioneGazzetta=2026-12-15&atto.codiceRedazionale=26A06595
+  e quello per il 2026:
   https://www.gazzettaufficiale.it/atto/serie_generale/caricaDettaglioAtto/originario?atto.dataPubblicazioneGazzetta=2025-12-13&atto.codiceRedazionale=25A06705
 - DPR 633/72, artt. 15 e 17-ter; testo unico IVA, D.Lgs. 10/2026, artt. 29 e 65
   (GU n. 24 del 30/01/2026, S.O. n. 4/L):

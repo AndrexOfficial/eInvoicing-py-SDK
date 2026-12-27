@@ -83,6 +83,21 @@ def test_unknown_profile_names_the_valid_ones():
         get_renderer("cii", profile="deluxe")
 
 
+def test_the_process_and_the_coded_notes_of_a_french_invoice():
+    """BR-FR-08 and BR-FR-05 of FNFE-MPE: BT-23 comes before the guideline, a note has its code after the text."""
+    root = _root(_invoice(), process="S1", notes={"PMT": "40 euros", "PMD": "3 fois le taux légal"})
+    context = root.find("rsm:ExchangedDocumentContext", NS)
+    assert [child.tag.partition("}")[2] for child in context] == [
+        "BusinessProcessSpecifiedDocumentContextParameter", "GuidelineSpecifiedDocumentContextParameter"]
+    assert context.findtext("ram:BusinessProcessSpecifiedDocumentContextParameter/ram:ID", namespaces=NS) == "S1"
+    notes = root.findall("rsm:ExchangedDocument/ram:IncludedNote", NS)
+    assert [[(child.tag.partition("}")[2], child.text) for child in note] for note in notes] == [
+        [("Content", "40 euros"), ("SubjectCode", "PMT")], [("Content", "3 fois le taux légal"), ("SubjectCode", "PMD")]]
+    # MINIMUM has no place for a note.
+    small = _root(_invoice(), guideline=FACTURX_PROFILES["minimum"], notes={"PMT": "40 euros"})
+    assert small.find("rsm:ExchangedDocument/ram:IncludedNote", NS) is None
+
+
 def test_dates_use_the_cii_wrapper_not_a_bare_iso_string():
     """A CII date is a udt:DateTimeString with format 102 — never plain text."""
     root = _root(_invoice())
@@ -307,6 +322,17 @@ def test_references_land_in_their_own_slots():
                     "ram:DespatchAdviceReferencedDocument/ram:IssuerAssignedID", NS).text == "DDT-7"
     assert txn.find("ram:ApplicableHeaderTradeSettlement/"
                     "ram:InvoiceReferencedDocument/ram:IssuerAssignedID", NS).text == "INV-100"
+
+
+def test_a_french_buyer_is_never_given_the_invoice_number_as_its_reference():
+    """Chorus Pro reads BT-10 as the code of the receiving service, and discards a file whose service it does not
+    know. Elsewhere the number still stands in for a missing reference."""
+    path = ".//ram:ApplicableHeaderTradeAgreement/ram:BuyerReference"
+    town = Party(name="Mairie", vat_number="83404833048", country_code="FR",
+                 address=Address("1 place de la Mairie", "69001", "Lyon", country="FR"))
+    assert _text(_root(_invoice()), path) == "FR-2026-001"
+    assert _text(_root(_invoice(buyer=town)), path) is None
+    assert _text(_root(_invoice(buyer=town, buyer_reference="SERVICE-1")), path) == "SERVICE-1"
 
 
 def test_payment_means_carries_the_iban():

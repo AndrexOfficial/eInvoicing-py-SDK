@@ -21,8 +21,9 @@ il cliente chiede la fattura dopo, la fattura deve **citare** quel documento:
 Senza, la stessa vendita risulta due volte.
 
 Questo modulo non parla con nessuna stampante e non conosce nessun protocollo:
-i driver Epson/Custom, l'ePOS-Print XML e la chiusura di cassa restano
-correttamente nel prodotto, che è l'unico a sapere quale hardware ha in sala.
+i comandi di Epson, RCH e Custom stanno in :mod:`einvoice.registers`, e la
+connessione con l'apparecchio la apre il prodotto, che è l'unico a sapere quale
+hardware ha in sala.
 Qui c'è solo ciò che è **vero indipendentemente dal modello di stampante** —
 la traduzione fra i due vocabolari, e le verifiche che dicono quando i due
 documenti stanno raccontando storie diverse.
@@ -43,6 +44,7 @@ from datetime import date
 from decimal import Decimal
 from enum import Enum
 
+from ._fields import optional_member
 from .enums import PaymentMeans, VatNature
 from .models import Advisory, DocumentReference, Invoice
 from .money import D
@@ -53,6 +55,8 @@ __all__ = [
     "PAYMENT_MEANS_BY_POS",
     "RT_FIELD_BY_POS",
     "payment_means_for",
+    "CASH_LIMITS",
+    "cash_limit",
     "VatDepartment",
     "DepartmentTable",
     "ReceiptReference",
@@ -205,6 +209,30 @@ PAYMENT_MEANS_BY_POS: dict[PosPaymentMethod, PaymentMeansMapping] = {
     ),
 }
 
+#: Da che importo il contante fra soggetti diversi è vietato («pari o
+#: superiore»), e da quando: art. 49 c.1 e c.3-bis D.Lgs. 231/2007, letti su
+#: Normattiva il 26 dicembre 2026. I limiti di prima del 2016 non ci sono.
+CASH_LIMITS: tuple[tuple[date, Decimal], ...] = (
+    (date(2016, 1, 1), Decimal("3000")),
+    (date(2020, 7, 1), Decimal("2000")),
+    (date(2023, 1, 1), Decimal("5000")),
+)
+
+
+def cash_limit(on: date) -> Decimal | None:
+    """L'importo da cui un passaggio di contante è vietato in Italia, il giorno ``on``.
+
+    Conta la somma che passa di mano, tolto il resto e anche se divisa in più
+    pagamenti: a 5.000 euro si è già oltre, a 4.999,99 no. La parte sotto il
+    limite si può pagare in contanti e il resto con un mezzo tracciabile.
+    ``None`` per i giorni prima del 2016.
+
+    Per i turisti stranieri che risiedono all'estero il limite è più alto, con
+    adempimenti a carico del negozio (art. 3 DL 16/2012): qui non è applicato.
+    """
+    return next((limit for since, limit in reversed(CASH_LIMITS) if on >= since), None)
+
+
 #: Le chiusure del conto senza un incasso del giorno (vedi
 #: :attr:`PosPaymentMethod.collected`).
 _NOT_COLLECTED_TODAY = frozenset({
@@ -283,6 +311,8 @@ class VatDepartment:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "rate", D(self.rate))
+        object.__setattr__(self, "nature", optional_member(
+            VatNature, self.nature, "Natura IVA del reparto"))
 
 
 @dataclass
@@ -368,7 +398,7 @@ def validate_lottery_code(code: str | None) -> bool:
     Solo la forma. Che il codice esista davvero lo sa l'Agenzia, non noi, e
     fingere il contrario sarebbe la stessa bugia dei check digit inventati.
     """
-    return bool(code and LOTTERY_CODE_PATTERN.match(code))
+    return bool(code and LOTTERY_CODE_PATTERN.fullmatch(code))
 
 
 @dataclass(frozen=True)
@@ -455,8 +485,7 @@ def check_pos_alignment(invoice: Invoice, receipt: ReceiptReference | None = Non
         if receipt.lottery_code and not validate_lottery_code(receipt.lottery_code):
             out.append(Advisory(
                 "pos_lottery_code_malformed",
-                f"Codice lotteria {receipt.lottery_code!r}: attesi 8 caratteri "
-                "alfanumerici maiuscoli.",
+                "Codice lotteria: attesi 8 caratteri alfanumerici maiuscoli.",
             ))
         if receipt.date > invoice.date:
             out.append(Advisory(

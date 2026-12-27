@@ -27,6 +27,7 @@ def _invoice():
 def _hub(**extra):
     return GenericHubTransport(TransportConfig(
         name="infocert", base_url="https://hub.example.it/api/v1", api_key="secret", extra=extra,
+        environment="production",
     ))
 
 
@@ -37,7 +38,8 @@ class _Recorder:
         self.response = response
         self.calls = []
 
-    async def __call__(self, method, url, *, headers=None, json=None, data=None, timeout=30.0):
+    async def __call__(self, method, url, *, headers=None, json=None, data=None, timeout=30.0,
+                       wire=None):
         self.calls.append({"method": method, "url": url, "headers": headers, "json": json})
         return self.response
 
@@ -53,17 +55,18 @@ def _patch(monkeypatch, response):
 
 def test_registered_aliases_resolve_to_the_hub():
     for name in ("infocert", "notartel", "wolters_kluwer", "hub"):
-        transport = get_transport(name, TransportConfig(name=name, base_url="https://x", api_key="k"))
+        transport = get_transport(name, TransportConfig(name=name, base_url="https://x", api_key="k",
+                                                        environment="production"))
         assert isinstance(transport, GenericHubTransport)
         # The alias keeps its identity, so results and errors name the vendor.
         assert transport.name == name
 
 
 def test_hub_requires_a_base_url_and_a_credential():
-    with pytest.raises(ProviderConfigError):
-        get_transport("infocert", TransportConfig(name="infocert", api_key="k"))  # no base_url
-    with pytest.raises(ProviderConfigError):
-        get_transport("infocert", TransportConfig(name="infocert", base_url="https://x"))  # no credential
+    with pytest.raises(ProviderConfigError, match="base_url"):
+        get_transport("hub", TransportConfig(name="un_hub", api_key="k", environment="production"))
+    with pytest.raises(ProviderConfigError, match="api_key"):
+        get_transport("hub", TransportConfig(name="un_hub", base_url="https://x", environment="production"))
 
 
 # ─────────────────────────────────────────────────────────── transmit ──
@@ -132,7 +135,7 @@ def test_basic_auth_uses_username_and_password(monkeypatch):
     rendered = get_renderer("fatturapa").render(inv)
     hub = GenericHubTransport(TransportConfig(
         name="notartel", base_url="https://x", username="mario", password="pw",
-        extra={"auth_scheme": "basic"},
+        extra={"auth_scheme": "basic"}, environment="production",
     ))
 
     asyncio.run(hub.transmit(rendered, inv))
@@ -160,7 +163,8 @@ def test_transmit_validates_before_sending(monkeypatch):
 @pytest.mark.parametrize(
     ("reported", "normalized"),
     [
-        ("consegnato", "accepted"), ("DELIVERED", "accepted"), ("RC", "accepted"),
+        ("consegnato", "delivered"), ("DELIVERED", "delivered"), ("RC", "delivered"),
+        ("accettato", "accepted"), ("DT", "accepted"), ("NE", "accepted"),
         ("scartato", "rejected"), ("NS", "rejected"), ("error", "rejected"),
         ("inviato", "pending"), ("processing", "pending"),
         ("mancata_consegna", "not_delivered"), ("MC", "not_delivered"),

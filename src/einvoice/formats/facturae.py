@@ -49,17 +49,20 @@ from __future__ import annotations
 
 import base64
 import calendar
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
+from .._xml import serialize
 from ..countries import EU_COUNTRIES
 from ..enums import PaymentMeans, VatNature
 from ..errors import RenderError, ValidationError
 from ..models import Address, Invoice, LineItem, Party
 from ..money import D, fmt2, fmt_price, q2
 from ..naming import safe_filename
+from ..taxid import ascii_code
 from .base import InvoiceRenderer, RenderedDocument, require_invoice, xml_text
 
 __all__ = [
@@ -81,8 +84,6 @@ FACTURAE_32_NS = "http://www.facturae.es/Facturae/2009/v3.2/Facturae"
 FACTURAE_VERSION = "3.2.2"
 DS_NS = "http://www.w3.org/2000/09/xmldsig#"
 
-ET.register_namespace("fe", FACTURAE_NS)
-ET.register_namespace("ds", DS_NS)
 
 #: ``RoleTypeCode`` of the DIR3 units, as FACe names them.
 ROLE_ACCOUNTING_OFFICE = "01"   # Fiscal → Oficina contable (mandatory for FACe)
@@ -473,7 +474,7 @@ def _txt(value: str | None, max_len: int, where: str, *, min_len: int = 1) -> st
         raise ValidationError(f"Facturae: {where} mancante")
     if len(text) > max_len:
         raise ValidationError(
-            f"Facturae: {where} '{text[:40]}…' supera i {max_len} caratteri dello schema")
+            f"Facturae: {where}: {len(text)} caratteri, lo schema ne ammette {max_len}")
     return text
 
 
@@ -528,7 +529,7 @@ def _tax_id(party: Party, other: Party, where: str) -> str:
                  and party.country_code != other.country_code)
         value = party.tax_company_id() if intra else party.normalized_vat()
     else:
-        value = (party.tax_code or "").strip().upper()
+        value = party.normalized_tax_code()
     return _txt(value, 30, f"{where}: identificativo fiscale", min_len=3)
 
 
@@ -536,9 +537,9 @@ def _address(parent: ET.Element, a: Address, where: str) -> None:
     if (a.country or "").upper() == "ES":
         block = _el(parent, "AddressInSpain")
         _el(block, "Address", _txt(a.street, 80, f"{where}: indirizzo"))
-        postcode = (a.postcode or "").strip()
-        if not (len(postcode) == 5 and postcode.isdigit()):
-            raise ValidationError(f"Facturae: {where}: codice postale '{postcode}' (5 cifre)")
+        postcode = ascii_code(a.postcode or "").strip()
+        if not re.fullmatch("[0-9]{5}", postcode):
+            raise ValidationError(f"Facturae: {where}: codice postale non valido (5 cifre)")
         _el(block, "PostCode", postcode)
         _el(block, "Town", _txt(a.city, 50, f"{where}: località"))
         _el(block, "Province", _txt(a.province, 20, f"{where}: provincia (obbligatoria in Spagna)"))
@@ -691,10 +692,10 @@ def _validate(invoice: Invoice, details: FacturaeDetails) -> None:
                     f"Facturae: ritenuta di {w.amount} al {w.rate}% su una base di {base} "
                     f"dovrebbe essere {expected}: indicare la base giusta in "
                     "FacturaeDetails.withholding_base")
-    for att in invoice.attachments:
+    for number, att in enumerate(invoice.attachments, start=1):
         if (att.mime or "").lower() not in _ATTACHMENT_FORMATS:
             raise ValidationError(
-                f"Facturae: allegato '{att.filename}' di tipo {att.mime}: lo schema ammette "
+                f"Facturae: allegato {number} di tipo {att.mime}: lo schema ammette "
                 "xml, doc, gif, rtf, pdf, xls, jpg, bmp, tiff, html")
 
 
@@ -801,8 +802,9 @@ def _line(items: ET.Element, ln: LineItem, number: int, invoice: Invoice,
         # documentation asks (the element is per line, not per tax).
         _el(special, "SpecialTaxableEventReason",
             _txt(f"{details.tax_type} {reason}", 2500, f"riga {number}: motivo"))
-    if ln.article_code:
-        _el(node, "ArticleCode", _txt(ln.article_code, 20, f"riga {number}: codice articolo"))
+    article = ln.main_article_code()       # one per line: the others stay out
+    if article:
+        _el(node, "ArticleCode", _txt(article, 20, f"riga {number}: codice articolo"))
 
 
 def _installments(parent: ET.Element, invoice: Invoice, total: Decimal) -> None:
@@ -829,7 +831,7 @@ def _installments(parent: ET.Element, invoice: Invoice, total: Decimal) -> None:
                 if len(bic) == 8:
                     bic += "XXX"   # the schema's BICType is exactly 11 characters
                 if len(bic) != 11:
-                    raise ValidationError(f"Facturae: BIC '{p.account.bic}' (8 o 11 caratteri)")
+                    raise ValidationError("Facturae: BIC non valido (8 o 11 caratteri)")
                 _el(acc, "BIC", bic)
 
 
@@ -851,7 +853,7 @@ def build_facturae_xml(invoice: Invoice, details: FacturaeDetails | None = None)
     rows = _tax_rows(invoice, details)
     seller, buyer = invoice.seller, invoice.buyer
 
-    root = ET.Element(f"{{{FACTURAE_NS}}}Facturae")
+    root = ET.Element("fe:Facturae")
     header = _el(root, "FileHeader")
     _el(header, "SchemaVersion", FACTURAE_VERSION)
     _el(header, "Modality", "I")
@@ -997,8 +999,7 @@ def build_facturae_xml(invoice: Invoice, details: FacturaeDetails | None = None)
             _el(add, "InvoiceAdditionalInformation",
                 _txt(invoice.payment_terms_note, 2500, "note di pagamento"))
 
-    ET.indent(root)
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return serialize(root, {"fe": FACTURAE_NS})
 
 
 def month_period(day: date) -> tuple[date, date]:

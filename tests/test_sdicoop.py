@@ -9,7 +9,7 @@ client tells "not sent" apart from "maybe sent".
 import asyncio
 import base64
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -17,7 +17,14 @@ import httpx
 import pytest
 from lxml import etree
 
-from einvoice.errors import ProviderConfigError, ProviderError, ValidationError
+from einvoice.errors import (
+    CredentialsRejected,
+    DocumentRejected,
+    ProviderConfigError,
+    ProviderError,
+    ProviderUnreachable,
+    ValidationError,
+)
 from einvoice.formats.base import RenderedDocument
 from einvoice.mock.model import Finding
 from einvoice.mock.sdi import build_receipt
@@ -192,7 +199,7 @@ def test_an_invoice_received_is_opened_and_answered_er01(tmp_path):
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fornitore")])
     now = datetime.now(UTC)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-            .serial_number(7).not_valid_before(now).not_valid_after(now.replace(year=now.year + 1))
+            .serial_number(7).not_valid_before(now).not_valid_after(now + timedelta(days=365))
             .sign(key, hashes.SHA256()))
     p7m = sign_cades(XML, pkcs12.serialize_key_and_certificates(b"f", key, cert, None,
                                                                  serialization.NoEncryption()))
@@ -245,7 +252,7 @@ def test_anything_else_is_a_fault(body):
 def _transport(handler, **extra) -> SdiCoopTransport:
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return get_transport("sdicoop", TransportConfig(
-        name="sdicoop", base_url="https://sdi.example/ricevi_file",
+        name="sdicoop", base_url="https://sdi.example/ricevi_file", environment="production",
         extra={"client_cert": "c.pem", "client_key": "k.pem", "http_client": client,
                "notifica_url": "https://sdi.example/ricevi_notifica", **extra}))
 
@@ -283,14 +290,20 @@ def test_transmit_sends_one_mtom_call_and_reads_the_sdi_identifier():
     _schema("TrasmissioneTypes_v1.0.xsd").assertValid(payload)
 
 
-def test_an_sdi_refusal_is_an_error_and_ei02_says_it_can_be_retried():
-    result = asyncio.run(_transport(lambda r: _answer(
+@pytest.mark.parametrize("code, kind, retryable", [
+    ("EI01", DocumentRejected, False), ("EI02", ProviderUnreachable, True),
+    ("EI03", CredentialsRejected, False), ("EI04", DocumentRejected, False),
+    ("EI99", ProviderError, False)])
+def test_an_sdi_refusal_is_raised_with_its_code(code, kind, retryable):
+    transport = _transport(lambda r: _answer(
         "<IdentificativoSdI>0</IdentificativoSdI><DataOraRicezione>2026-12-08T10:00:00Z</DataOraRicezione>"
-        "<Errore>EI02</Errore>")).transmit(_rendered(), _NoInvoice()))
-
-    assert result.status == "error"
-    assert result.raw["retryable"] is True
-    assert "EI02" in result.message
+        f"<Errore>{code}</Errore>"))
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(transport.transmit(_rendered(), _NoInvoice()))
+    error = caught.value
+    assert type(error) is kind and error.status == "error"
+    assert (error.code, error.retryable, error.raw["retryable"]) == (code, retryable, retryable)
+    assert code in str(error) and error.raw["Errore"] == code
 
 
 def test_a_lost_answer_is_an_unknown_outcome_not_a_failure():
@@ -328,12 +341,15 @@ def test_the_checks_sdi_would_make_happen_before_the_call():
 
 def test_configuration_needs_https_the_certificate_and_an_explicit_endpoint():
     with pytest.raises(ProviderConfigError):
-        get_transport("sdicoop", TransportConfig(name="sdicoop", extra={"client_cert": "c", "client_key": "k"}))
-    with pytest.raises(ProviderConfigError):
-        get_transport("sdicoop", TransportConfig(name="sdicoop", base_url="http://servizi.fatturapa.it/ricevi_file",
+        get_transport("sdicoop", TransportConfig(name="sdicoop", environment="production",
                                                  extra={"client_cert": "c", "client_key": "k"}))
     with pytest.raises(ProviderConfigError):
-        get_transport("sdicoop", TransportConfig(name="sdicoop", base_url="https://x"))
+        get_transport("sdicoop", TransportConfig(name="sdicoop", base_url="http://servizi.fatturapa.it/ricevi_file",
+                                                 environment="production",
+                                                 extra={"client_cert": "c", "client_key": "k"}))
+    with pytest.raises(ProviderConfigError):
+        get_transport("sdicoop", TransportConfig(name="sdicoop", base_url="https://x",
+                                                 environment="production"))
 
 
 def test_there_is_no_status_to_poll_and_the_transport_says_so():
@@ -383,9 +399,10 @@ def test_the_preset_carries_the_certificate_in_extra_and_asks_for_the_endpoint()
     from einvoice.transport import transport_for_provider
 
     with pytest.raises(ProviderConfigError, match="base_url"):
-        transport_for_provider("sdicoop", client_cert="c.pem", client_key="k.pem")
+        transport_for_provider("sdicoop", client_cert="c.pem", client_key="k.pem", environment="production")
     transport = transport_for_provider("sdicoop", client_cert="c.pem", client_key="k.pem",
-                                       base_url="https://accordo.example/ricevi_file")
+                                       base_url="https://accordo.example/ricevi_file",
+                                       environment="production")
     assert isinstance(transport, SdiCoopTransport)
     assert transport.config.extra["client_cert"] == "c.pem"
 

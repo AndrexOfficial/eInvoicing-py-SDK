@@ -1,0 +1,1394 @@
+{
+ "all_device_references": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].certified_software": [
+   "bool",
+   "null"
+  ],
+  "[].code": [
+   "str"
+  ],
+  "[].device_name": [
+   "null",
+   "str"
+  ],
+  "[].needs_a_device": [
+   "bool"
+  ],
+  "[].notes": [
+   "str"
+  ],
+  "[].pos_link_required": [
+   "bool"
+  ],
+  "[].pos_link_since": [
+   "null",
+   "str"
+  ],
+  "[].receipt_lottery": [
+   "bool"
+  ],
+  "[].reporting": [
+   "str"
+  ],
+  "[].requirement": [
+   "str"
+  ],
+  "[].verified_as_of": [
+   "str"
+  ]
+ },
+ "all_renderer_references": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].aliases": [
+   "list"
+  ],
+  "[].aliases[]": [
+   "str"
+  ],
+  "[].countries": [
+   "list"
+  ],
+  "[].countries[]": [
+   "str"
+  ],
+  "[].description": [
+   "str"
+  ],
+  "[].docs_url": [
+   "str"
+  ],
+  "[].extension": [
+   "str"
+  ],
+  "[].is_alias": [
+   "bool"
+  ],
+  "[].key": [
+   "str"
+  ],
+  "[].mime": [
+   "str"
+  ],
+  "[].name": [
+   "str"
+  ],
+  "[].options": [
+   "list"
+  ],
+  "[].options[]": [
+   "str"
+  ],
+  "[].profiles": [
+   "list"
+  ],
+  "[].profiles[]": [
+   "object"
+  ],
+  "[].profiles[].countries": [
+   "list"
+  ],
+  "[].profiles[].countries[]": [
+   "str"
+  ],
+  "[].profiles[].how": [
+   "str"
+  ],
+  "[].profiles[].key": [
+   "str"
+  ],
+  "[].profiles[].name": [
+   "str"
+  ],
+  "[].standard": [
+   "str"
+  ],
+  "[].syntax": [
+   "str"
+  ]
+ },
+ "country_reference": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].code": [
+   "str"
+  ],
+  "[].currency": [
+   "str"
+  ],
+  "[].default_standard": [
+   "str"
+  ],
+  "[].eu_member": [
+   "bool"
+  ],
+  "[].fiscal_device": [
+   "object"
+  ],
+  "[].fiscal_device.certified_software": [
+   "bool",
+   "null"
+  ],
+  "[].fiscal_device.device_name": [
+   "null",
+   "str"
+  ],
+  "[].fiscal_device.needs_a_device": [
+   "bool"
+  ],
+  "[].fiscal_device.notes": [
+   "str"
+  ],
+  "[].fiscal_device.pos_link_required": [
+   "bool"
+  ],
+  "[].fiscal_device.pos_link_since": [
+   "null",
+   "str"
+  ],
+  "[].fiscal_device.receipt_lottery": [
+   "bool"
+  ],
+  "[].fiscal_device.reporting": [
+   "str"
+  ],
+  "[].fiscal_device.requirement": [
+   "str"
+  ],
+  "[].name": [
+   "str"
+  ],
+  "[].no_national_vat": [
+   "null",
+   "str"
+  ],
+  "[].notes": [
+   "null",
+   "str"
+  ],
+  "[].rates": [
+   "list"
+  ],
+  "[].rates[]": [
+   "object"
+  ],
+  "[].rates[].categories": [
+   "list"
+  ],
+  "[].rates[].categories[]": [
+   "str"
+  ],
+  "[].rates[].category_labels": [
+   "list"
+  ],
+  "[].rates[].category_labels[]": [
+   "str"
+  ],
+  "[].rates[].kind": [
+   "str"
+  ],
+  "[].rates[].kind_label": [
+   "str"
+  ],
+  "[].rates[].note": [
+   "null",
+   "str"
+  ],
+  "[].rates[].rate": [
+   "str"
+  ],
+  "[].regime": [
+   "object"
+  ],
+  "[].regime.b2b": [
+   "str"
+  ],
+  "[].regime.b2b_label": [
+   "str"
+  ],
+  "[].regime.b2g": [
+   "str"
+  ],
+  "[].regime.b2g_label": [
+   "str"
+  ],
+  "[].regime.customization": [
+   "null",
+   "str"
+  ],
+  "[].regime.national_format": [
+   "null",
+   "str"
+  ],
+  "[].regime.network": [
+   "str"
+  ],
+  "[].regime.notes": [
+   "null",
+   "str"
+  ],
+  "[].rules": [
+   "object"
+  ],
+  "[].rules.domestic_reverse_charge": [
+   "bool"
+  ],
+  "[].rules.issue_deadline_days": [
+   "int",
+   "null"
+  ],
+  "[].rules.notes": [
+   "null",
+   "str"
+  ],
+  "[].rules.retention_years": [
+   "int",
+   "null"
+  ],
+  "[].rules.simplified_invoice_threshold": [
+   "null",
+   "str"
+  ],
+  "[].tax_id_label": [
+   "str"
+  ],
+  "[].tax_id_pattern": [
+   "str"
+  ],
+  "[].tax_scheme": [
+   "str"
+  ],
+  "[].vat_rates": [
+   "list"
+  ],
+  "[].vat_rates[]": [
+   "str"
+  ]
+ },
+ "fiscal_device_catalogue": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].addressable": [
+   "bool"
+  ],
+  "[].capabilities": [
+   "list"
+  ],
+  "[].capabilities[]": [
+   "str"
+  ],
+  "[].channels": [
+   "list"
+  ],
+  "[].channels[]": [
+   "str"
+  ],
+  "[].connection": [
+   "list"
+  ],
+  "[].connection[]": [
+   "str"
+  ],
+  "[].countries": [
+   "list"
+  ],
+  "[].countries[]": [
+   "str"
+  ],
+  "[].docs_url": [
+   "str"
+  ],
+  "[].driver_hint": [
+   "null",
+   "str"
+  ],
+  "[].fiscal": [
+   "bool"
+  ],
+  "[].key": [
+   "str"
+  ],
+  "[].kind": [
+   "str"
+  ],
+  "[].models": [
+   "list"
+  ],
+  "[].models[]": [
+   "str"
+  ],
+  "[].notes": [
+   "null",
+   "str"
+  ],
+  "[].protocol": [
+   "str"
+  ],
+  "[].public_protocol": [
+   "bool"
+  ],
+  "[].vendor": [
+   "str"
+  ]
+ },
+ "integrable_devices": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].by_channel": [
+   "object"
+  ],
+  "[].by_channel.api": [
+   "object"
+  ],
+  "[].by_channel.api.devices": [
+   "list"
+  ],
+  "[].by_channel.api.devices[]": [
+   "str"
+  ],
+  "[].by_channel.api.terminals": [
+   "list"
+  ],
+  "[].by_channel.api.terminals[]": [
+   "str"
+  ],
+  "[].by_channel.bluetooth": [
+   "object"
+  ],
+  "[].by_channel.bluetooth.devices": [
+   "list"
+  ],
+  "[].by_channel.bluetooth.devices[]": [
+   "str"
+  ],
+  "[].by_channel.bluetooth.terminals": [
+   "list"
+  ],
+  "[].by_channel.bluetooth.terminals[]": [
+   "str"
+  ],
+  "[].by_channel.lan": [
+   "object"
+  ],
+  "[].by_channel.lan.devices": [
+   "list"
+  ],
+  "[].by_channel.lan.devices[]": [
+   "str"
+  ],
+  "[].by_channel.lan.terminals": [
+   "list"
+  ],
+  "[].by_channel.lan.terminals[]": [
+   "str"
+  ],
+  "[].by_channel.printer_port": [
+   "object"
+  ],
+  "[].by_channel.printer_port.devices": [
+   "list"
+  ],
+  "[].by_channel.printer_port.devices[]": [
+   "str"
+  ],
+  "[].by_channel.printer_port.terminals": [
+   "list"
+  ],
+  "[].by_channel.serial": [
+   "object"
+  ],
+  "[].by_channel.serial.devices": [
+   "list"
+  ],
+  "[].by_channel.serial.devices[]": [
+   "str"
+  ],
+  "[].by_channel.serial.terminals": [
+   "list"
+  ],
+  "[].by_channel.usb": [
+   "object"
+  ],
+  "[].by_channel.usb.devices": [
+   "list"
+  ],
+  "[].by_channel.usb.devices[]": [
+   "str"
+  ],
+  "[].by_channel.usb.terminals": [
+   "list"
+  ],
+  "[].by_channel.webhook": [
+   "object"
+  ],
+  "[].by_channel.webhook.devices": [
+   "list"
+  ],
+  "[].by_channel.webhook.terminals": [
+   "list"
+  ],
+  "[].by_channel.webhook.terminals[]": [
+   "str"
+  ],
+  "[].excluded": [
+   "list"
+  ],
+  "[].excluded[]": [
+   "object"
+  ],
+  "[].excluded[].key": [
+   "str"
+  ],
+  "[].excluded[].notes": [
+   "str"
+  ],
+  "[].excluded[].reason": [
+   "str"
+  ],
+  "[].excluded[].vendor": [
+   "str"
+  ],
+  "[].fiscal_devices": [
+   "list"
+  ],
+  "[].fiscal_devices[]": [
+   "object"
+  ],
+  "[].fiscal_devices[].addressable": [
+   "bool"
+  ],
+  "[].fiscal_devices[].capabilities": [
+   "list"
+  ],
+  "[].fiscal_devices[].capabilities[]": [
+   "str"
+  ],
+  "[].fiscal_devices[].channels": [
+   "list"
+  ],
+  "[].fiscal_devices[].channels[]": [
+   "str"
+  ],
+  "[].fiscal_devices[].connection": [
+   "list"
+  ],
+  "[].fiscal_devices[].connection[]": [
+   "str"
+  ],
+  "[].fiscal_devices[].countries": [
+   "list"
+  ],
+  "[].fiscal_devices[].countries[]": [
+   "str"
+  ],
+  "[].fiscal_devices[].docs_url": [
+   "str"
+  ],
+  "[].fiscal_devices[].driver_hint": [
+   "null",
+   "str"
+  ],
+  "[].fiscal_devices[].fiscal": [
+   "bool"
+  ],
+  "[].fiscal_devices[].key": [
+   "str"
+  ],
+  "[].fiscal_devices[].kind": [
+   "str"
+  ],
+  "[].fiscal_devices[].models": [
+   "list"
+  ],
+  "[].fiscal_devices[].models[]": [
+   "str"
+  ],
+  "[].fiscal_devices[].notes": [
+   "null",
+   "str"
+  ],
+  "[].fiscal_devices[].protocol": [
+   "str"
+  ],
+  "[].fiscal_devices[].public_protocol": [
+   "bool"
+  ],
+  "[].fiscal_devices[].vendor": [
+   "str"
+  ],
+  "[].not_addressable": [
+   "list"
+  ],
+  "[].not_addressable[]": [
+   "object"
+  ],
+  "[].not_addressable[].addressable": [
+   "bool"
+  ],
+  "[].not_addressable[].capabilities": [
+   "list"
+  ],
+  "[].not_addressable[].capabilities[]": [
+   "str"
+  ],
+  "[].not_addressable[].channels": [
+   "list"
+  ],
+  "[].not_addressable[].channels[]": [
+   "str"
+  ],
+  "[].not_addressable[].connection": [
+   "list"
+  ],
+  "[].not_addressable[].connection[]": [
+   "str"
+  ],
+  "[].not_addressable[].countries": [
+   "list"
+  ],
+  "[].not_addressable[].countries[]": [
+   "str"
+  ],
+  "[].not_addressable[].docs_url": [
+   "str"
+  ],
+  "[].not_addressable[].driver_hint": [
+   "null"
+  ],
+  "[].not_addressable[].fiscal": [
+   "bool"
+  ],
+  "[].not_addressable[].key": [
+   "str"
+  ],
+  "[].not_addressable[].kind": [
+   "str"
+  ],
+  "[].not_addressable[].models": [
+   "list"
+  ],
+  "[].not_addressable[].models[]": [
+   "str"
+  ],
+  "[].not_addressable[].notes": [
+   "str"
+  ],
+  "[].not_addressable[].protocol": [
+   "str"
+  ],
+  "[].not_addressable[].public_protocol": [
+   "bool"
+  ],
+  "[].not_addressable[].vendor": [
+   "str"
+  ],
+  "[].terminals": [
+   "list"
+  ],
+  "[].terminals[]": [
+   "object"
+  ],
+  "[].terminals[].capabilities": [
+   "list"
+  ],
+  "[].terminals[].capabilities[]": [
+   "str"
+  ],
+  "[].terminals[].channels": [
+   "list"
+  ],
+  "[].terminals[].channels[]": [
+   "str"
+  ],
+  "[].terminals[].connection": [
+   "list"
+  ],
+  "[].terminals[].connection[]": [
+   "str"
+  ],
+  "[].terminals[].countries": [
+   "list"
+  ],
+  "[].terminals[].countries[]": [
+   "str"
+  ],
+  "[].terminals[].docs_url": [
+   "str"
+  ],
+  "[].terminals[].integration": [
+   "str"
+  ],
+  "[].terminals[].key": [
+   "str"
+  ],
+  "[].terminals[].models": [
+   "list"
+  ],
+  "[].terminals[].models[]": [
+   "str"
+  ],
+  "[].terminals[].notes": [
+   "null",
+   "str"
+  ],
+  "[].terminals[].programmable": [
+   "bool"
+  ],
+  "[].terminals[].public_docs": [
+   "bool"
+  ],
+  "[].terminals[].result_is_pushed": [
+   "bool"
+  ],
+  "[].terminals[].vendor": [
+   "str"
+  ],
+  "[].vocabulary": [
+   "object"
+  ],
+  "[].vocabulary.device_kinds": [
+   "object"
+  ],
+  "[].vocabulary.device_kinds.cash_drawer": [
+   "str"
+  ],
+  "[].vocabulary.device_kinds.fiscal_printer": [
+   "str"
+  ],
+  "[].vocabulary.device_kinds.receipt_printer": [
+   "str"
+  ],
+  "[].vocabulary.device_kinds.security_module": [
+   "str"
+  ],
+  "[].vocabulary.integration_channels": [
+   "object"
+  ],
+  "[].vocabulary.integration_channels.api": [
+   "str"
+  ],
+  "[].vocabulary.integration_channels.bluetooth": [
+   "str"
+  ],
+  "[].vocabulary.integration_channels.lan": [
+   "str"
+  ],
+  "[].vocabulary.integration_channels.printer_port": [
+   "str"
+  ],
+  "[].vocabulary.integration_channels.serial": [
+   "str"
+  ],
+  "[].vocabulary.integration_channels.usb": [
+   "str"
+  ],
+  "[].vocabulary.integration_channels.webhook": [
+   "str"
+  ],
+  "[].vocabulary.terminal_capabilities": [
+   "object"
+  ],
+  "[].vocabulary.terminal_capabilities.cancel": [
+   "str"
+  ],
+  "[].vocabulary.terminal_capabilities.refund": [
+   "str"
+  ],
+  "[].vocabulary.terminal_capabilities.start_payment": [
+   "str"
+  ],
+  "[].vocabulary.terminal_capabilities.status": [
+   "str"
+  ],
+  "[].vocabulary.terminal_capabilities.webhook": [
+   "str"
+  ]
+ },
+ "locale_reference": {
+  "": [
+   "object"
+  ],
+  ".default": [
+   "str"
+  ],
+  ".default_by_country": [
+   "object"
+  ],
+  ".default_by_country.AT": [
+   "str"
+  ],
+  ".default_by_country.BE": [
+   "str"
+  ],
+  ".default_by_country.BG": [
+   "str"
+  ],
+  ".default_by_country.CH": [
+   "str"
+  ],
+  ".default_by_country.CY": [
+   "str"
+  ],
+  ".default_by_country.CZ": [
+   "str"
+  ],
+  ".default_by_country.DE": [
+   "str"
+  ],
+  ".default_by_country.DK": [
+   "str"
+  ],
+  ".default_by_country.EE": [
+   "str"
+  ],
+  ".default_by_country.ES": [
+   "str"
+  ],
+  ".default_by_country.FI": [
+   "str"
+  ],
+  ".default_by_country.FR": [
+   "str"
+  ],
+  ".default_by_country.GB": [
+   "str"
+  ],
+  ".default_by_country.GR": [
+   "str"
+  ],
+  ".default_by_country.HR": [
+   "str"
+  ],
+  ".default_by_country.HU": [
+   "str"
+  ],
+  ".default_by_country.IE": [
+   "str"
+  ],
+  ".default_by_country.IT": [
+   "str"
+  ],
+  ".default_by_country.LT": [
+   "str"
+  ],
+  ".default_by_country.LU": [
+   "str"
+  ],
+  ".default_by_country.LV": [
+   "str"
+  ],
+  ".default_by_country.MT": [
+   "str"
+  ],
+  ".default_by_country.NL": [
+   "str"
+  ],
+  ".default_by_country.PL": [
+   "str"
+  ],
+  ".default_by_country.PT": [
+   "str"
+  ],
+  ".default_by_country.RO": [
+   "str"
+  ],
+  ".default_by_country.SE": [
+   "str"
+  ],
+  ".default_by_country.SI": [
+   "str"
+  ],
+  ".default_by_country.SK": [
+   "str"
+  ],
+  ".default_by_country.US": [
+   "str"
+  ],
+  ".locales": [
+   "list"
+  ],
+  ".locales[]": [
+   "str"
+  ]
+ },
+ "pos_payment_reference": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].exact": [
+   "bool"
+  ],
+  "[].method": [
+   "str"
+  ],
+  "[].note": [
+   "null",
+   "str"
+  ],
+  "[].payment_means": [
+   "null",
+   "str"
+  ]
+ },
+ "pos_terminal_catalogue": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].capabilities": [
+   "list"
+  ],
+  "[].capabilities[]": [
+   "str"
+  ],
+  "[].channels": [
+   "list"
+  ],
+  "[].channels[]": [
+   "str"
+  ],
+  "[].connection": [
+   "list"
+  ],
+  "[].connection[]": [
+   "str"
+  ],
+  "[].countries": [
+   "list"
+  ],
+  "[].countries[]": [
+   "str"
+  ],
+  "[].docs_url": [
+   "str"
+  ],
+  "[].integration": [
+   "str"
+  ],
+  "[].key": [
+   "str"
+  ],
+  "[].models": [
+   "list"
+  ],
+  "[].models[]": [
+   "str"
+  ],
+  "[].notes": [
+   "null",
+   "str"
+  ],
+  "[].programmable": [
+   "bool"
+  ],
+  "[].public_docs": [
+   "bool"
+  ],
+  "[].result_is_pushed": [
+   "bool"
+  ],
+  "[].vendor": [
+   "str"
+  ]
+ },
+ "product_categories": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].commonly_exempt": [
+   "bool"
+  ],
+  "[].label": [
+   "str"
+  ],
+  "[].value": [
+   "str"
+  ]
+ },
+ "provider_kind_reference": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].count": [
+   "int"
+  ],
+  "[].key": [
+   "str"
+  ],
+  "[].label": [
+   "str"
+  ]
+ },
+ "provider_reference": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].base_url": [
+   "null",
+   "str"
+  ],
+  "[].capabilities": [
+   "list"
+  ],
+  "[].capabilities[]": [
+   "object"
+  ],
+  "[].capabilities[].key": [
+   "str"
+  ],
+  "[].capabilities[].label": [
+   "str"
+  ],
+  "[].caveats": [
+   "list"
+  ],
+  "[].caveats[]": [
+   "object"
+  ],
+  "[].caveats[].key": [
+   "str"
+  ],
+  "[].caveats[].text": [
+   "str"
+  ],
+  "[].countries": [
+   "list"
+  ],
+  "[].countries[]": [
+   "str"
+  ],
+  "[].credentials": [
+   "list"
+  ],
+  "[].credentials[]": [
+   "object"
+  ],
+  "[].credentials[].hint": [
+   "str"
+  ],
+  "[].credentials[].key": [
+   "str"
+  ],
+  "[].credentials[].label": [
+   "str"
+  ],
+  "[].credentials[].optional_label": [
+   "null",
+   "str"
+  ],
+  "[].credentials[].placeholder": [
+   "null",
+   "str"
+  ],
+  "[].credentials[].required": [
+   "bool"
+  ],
+  "[].credentials[].secret": [
+   "bool"
+  ],
+  "[].delivery_target": [
+   "null",
+   "str"
+  ],
+  "[].docs_url": [
+   "str"
+  ],
+  "[].endpoints_verified": [
+   "bool"
+  ],
+  "[].key": [
+   "str"
+  ],
+  "[].kind": [
+   "str"
+  ],
+  "[].kind_label": [
+   "str"
+  ],
+  "[].labels": [
+   "object"
+  ],
+  "[].labels.capabilities": [
+   "str"
+  ],
+  "[].labels.category": [
+   "str"
+  ],
+  "[].labels.caveats": [
+   "str"
+  ],
+  "[].labels.credentials": [
+   "str"
+  ],
+  "[].labels.documentation": [
+   "str"
+  ],
+  "[].labels.format": [
+   "str"
+  ],
+  "[].labels.markets": [
+   "str"
+  ],
+  "[].labels.setup": [
+   "str"
+  ],
+  "[].labels.steps": [
+   "str"
+  ],
+  "[].locale": [
+   "str"
+  ],
+  "[].manual_delivery": [
+   "null",
+   "str"
+  ],
+  "[].name": [
+   "str"
+  ],
+  "[].needs_base_url": [
+   "bool"
+  ],
+  "[].notes": [
+   "str"
+  ],
+  "[].notes_language": [
+   "str"
+  ],
+  "[].renderer": [
+   "str"
+  ],
+  "[].renderer_syntax": [
+   "str"
+  ],
+  "[].sandbox": [
+   "object"
+  ],
+  "[].sandbox.access": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.auth_url": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.notes": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.notes_language": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.source": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.status": [
+   "str"
+  ],
+  "[].sandbox.status_label": [
+   "str"
+  ],
+  "[].sandbox.switches_host": [
+   "bool"
+  ],
+  "[].sandbox.url": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.verified_on": [
+   "null",
+   "str"
+  ],
+  "[].sandbox_url": [
+   "null",
+   "str"
+  ],
+  "[].steps": [
+   "list"
+  ],
+  "[].steps[]": [
+   "object"
+  ],
+  "[].steps[].key": [
+   "str"
+  ],
+  "[].steps[].text": [
+   "str"
+  ],
+  "[].supports": [
+   "list"
+  ],
+  "[].supports[]": [
+   "str"
+  ],
+  "[].transport": [
+   "str"
+  ],
+  "[].verification_label": [
+   "null",
+   "str"
+  ]
+ },
+ "reference_metadata": {
+  "": [
+   "object"
+  ],
+  ".mandates_verified_as_of": [
+   "str"
+  ],
+  ".rates_verified_as_of": [
+   "str"
+  ]
+ },
+ "setup_guide": {
+  "": [
+   "list"
+  ],
+  "[]": [
+   "object"
+  ],
+  "[].base_url": [
+   "null",
+   "str"
+  ],
+  "[].capabilities": [
+   "list"
+  ],
+  "[].capabilities[]": [
+   "object"
+  ],
+  "[].capabilities[].key": [
+   "str"
+  ],
+  "[].capabilities[].label": [
+   "str"
+  ],
+  "[].caveats": [
+   "list"
+  ],
+  "[].caveats[]": [
+   "object"
+  ],
+  "[].caveats[].key": [
+   "str"
+  ],
+  "[].caveats[].text": [
+   "str"
+  ],
+  "[].countries": [
+   "list"
+  ],
+  "[].countries[]": [
+   "str"
+  ],
+  "[].credentials": [
+   "list"
+  ],
+  "[].credentials[]": [
+   "object"
+  ],
+  "[].credentials[].hint": [
+   "str"
+  ],
+  "[].credentials[].key": [
+   "str"
+  ],
+  "[].credentials[].label": [
+   "str"
+  ],
+  "[].credentials[].optional_label": [
+   "null",
+   "str"
+  ],
+  "[].credentials[].placeholder": [
+   "null",
+   "str"
+  ],
+  "[].credentials[].required": [
+   "bool"
+  ],
+  "[].credentials[].secret": [
+   "bool"
+  ],
+  "[].delivery_target": [
+   "null",
+   "str"
+  ],
+  "[].docs_url": [
+   "str"
+  ],
+  "[].endpoints_verified": [
+   "bool"
+  ],
+  "[].key": [
+   "str"
+  ],
+  "[].kind": [
+   "str"
+  ],
+  "[].kind_label": [
+   "str"
+  ],
+  "[].labels": [
+   "object"
+  ],
+  "[].labels.capabilities": [
+   "str"
+  ],
+  "[].labels.category": [
+   "str"
+  ],
+  "[].labels.caveats": [
+   "str"
+  ],
+  "[].labels.credentials": [
+   "str"
+  ],
+  "[].labels.documentation": [
+   "str"
+  ],
+  "[].labels.format": [
+   "str"
+  ],
+  "[].labels.markets": [
+   "str"
+  ],
+  "[].labels.setup": [
+   "str"
+  ],
+  "[].labels.steps": [
+   "str"
+  ],
+  "[].locale": [
+   "str"
+  ],
+  "[].manual_delivery": [
+   "null",
+   "str"
+  ],
+  "[].name": [
+   "str"
+  ],
+  "[].needs_base_url": [
+   "bool"
+  ],
+  "[].notes": [
+   "str"
+  ],
+  "[].notes_language": [
+   "str"
+  ],
+  "[].renderer": [
+   "str"
+  ],
+  "[].renderer_syntax": [
+   "str"
+  ],
+  "[].sandbox": [
+   "object"
+  ],
+  "[].sandbox.access": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.auth_url": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.notes": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.notes_language": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.source": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.status": [
+   "str"
+  ],
+  "[].sandbox.status_label": [
+   "str"
+  ],
+  "[].sandbox.switches_host": [
+   "bool"
+  ],
+  "[].sandbox.url": [
+   "null",
+   "str"
+  ],
+  "[].sandbox.verified_on": [
+   "null",
+   "str"
+  ],
+  "[].sandbox_url": [
+   "null",
+   "str"
+  ],
+  "[].steps": [
+   "list"
+  ],
+  "[].steps[]": [
+   "object"
+  ],
+  "[].steps[].key": [
+   "str"
+  ],
+  "[].steps[].text": [
+   "str"
+  ],
+  "[].supports": [
+   "list"
+  ],
+  "[].supports[]": [
+   "str"
+  ],
+  "[].transport": [
+   "str"
+  ],
+  "[].verification_label": [
+   "null",
+   "str"
+  ]
+ }
+}

@@ -64,11 +64,11 @@ def qr_url(nif: str, number: str, issue_date: date, total: Decimal | str, *,
     """
     nif = (nif or "").strip().upper()
     if len(nif) != 9:
-        raise ValidationError(f"QR VERI*FACTU: NIF '{nif}' (9 caratteri)")
+        raise ValidationError(f"QR VERI*FACTU: NIF di {len(nif)} caratteri (ne servono 9)")
     number = (number or "").strip()
     if not 1 <= len(number) <= 60 or not all(32 <= ord(ch) <= 126 for ch in number):
         raise ValidationError(
-            f"QR VERI*FACTU: numserie '{number}' (1–60 caratteri ASCII stampabili)")
+            "QR VERI*FACTU: numserie non valido (1–60 caratteri ASCII stampabili)")
     amount = amount_text(Decimal(str(total)))
     if len(amount.lstrip("-").split(".")[0]) > 12:
         raise ValidationError(f"QR VERI*FACTU: importo {amount} oltre 12 cifre intere")

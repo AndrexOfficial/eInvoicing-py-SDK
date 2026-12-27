@@ -26,11 +26,12 @@ from __future__ import annotations
 import copy
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from ._notice import notice
 from .documents import (
     ProForma,
     Quote,
@@ -205,11 +206,12 @@ def balance_invoice(document: Quote | ProForma | Invoice, advances: Sequence[Inv
             raise ValidationError(
                 f"Saldo: la nota {note.number} non cita nessuno degli acconti dedotti")
     if isinstance(document, Invoice):
-        invoice = copy.deepcopy(document)
-        invoice.number, invoice.date = number, date
-        invoice.document_type = overrides.pop("document_type", DocumentType.INVOICE)
-        for key, value in overrides.items():
-            setattr(invoice, key, value)
+        overrides.setdefault("document_type", DocumentType.INVOICE)
+        known = {f.name for f in fields(Invoice)}
+        for name in sorted(overrides.keys() - known):
+            notice(f"Saldo: la fattura non ha il campo {name}, e il valore non finisce da nessuna parte")
+        invoice = replace(copy.deepcopy(document), number=number, date=date,
+                          **{name: value for name, value in overrides.items() if name in known})
     else:
         invoice = document.to_invoice(number=number, date=date, **overrides)
 
@@ -442,8 +444,13 @@ def debit_note_for(invoice: Invoice, *, number: str, date: date,
 
 # ── la fattura dopo lo scontrino ──────────────────────────────────────────
 
-#: Il limite della fattura semplificata, IVA inclusa (art. 21-bis DPR 633/72).
+#: Il limite della fattura semplificata, IVA inclusa (art. 21-bis DPR 633/72; dal
+#: 2027 art. 73 del testo unico IVA, D.Lgs. 10/2026).
 SIMPLIFIED_LIMIT = Decimal("400")
+
+#: Quanto può scostarsi, per aliquota, una fattura dal suo scontrino: i prezzi IVA
+#: inclusa scorporati danno qualche centesimo, mai di più.
+_CENTS_PER_RATE = Decimal("0.05")
 
 
 def simplified_eligibility(total: Decimal | int | str, *, seller: Party | None = None,
@@ -524,6 +531,11 @@ def invoice_from_receipt(receipt: CommercialDocument, *, seller: Party, buyer: P
     fields.update(overrides)
     invoice = Invoice(**fields)
     drift = receipt.total() - invoice.total_document()
+    if abs(drift) > _CENTS_PER_RATE * max(len(invoice.vat_summary()), 1):
+        raise ValidationError(
+            f"Fattura da scontrino: il documento commerciale è di {receipt.total()}, la "
+            f"fattura con i campi indicati è di {invoice.total_document()}. Le due cifre "
+            "descrivono lo stesso incasso e devono coincidere")
     if drift:
         # Un centesimo, quasi sempre: ed è quello che non tornerebbe alla
         # chiusura se la fattura dicesse un totale diverso dallo scontrino.
@@ -717,7 +729,9 @@ def refund(original: Invoice | CommercialDocument | Deposit, *, number: str, dat
 
 # ── numerazione ───────────────────────────────────────────────────────────
 
-_PLACEHOLDER = re.compile(r"\{(seq|year|yy|prefix)(?::(\d+))?\}")
+_PLACEHOLDER = re.compile(r"\{(seq|year|yy|prefix)(?::(\d{1,6}))?\}")
+#: ``Numero`` in FatturaPA: String20.
+_NUMBER_LENGTH = 20
 
 
 @dataclass(frozen=True)
@@ -736,6 +750,18 @@ class NumberFormat:
     pattern: str = "{seq}/{year}"
     prefix: str = ""
 
+    def __post_init__(self) -> None:
+        names = [m.group(1) for m in _PLACEHOLDER.finditer(self.pattern)]
+        if "seq" not in names or len(names) != len(set(names)):
+            raise ValidationError(
+                "Forma dei numeri: serve {seq} una volta, e nessun segnaposto due volte")
+        if set(_PLACEHOLDER.sub("", self.pattern)) & set("{}"):
+            raise ValidationError(
+                "Forma dei numeri: i segnaposto sono {seq}, {seq:4}, {year}, {yy} e {prefix}")
+        if any(int(m.group(2) or 0) > _NUMBER_LENGTH for m in _PLACEHOLDER.finditer(self.pattern)):
+            raise ValidationError(
+                f"Forma dei numeri: al massimo {_NUMBER_LENGTH} cifre per il progressivo")
+
     def format(self, seq: int, year: int) -> str:
         if seq < 1:
             raise ValidationError("Il progressivo parte da 1")
@@ -747,9 +773,9 @@ class NumberFormat:
             return value.zfill(width) if name == "seq" else value
 
         number = _PLACEHOLDER.sub(fill, self.pattern)
-        if len(number) > 20 or not all(" " <= ch <= "~" for ch in number):
+        if len(number) > _NUMBER_LENGTH or not all(" " <= ch <= "~" for ch in number):
             raise ValidationError(
-                f"Numero '{number}': al massimo 20 caratteri ASCII stampabili")
+                f"Numero '{number}': al massimo {_NUMBER_LENGTH} caratteri ASCII stampabili")
         return number
 
     def _regex(self) -> re.Pattern[str]:
@@ -758,8 +784,9 @@ class NumberFormat:
         for match in _PLACEHOLDER.finditer(self.pattern):
             parts.append(re.escape(self.pattern[cursor:match.start()]))
             name = match.group(1)
-            parts.append({"seq": r"(?P<seq>\d+)", "year": r"(?P<year>\d{4})",
-                          "yy": r"(?P<yy>\d{2})", "prefix": re.escape(self.prefix)}[name])
+            parts.append({"seq": rf"(?P<seq>[0-9]{{1,{_NUMBER_LENGTH}}})",
+                          "year": r"(?P<year>[0-9]{4})", "yy": r"(?P<yy>[0-9]{2})",
+                          "prefix": re.escape(self.prefix)}[name])
             cursor = match.end()
         parts.append(re.escape(self.pattern[cursor:]))
         return re.compile("".join(parts))
@@ -780,6 +807,18 @@ class NumberFormat:
         if parsed is None or (parsed[1] is not None and parsed[1] != year):
             return self.format(1, year)
         return self.format(parsed[0] + 1, year)
+
+
+def _missing(ordered: Sequence[int], limit: int) -> list[int]:
+    """I primi ``limit`` numeri che mancano, da 1 all'ultimo di ``ordered``."""
+    out: list[int] = []
+    previous = 0
+    for number in ordered:
+        out.extend(range(previous + 1, min(number, previous + 1 + limit - len(out))))
+        if len(out) == limit:
+            break
+        previous = number
+    return out
 
 
 def check_sequence(documents: Iterable[tuple[str, date]], *,
@@ -816,10 +855,9 @@ def check_sequence(documents: Iterable[tuple[str, date]], *,
                     f"Il progressivo {seq} del {year} compare due volte "
                     f"(«{seen[seq]}» e «{number}»)."))
             seen[seq] = number
-        ordered = sorted(seen)
-        missing = sorted(set(range(1, ordered[-1] + 1)) - set(ordered)) if ordered else []
+        missing = _missing(sorted(seen), 11)
         if missing:
-            shown = ", ".join(str(m) for m in missing[:10]) + ("…" if len(missing) > 10 else "")
+            shown = ", ".join(map(str, missing[:10])) + ("…" if len(missing) > 10 else "")
             out.append(Advisory(
                 "numbering_gap",
                 f"Nel {year} mancano i progressivi {shown}: la numerazione deve "

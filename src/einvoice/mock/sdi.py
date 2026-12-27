@@ -3,7 +3,7 @@
 **I controlli.** :func:`check_sdi_file` rifà sul file — non sul modello — i
 controlli dell'Appendice 1 delle specifiche tecniche 1.9, con i codici e le
 tolleranze ufficiali (le specifiche 1.10, dall'11 gennaio 2027, hanno gli
-stessi 65 codici: cambia lo schema, che ammette il regime RF21 — il mock lo
+stessi 69 codici: cambia lo schema, che ammette il regime RF21 — il mock lo
 accetta solo nei file ricevuti da quel giorno, ``received_on``). Sul file, perché è il file che SdI riceve: un modello
 corretto reso in un XML sbagliato è una fattura scartata, e l'unico modo di
 accorgersene prima è rifare i conti sulle stringhe scritte.
@@ -41,14 +41,15 @@ import base64
 import hashlib
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from xml.etree import ElementTree as ET
 
-from .._xml import parse_untrusted
+from .._xml import parse_untrusted, serialize
 from ..enums import FatturaPASchema
 from ..sdi_codes import describe_sdi_error
 from ..taxid import validate_codice_fiscale, validate_tax_id_full
+from .days import fiscal_day
 from .model import Finding, MockArtifact
 
 __all__ = [
@@ -198,11 +199,11 @@ class SdiRegistry:
     """La memoria del Sistema di Interscambio simulato.
 
     Due cose che SdI sa e un file non dice: cosa è già stato trasmesso, e quali
-    identificativi esistono. La prima si riempie da sola a ogni file accettato;
+    identificativi esistono. La prima si riempie da sola a ogni file ricevuto;
     la seconda la riempie chi prova, per far scattare i controlli d'anagrafe.
     """
 
-    #: I nomi file già ricevuti (controllo 00002).
+    #: I nomi file già ricevuti, anche dei file scartati (controllo 00002).
     filenames: set[str] = field(default_factory=set)
     #: Le fatture già accettate (controllo 00404).
     documents: set[tuple] = field(default_factory=set)
@@ -673,14 +674,16 @@ def check_sdi_file(content: bytes, *, filename: str | None = None,
 
     ``registry`` è la memoria fra un file e l'altro: senza, i controlli di
     unicità valgono solo dentro il file (un lotto con due numeri uguali). Con
-    ``record=True`` un file che supera i controlli viene ricordato, come fa
-    SdI: il secondo invio dello stesso è un duplicato.
+    ``record=True`` il file viene ricordato, come fa SdI: il secondo invio dello
+    stesso è un duplicato. Di un file scartato si ricorda solo il nome: la fattura
+    corretta riparte con lo stesso numero e un nome nuovo (FAQ di fatturapa.gov.it,
+    «Errori frequenti», codice 00002).
 
     Non solleva mai: un file illeggibile è un esito (``00200``), non
     un'eccezione — esattamente come per chi lo trasmette davvero.
     """
     registry = registry if registry is not None else SdiRegistry()
-    checker = _Checker(registry, received_on or date.today())
+    checker = _Checker(registry, received_on or fiscal_day(datetime.now(UTC)))
     result = checker.result
 
     if filename is not None:
@@ -688,6 +691,8 @@ def check_sdi_file(content: bytes, *, filename: str | None = None,
             checker.add("00001", f"«{filename}»")
         elif filename.lower() in registry.filenames:
             checker.add("00002", f"«{filename}»")
+        elif record:
+            registry.filenames.add(filename.lower())
     if len(content) > max_size:
         checker.add("00003", f"{len(content)} byte, limite {max_size}")
 
@@ -718,8 +723,6 @@ def check_sdi_file(content: bytes, *, filename: str | None = None,
             checker.ordinary_body(body, position)
 
     if record and result.accepted:
-        if filename is not None:
-            registry.filenames.add(filename.lower())
         registry.documents.update(result.keys)
     return result
 
@@ -784,19 +787,18 @@ def _mock_signature(parent: ET.Element, digest_of: bytes) -> None:
     C'è perché senza di essa la ricevuta non rispetterebbe lo schema, e chi la
     legge in produzione la trova sempre.
     """
-    ds = f"{{{_NS_DS}}}"
-    signature = ET.SubElement(parent, f"{ds}Signature", {"Id": "MOCK-NON-VALIDA"})
-    info = ET.SubElement(signature, f"{ds}SignedInfo")
-    ET.SubElement(info, f"{ds}CanonicalizationMethod",
+    signature = ET.SubElement(parent, "ds:Signature", {"Id": "MOCK-NON-VALIDA"})
+    info = ET.SubElement(signature, "ds:SignedInfo")
+    ET.SubElement(info, "ds:CanonicalizationMethod",
                   {"Algorithm": "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"})
-    ET.SubElement(info, f"{ds}SignatureMethod",
+    ET.SubElement(info, "ds:SignatureMethod",
                   {"Algorithm": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"})
-    reference = ET.SubElement(info, f"{ds}Reference", {"URI": ""})
-    ET.SubElement(reference, f"{ds}DigestMethod",
+    reference = ET.SubElement(info, "ds:Reference", {"URI": ""})
+    ET.SubElement(reference, "ds:DigestMethod",
                   {"Algorithm": "http://www.w3.org/2001/04/xmlenc#sha256"})
-    ET.SubElement(reference, f"{ds}DigestValue").text = base64.b64encode(
+    ET.SubElement(reference, "ds:DigestValue").text = base64.b64encode(
         hashlib.sha256(digest_of).digest()).decode("ascii")
-    ET.SubElement(signature, f"{ds}SignatureValue").text = base64.b64encode(
+    ET.SubElement(signature, "ds:SignatureValue").text = base64.b64encode(
         b"FIRMA SIMULATA - NESSUN VALORE").decode("ascii")
 
 
@@ -833,9 +835,7 @@ def build_receipt(
     if roots is None or kind not in roots:
         raise ValueError(f"ricevuta {kind!r} non prevista per il flusso {flow!r}")
     ns = _NS_B2B if flow == "b2b" else _NS_PA
-    ET.register_namespace("types", ns)
-    ET.register_namespace("ds", _NS_DS)
-    root = ET.Element(f"{{{ns}}}{roots[kind]}", {"versione": "1.0"})
+    root = ET.Element(f"types:{roots[kind]}", {"versione": "1.0"})
     event_at = event_at or received_at
     digest = hashlib.sha256(content).hexdigest()
     message_id = str(int(sdi_id[-9:]) + progressive)
@@ -901,7 +901,7 @@ def build_receipt(
             el("DataOraConsegna", _timestamp(event_at))
             recipient()
         elif kind == "MC" and flow == "b2b":
-            el("DataMessaADisposizione", event_at.date().isoformat())
+            el("DataMessaADisposizione", fiscal_day(event_at).isoformat())
         if kind == "NS":
             errors = el("ListaErrori")
             for finding in (findings or [])[:200]:
@@ -923,8 +923,7 @@ def build_receipt(
             el("HashFileOriginale", digest)
         _mock_signature(root, content)
 
-    ET.indent(root)
-    xml = ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    xml = serialize(root, {"types": ns, "ds": _NS_DS})
     return MockArtifact(name=receipt_filename(invoice_filename, kind, progressive),
                         kind=kind, mime="application/xml", content=xml)
 

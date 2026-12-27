@@ -11,29 +11,41 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "einvoice"
-version = "0.12.1"
-description = "Standalone, reusable e-invoicing engine for the EU-27, the UK, Switzerland and the US: EN 16931 in both syntaxes (UBL Peppol BIS 3.0 and UN/CEFACT CII for Factur-X / ZUGFeRD / Chorus Pro) plus FatturaPA/SdI (PEC, SdICoop), KSeF FA(3) for Poland, Facturae/FACe and VERI*FACTU for Spain, national CIUS selection (XRechnung, NLCIUS, CIUS-RO), 30 country profiles with check-digit tax-id validation and e-invoicing regime data, CAdES (.p7m) and XAdES signing, conservation export, and presets for 77 platforms (Fiscozen, Storecove, Aruba, FattureInCloud, Chorus Pro, …)."
+version = "0.13.0"
+description = "Electronic invoicing for Italy and Europe: FatturaPA/SdI, Peppol UBL, Factur-X/CII, KSeF, Facturae. Model, XML, sending, receiving, and a local simulator to test it all."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "einvoice contributors" }]
 keywords = [
-    "fatturapa", "fatturazione-elettronica", "sdi", "e-invoice", "einvoicing",
-    "italy", "peppol", "ubl", "cii", "en16931", "factur-x", "zugferd",
-    "europe", "xrechnung", "nlcius", "uk", "switzerland", "usa",
-    "cades", "p7m", "conservazione", "vat", "vies",
+    "e-invoice", "einvoicing", "electronic-invoicing", "vat",
+    "fattura-elettronica", "fatturazione-elettronica", "fatturapa", "sdi",
+    "sistema-di-interscambio", "ddt", "corrispettivi", "p7m",
+    "en16931", "peppol", "ubl", "cii", "factur-x", "zugferd", "xrechnung",
+    "ksef", "facturae", "verifactu",
 ]
 classifiers = [
+    # Il repository è privato: con questa riga PyPI rifiuta il pacchetto anche se qualcuno
+    # prova a caricarlo. Ai prodotti arriva come file (docs/DISTRIBUTION.md).
+    "Private :: Do Not Upload",
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
     # La licenza sta in `license`: il classifier è deprecato (PEP 639).
+    "Natural Language :: English",
+    "Natural Language :: Italian",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Office/Business :: Financial :: Accounting",
+    "Topic :: Office/Business :: Financial :: Point-Of-Sale",
+    "Topic :: Text Processing :: Markup :: XML",
     "Typing :: Typed",
 ]
 
@@ -80,9 +92,11 @@ einvoice = "einvoice.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/AndrexOfficial/eInvoicing-py-SDK"
+Documentation = "https://github.com/AndrexOfficial/eInvoicing-py-SDK/blob/main/docs/QUICKSTART.md"
 Repository = "https://github.com/AndrexOfficial/eInvoicing-py-SDK"
 Issues = "https://github.com/AndrexOfficial/eInvoicing-py-SDK/issues"
 Changelog = "https://github.com/AndrexOfficial/eInvoicing-py-SDK/blob/main/CHANGELOG.md"
+Security = "https://github.com/AndrexOfficial/eInvoicing-py-SDK/security/policy"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -93,6 +107,9 @@ einvoice = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Una prova che aspetta per sempre ferma la suite e dice dov'era, invece di tenerla appesa.
+faulthandler_timeout = 180
+faulthandler_exit_on_timeout = true
 
 [tool.ruff]
 line-length = 120

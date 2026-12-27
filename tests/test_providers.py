@@ -5,6 +5,8 @@ renderer. The tests below mostly guard the claims we make *about our own
 confidence* — a preset that quietly pretends its endpoints are verified is
 worse than no preset at all, because it fails on first use in production.
 """
+from pathlib import Path
+
 import pytest
 
 from einvoice.errors import ProviderConfigError
@@ -73,8 +75,17 @@ def test_verified_presets_are_the_ones_with_dedicated_adapters():
     VERI*FACTU: addresses from the AEAT's WSDL, message validated against its
     schemas. FACe: no address to get wrong, the package writes and signs the
     file (validated against the Facturae schema) and a person uploads it."""
+    dedicated = {"aruba", "fattureincloud", "ksef", "face", "verifactu"}
     verified = {k for k, p in PROVIDER_PRESETS.items() if p.endpoints_verified}
-    assert verified == {"aruba", "fattureincloud", "ksef", "face", "verifactu"}
+    assert dedicated <= verified
+    # Un preset sull'hub può dirlo solo se segue per intero un contratto
+    # pubblico: lo dimostra la prova che ne ricostruisce le richieste.
+    proofs = "".join(path.read_text(encoding="utf-8")
+                     for path in Path(__file__).parent.glob("test_presets_*.py"))
+    for key in sorted(verified - dedicated):
+        preset = PROVIDER_PRESETS[key]
+        assert preset.transport == "hub" and preset.docs_verified_on, key
+        assert f'"{key}"' in proofs, f"{key}: nessuna prova del suo contratto in test_presets_*.py"
 
 
 # ── Fiscozen, the one that was asked for by name ───────────────────────────
@@ -97,7 +108,7 @@ def test_fiscozen_says_plainly_that_its_endpoints_are_unconfirmed():
 
 def test_building_a_transport_without_credentials_names_what_is_missing():
     with pytest.raises(ProviderConfigError) as exc:
-        transport_for_provider("fiscozen")
+        transport_for_provider("fiscozen", environment="production")
     message = str(exc.value)
     assert "api_key" in message and "base_url" in message
     assert "fiscozen.it" in message, "the error should point at the vendor's docs"
@@ -105,7 +116,7 @@ def test_building_a_transport_without_credentials_names_what_is_missing():
 
 def test_building_a_transport_with_credentials_works():
     transport = transport_for_provider(
-        "fiscozen", api_key="secret", base_url="https://api.fiscozen.example",
+        "fiscozen", api_key="secret", base_url="https://api.fiscozen.example", environment="production",
     )
     assert transport.name == "fiscozen"
     assert transport.base == "https://api.fiscozen.example"
@@ -114,7 +125,7 @@ def test_building_a_transport_with_credentials_works():
 def test_caller_extra_overrides_the_preset_defaults():
     """Vendors rename fields between plan tiers; the caller must win."""
     transport = transport_for_provider(
-        "fiscozen", api_key="k", base_url="https://x",
+        "fiscozen", api_key="k", base_url="https://x", environment="production",
         extra={"content_field": "documentXml"},
     )
     assert transport.config.extra["content_field"] == "documentXml"
@@ -133,15 +144,16 @@ def test_sandbox_url_is_preferred_in_sandbox_mode():
 
 def test_explicit_base_url_beats_the_preset():
     transport = transport_for_provider(
-        "aruba", username="u", password="p", base_url="https://my.gateway",
+        "aruba", username="u", password="p", base_url="https://my.gateway", environment="production",
     )
     assert transport.base == "https://my.gateway"
 
 
 def test_national_platforms_that_need_a_foreign_syntax_say_so():
-    """KSeF and FACe do NOT take UBL. A preset that stayed silent about that
-    would send a valid EN 16931 document straight into a rejection. FACe now
-    gets the Facturae this package writes, so the preset says it by renderer."""
+    """KSeF does not take UBL, and FACe takes it only with a CIUS of its own
+    that this package does not write. A preset that stayed silent about that
+    would send a valid EN 16931 document straight into a rejection. FACe gets
+    the Facturae this package writes, so the preset says it by renderer."""
     preset = preset_for("face")
     assert preset.renderer == "facturae" and preset.incompatible_national_format is None
 

@@ -55,20 +55,31 @@ import base64
 import re
 from datetime import date
 from decimal import Decimal
+from itertools import groupby
 from pathlib import PurePosixPath
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from .._xml import serialize
 from ..enums import TESTO_UNICO_IVA_FROM, FatturaPASchema, VatNature
 from ..errors import RenderError, ValidationError
-from ..models import Address, Carrier, Invoice, LineItem, Party, TransportDetails, VatSummary
-from ..money import D, fmt2, fmt6, fmt_rate
-from ..naming import sdi_filename
+from ..models import (
+    Address,
+    Carrier,
+    Invoice,
+    LineItem,
+    Party,
+    Payment,
+    TransportDetails,
+    VatSummary,
+)
+from ..money import D, fmt2, fmt6, fmt_rate, q2
+from ..naming import sdi_filename, to_base36
+from ..taxid import ascii_code
 from .base import InvoiceRenderer, RenderedDocument, require_invoice
 from .latin import to_latin
 
 FATTURAPA_NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2"
-ET.register_namespace("p", FATTURAPA_NS)
 
 #: ``DatiGenerali`` children in schema order. The renderer used to follow the
 #: caller's order, so a credit note listing the invoice before the purchase
@@ -88,10 +99,31 @@ _EMAIL = re.compile(r".+@.+[.]+.+")
 _REA = re.compile(r"^([A-Za-z]{2})\s*[-/ ]\s*(.{1,20})$")
 
 
+#: The coded fields nothing else checks: the pattern of their XSD type (the same
+#: in 1.2.3 and 1.2.4) and what to tell the operator. Written as they came, they
+#: were a file SdI discards with 00200 hours after the invoice was issued.
+_ATOM = "[!#-'*+/-9=?A-Z^-~-]+"
+_CODED = {tag: (re.compile(pattern), wanted) for tag, pattern, wanted in (
+    ("IdPaese", "[A-Z]{2}", "due lettere maiuscole"),
+    ("Nazione", "[A-Z]{2}", "due lettere maiuscole"),
+    ("CAP", "[0-9]{5}", "cinque cifre"),
+    ("PECDestinatario", rf"{_ATOM}([.]{_ATOM})*@{_ATOM}([.]{_ATOM})*", "un indirizzo PEC"),
+    ("TipoCassa", "TC(0[1-9]|1[0-9]|2[0-2])", "un codice da TC01 a TC22"),
+    ("CausalePagamento", "[A-EG-IL-Z]|L1|M1|M2|O1|V1|ZO", "una causale del modello CU (A, B, L1…)"),
+    ("CondizioniPagamento", "TP0[1-3]", "TP01, TP02 o TP03"),
+    ("IBAN", "[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}", "due lettere, due cifre e da 11 a 30 caratteri"),
+    ("BIC", "[A-Z]{6}[A-Z2-9][A-NP-Z0-9]([A-Z0-9]{3})?", "8 o 11 caratteri"),
+)}
+
+
 def _el(parent: ET.Element, tag: str, text=None) -> ET.Element:
     e = ET.SubElement(parent, tag)
     if text is not None:
         e.text = str(text)
+        pattern, wanted = _CODED.get(tag, (None, ""))
+        if pattern is not None and not pattern.fullmatch(e.text):
+            raise ValidationError(f"{tag}: valore non ammesso da FatturaPA, serve {wanted} "
+                                  "(SdI scarterebbe il file con 00200)")
     return e
 
 
@@ -137,16 +169,15 @@ def _anagrafica(parent: ET.Element, party: Party | Carrier, role: str) -> None:
 def _indirizzo(parent: ET.Element, tag: str, a: Address, role: str) -> None:
     sede = _el(parent, tag)
     _txt(sede, "Indirizzo", a.street, field=f"{role}: indirizzo", max_len=60)
-    if a.country != "IT" and not (len(a.postcode) == 5 and a.postcode.isdigit()):
-        _el(sede, "CAP", "00000")
-    else:
-        _el(sede, "CAP", a.postcode)
+    postcode = ascii_code(a.postcode)
+    foreign = a.country != "IT" and not re.fullmatch("[0-9]{5}", postcode)
+    _el(sede, "CAP", "00000" if foreign else postcode)
     _txt(sede, "Comune", a.city, field=f"{role}: comune", max_len=60)
     if a.province and a.country == "IT":
         province = a.province.strip().upper()
         if not (len(province) == 2 and province.isascii() and province.isalpha()):
             raise ValidationError(
-                f"{role}: provincia '{a.province}' non valida (sigla di due lettere)")
+                f"{role}: provincia non valida (serve la sigla di due lettere)")
         _el(sede, "Provincia", province)
     _el(sede, "Nazione", a.country)
 
@@ -154,16 +185,17 @@ def _indirizzo(parent: ET.Element, tag: str, a: Address, role: str) -> None:
 def _codice_fiscale(parent: ET.Element, value: str | None, role: str) -> None:
     if not value:
         return
-    cf = "".join(value.split()).upper()
+    cf = "".join(ascii_code(value).split()).upper()
     if not (11 <= len(cf) <= 16 and cf.isascii() and cf.isalnum()):
-        raise ValidationError(f"{role}: codice fiscale '{value}' non valido")
+        raise ValidationError(
+            f"{role}: codice fiscale non valido (da 11 a 16 lettere e cifre)")
     _el(parent, "CodiceFiscale", cf)
 
 
 def _email(parent: ET.Element, value: str, role: str) -> None:
     email = value.strip()
-    if len(email) > 256 or not _EMAIL.fullmatch(email):
-        raise ValidationError(f"{role}: indirizzo email '{value}' non valido")
+    if not 7 <= len(email) <= 256 or not email.isprintable() or not _EMAIL.fullmatch(email):
+        raise ValidationError(f"{role}: indirizzo email non valido")
     _el(parent, "Email", email)
 
 
@@ -231,16 +263,39 @@ def _dati_trasporto(parent: ET.Element, t: TransportDetails, seller_country: str
         _indirizzo(block, "IndirizzoResa", t.delivery_address, "Luogo di consegna")
 
 
-def _line_discounts(ln: LineItem) -> list[tuple[str, Decimal]]:
+def _line_discounts(number: int, ln: LineItem) -> list[tuple[str, Decimal]]:
     """The line's discounts as FatturaPA wants them: ``(Tipo, Importo per unità)``."""
     if not ln.discounts:
         return []
     if ln.quantity == 0:
         raise ValidationError(
-            f"Riga '{ln.description}': sconto su una riga a quantità zero — in "
+            f"Riga {number}: sconto su una riga a quantità zero — in "
             "FatturaPA lo sconto di riga è per unità, e non c'è unità a cui applicarlo")
     per = abs(ln.quantity)
     return [("MG" if d.is_charge else "SC", D(d.amount) / per) for d in ln.discounts]
+
+
+def _line_percentages(ln: LineItem, price: str, qty: str,
+                      discounts: list[tuple[str, str]], total: str) -> list[str | None]:
+    """``Percentuale`` of each line discount, or ``None`` where the amount goes alone.
+
+    The specifications describe ``Percentuale`` and ``Importo`` (2.2.1.10) and
+    the formula of 00423, and do not say which one counts when both are there
+    (Allegato A 1.10). So the percentages go beside their amounts only if the
+    line adds up whichever of the two is read, each percentage applied to what
+    the ones before it left; otherwise the amounts go alone, as they always did
+    up to 0.12.1. ``RateType`` has two decimals and no sign: a third of a price
+    is an amount, not a percentage.
+    """
+    rates = [p if p is not None and 0 < p <= 100 and p == q2(p) else None
+             for p in ln.discount_percentages()]
+    unit = D(price)
+    for (kind, amount), rate in zip(discounts, rates, strict=True):
+        step = D(amount) if rate is None else unit * rate / Decimal("100")
+        unit += step if kind == "MG" else -step
+    if abs(unit * D(qty) - D(total)) >= Decimal("0.01"):
+        return [None] * len(rates)
+    return [None if rate is None else fmt_rate(rate) for rate in rates]
 
 
 def _altri_dati_gestionali(det: ET.Element, ln: LineItem, number: int) -> None:
@@ -275,7 +330,7 @@ def _writes_nature(rate: Decimal, nature: Any, doc_type: str) -> bool:
     return nature is not None and (rate == 0 or doc_type == "TD16")
 
 
-def _check_line_total(number: int, ln: LineItem, price: str, qty: str,
+def _check_line_total(number: int, price: str, qty: str,
                       discounts: list[tuple[str, str]], total: str) -> None:
     """SdI check 00423, recomputed on the strings actually written.
 
@@ -290,7 +345,7 @@ def _check_line_total(number: int, ln: LineItem, price: str, qty: str,
     expected = unit * D(qty)
     if abs(expected - D(total)) >= Decimal("0.01"):
         raise RenderError(
-            f"Riga {number} '{ln.description}': PrezzoTotale {total} diverso da "
+            f"Riga {number}: PrezzoTotale {total} diverso da "
             f"(PrezzoUnitario ± sconti) × Quantità = {expected:.8f}. SdI la "
             "scarterebbe con codice 00423."
         )
@@ -391,15 +446,62 @@ def _same_text(a: str, b: str) -> bool:
         return False
 
 
+def _payments(body: ET.Element, invoice: Invoice) -> None:
+    """``DatiPagamento``, one block for each run of payments with the same
+    condition: an advance already paid (TP03) and the instalments of the rest
+    (TP01) are two, and written in one they all took the condition of the first."""
+    payable = invoice.total_payable() if invoice.payments else Decimal("0")
+    for condition, payments in groupby(invoice.payments, key=lambda p: p.condition):
+        pay = _el(body, "DatiPagamento")
+        _el(pay, "CondizioniPagamento", condition)
+        for p in payments:
+            _payment(pay, p, payable)
+
+
+def _payment(pay: ET.Element, p: Payment, payable: Decimal) -> None:
+    det = _el(pay, "DettaglioPagamento")
+    has_account = bool(p.account and p.account.iban)
+    # Beneficiario is the FIRST child of DettaglioPagamento. It used to
+    # be written after ImportoPagamento, beside the bank — where a
+    # comment said the schema wanted it, and where the schema refuses it.
+    if has_account and p.account is not None:
+        _txt(det, "Beneficiario", p.account.holder, field="Beneficiario",
+             max_len=200, required=False)
+    _el(det, "ModalitaPagamento", p.means.value)
+    if p.due_date:
+        _el(det, "DataScadenzaPagamento", p.due_date.isoformat())
+    _el(det, "ImportoPagamento", fmt2(p.amount if p.amount is not None else payable))
+    if has_account and p.account is not None:
+        _txt(det, "IstitutoFinanziario", p.account.bank_name,
+             field="Istituto finanziario", max_len=80, required=False)
+        # IBANs are printed in groups of four; the schema wants none of
+        # the spaces a person copies along with the number.
+        _el(det, "IBAN", "".join(p.account.iban.split()).upper())
+        if p.account.bic:
+            _el(det, "BIC", "".join(p.account.bic.split()).upper())
+
+
+def _progressive(value: int | str) -> str:
+    """The sender's progressive as SdI reads it: a counter becomes five base-36 characters."""
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValidationError("progressivo_invio è un contatore intero o un testo di 1-5 lettere e cifre")
+    return to_base36(value)
+
+
 def build_fattura_xml(
     invoice: Invoice,
     *,
-    progressivo_invio: str = "00001",
+    progressivo_invio: int | str = "00001",
     transmitter: tuple[str, str] | None = None,
     schema: FatturaPASchema | str | None = None,
     transmission_date: date | None = None,
 ) -> bytes:
     """Render ``invoice`` to FatturaPA 1.2 XML bytes.
+
+    ``progressivo_invio`` is the sender's progressive of the file, a counter or
+    its text. SdI refuses a repeated file name (00002), so every file needs its own.
 
     ``schema`` (``"1.2.3"``, ``"1.2.4"`` or a :class:`FatturaPASchema`) forces
     the schema the file is written for; otherwise ``transmission_date`` —
@@ -427,7 +529,7 @@ def build_fattura_xml(
     doc_type = invoice.document_type.value
 
     root = ET.Element(
-        f"{{{FATTURAPA_NS}}}FatturaElettronica",
+        "p:FatturaElettronica",
         {"versione": invoice.transmission_format.value},
     )
 
@@ -437,7 +539,7 @@ def build_fattura_xml(
     idt = _el(trasm, "IdTrasmittente")
     _el(idt, "IdPaese", tx_country)
     _el(idt, "IdCodice", tx_code)
-    _el(trasm, "ProgressivoInvio", progressivo_invio)
+    _el(trasm, "ProgressivoInvio", _progressive(progressivo_invio))
     _el(trasm, "FormatoTrasmissione", invoice.transmission_format.value)
     _el(trasm, "CodiceDestinatario", code)
     if pec:
@@ -462,8 +564,7 @@ def build_fattura_xml(
         match = _REA.match(invoice.seller.registration_number.strip())
         if match is None:
             raise ValidationError(
-                f"Cedente/Prestatore: iscrizione REA "
-                f"'{invoice.seller.registration_number}' non leggibile — atteso "
+                "Cedente/Prestatore: iscrizione REA non leggibile — atteso "
                 "'PR-NUMERO', es. MI-1234567")
         rea = _el(cedente, "IscrizioneREA")
         _el(rea, "Ufficio", match.group(1).upper())
@@ -585,12 +686,12 @@ def build_fattura_xml(
     for i, ln in enumerate(invoice.lines, start=1):
         det = _el(beni, "DettaglioLinee")
         _el(det, "NumeroLinea", i)
-        if ln.article_code:
+        for article in ln.all_article_codes():       # 2.2.1.3, 0..N
             ca = _el(det, "CodiceArticolo")
-            _txt(ca, "CodiceTipo", ln.article_code_type, field=f"Riga {i}: tipo codice articolo",
+            _txt(ca, "CodiceTipo", article.kind, field=f"Riga {i}: tipo codice articolo",
                  max_len=35, ascii_only=True)
-            _txt(ca, "CodiceValore", ln.article_code, field=f"Riga {i}: codice articolo",
-                 max_len=35)
+            _txt(ca, "CodiceValore", article.value,
+                 field=f"Riga {i}: codice articolo {article.kind}", max_len=35)
         _txt(det, "Descrizione", ln.description, field=f"Riga {i}: descrizione", max_len=1000)
         # A negative quantity is a returned item; QuantitaType has no sign, so
         # the sign moves to the price — same amount, the only shape allowed.
@@ -606,16 +707,17 @@ def build_fattura_xml(
             _el(det, "DataFinePeriodo", ln.period_end.isoformat())
         price = fmt6(ln.unit_price * sign)
         _el(det, "PrezzoUnitario", price)
-        written: list[tuple[str, str]] = []
-        for kind, per_unit in _line_discounts(ln):
+        total = fmt2(ln.total)
+        written = [(kind, _fmt_amount8(per_unit)) for kind, per_unit in _line_discounts(i, ln)]
+        percentages = _line_percentages(ln, price, qty, written, total)
+        for (kind, importo), percent in zip(written, percentages, strict=True):
             sm = _el(det, "ScontoMaggiorazione")
             _el(sm, "Tipo", kind)
-            importo = _fmt_amount8(per_unit)
+            if percent is not None:
+                _el(sm, "Percentuale", percent)
             _el(sm, "Importo", importo)
-            written.append((kind, importo))
-        total = fmt2(ln.total)
         _el(det, "PrezzoTotale", total)
-        _check_line_total(i, ln, price, qty, written, total)
+        _check_line_total(i, price, qty, written, total)
         _el(det, "AliquotaIVA", fmt_rate(ln.vat_rate))
         if ln.nature is not None and _writes_nature(ln.vat_rate, ln.nature, doc_type):
             _el(det, "Natura", ln.nature.value)
@@ -661,31 +763,7 @@ def build_fattura_xml(
             _txt(riep, "RiferimentoNormativo", reference,
                  field="Riferimento normativo", max_len=100)
 
-    if invoice.payments:
-        pay = _el(body, "DatiPagamento")
-        _el(pay, "CondizioniPagamento", invoice.payments[0].condition)
-        for p in invoice.payments:
-            det = _el(pay, "DettaglioPagamento")
-            has_account = bool(p.account and p.account.iban)
-            # Beneficiario is the FIRST child of DettaglioPagamento. It used to
-            # be written after ImportoPagamento, beside the bank — where a
-            # comment said the schema wanted it, and where the schema refuses it.
-            if has_account and p.account is not None:
-                _txt(det, "Beneficiario", p.account.holder, field="Beneficiario",
-                     max_len=200, required=False)
-            _el(det, "ModalitaPagamento", p.means.value)
-            if p.due_date:
-                _el(det, "DataScadenzaPagamento", p.due_date.isoformat())
-            amount = p.amount if p.amount is not None else invoice.total_payable()
-            _el(det, "ImportoPagamento", fmt2(amount))
-            if has_account and p.account is not None:
-                _txt(det, "IstitutoFinanziario", p.account.bank_name,
-                     field="Istituto finanziario", max_len=80, required=False)
-                # IBANs are printed in groups of four; the schema wants none of
-                # the spaces a person copies along with the number.
-                _el(det, "IBAN", "".join(p.account.iban.split()).upper())
-                if p.account.bic:
-                    _el(det, "BIC", "".join(p.account.bic.split()).upper())
+    _payments(body, invoice)
 
     for n, att in enumerate(invoice.attachments, start=1):
         a = _el(body, "Allegati")
@@ -699,15 +777,12 @@ def build_fattura_xml(
                  field=f"Allegato {n}: descrizione", max_len=100)
         _el(a, "Attachment", base64.b64encode(att.content).decode("ascii"))
 
-    ET.indent(root)
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return serialize(root, {"p": FATTURAPA_NS})
 
 
 # ── la fattura semplificata (FSM10) ───────────────────────────────────────
 
 FATTURA_SEMPLIFICATA_NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.0"
-# Same prefix as the ordinary invoice: a file has one root, never both.
-ET.register_namespace("ps", FATTURA_SEMPLIFICATA_NS)
 
 
 def _gross_amounts(invoice: Invoice) -> list[tuple[str, Decimal, Decimal, Any]]:
@@ -761,7 +836,7 @@ def _gross_amounts(invoice: Invoice) -> list[tuple[str, Decimal, Decimal, Any]]:
 def build_simplified_fattura_xml(
     invoice: Invoice,
     *,
-    progressivo_invio: str = "00001",
+    progressivo_invio: int | str = "00001",
     transmitter: tuple[str, str] | None = None,
     schema: FatturaPASchema | str | None = None,
     transmission_date: date | None = None,
@@ -795,14 +870,14 @@ def build_simplified_fattura_xml(
                                           invoice.seller.normalized_vat())
     seller, buyer = invoice.seller, invoice.buyer
 
-    root = ET.Element(f"{{{FATTURA_SEMPLIFICATA_NS}}}FatturaElettronicaSemplificata",
+    root = ET.Element("ps:FatturaElettronicaSemplificata",
                       {"versione": "FSM10"})
     header = _el(root, "FatturaElettronicaHeader")
     trasm = _el(header, "DatiTrasmissione")
     idt = _el(trasm, "IdTrasmittente")
     _el(idt, "IdPaese", tx_country)
     _el(idt, "IdCodice", tx_code)
-    _el(trasm, "ProgressivoInvio", progressivo_invio)
+    _el(trasm, "ProgressivoInvio", _progressive(progressivo_invio))
     _el(trasm, "FormatoTrasmissione", "FSM10")
     _el(trasm, "CodiceDestinatario", code)
     if pec:
@@ -826,8 +901,8 @@ def build_simplified_fattura_xml(
         match = _REA.match(seller.registration_number.strip())
         if match is None:
             raise ValidationError(
-                f"Cedente/Prestatore: iscrizione REA '{seller.registration_number}' "
-                "non leggibile — atteso 'PR-NUMERO', es. MI-1234567")
+                "Cedente/Prestatore: iscrizione REA non leggibile — atteso "
+                "'PR-NUMERO', es. MI-1234567")
         rea = _el(cedente, "IscrizioneREA")
         _el(rea, "Ufficio", match.group(1).upper())
         _txt(rea, "NumeroREA", match.group(2), field="Cedente/Prestatore: numero REA",
@@ -889,12 +964,15 @@ def build_simplified_fattura_xml(
                  field=f"Allegato {n}: descrizione", max_len=100)
         _el(a, "Attachment", base64.b64encode(att.content).decode("ascii"))
 
-    ET.indent(root)
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return serialize(root, {"ps": FATTURA_SEMPLIFICATA_NS})
 
 
 class FatturaPARenderer(InvoiceRenderer):
     """FatturaPA (and the simplified FSM10 for TD07–TD09).
+
+    ``progressivo_invio`` ends up in the name of the file, which SdI accepts
+    once (00002 the second time): one renderer per document, with the next
+    number of the sender's counter. An ``int`` is written in base 36.
 
     ``schema`` forces the schema of the file (``"1.2.3"`` or ``"1.2.4"``);
     without it ``transmission_date`` — today when ``None`` — picks the one SdI
@@ -903,11 +981,11 @@ class FatturaPARenderer(InvoiceRenderer):
 
     standard = "fatturapa"
 
-    def __init__(self, *, progressivo_invio: str = "00001",
+    def __init__(self, *, progressivo_invio: int | str = "00001",
                  transmitter: tuple[str, str] | None = None,
                  schema: FatturaPASchema | str | None = None,
                  transmission_date: date | None = None):
-        self.progressivo_invio = progressivo_invio
+        self.progressivo_invio = _progressive(progressivo_invio)
         self.transmitter = transmitter
         self.schema = schema
         self.transmission_date = transmission_date

@@ -1,0 +1,28 @@
+name: Una funzione o un fornitore che manca
+description: Un formato, un paese, un canale, un caso che il pacchetto non copre.
+labels: ["richiesta"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: Che cosa serve, a chi e perché
+      description: Il caso reale, prima della soluzione.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Dove sta scritto
+      description: Specifiche, schema, documentazione dell'API. Per un fornitore serve una pagina pubblica o un contratto che permetta di provarlo.
+    validations:
+      required: true
+  - type: dropdown
+    id: help
+    attributes:
+      label: Si può provare con il servizio vero?
+      options:
+        - Sì, ho un account di prova
+        - Sì, ho un contratto di produzione
+        - "No"
+    validations:
+      required: true

@@ -47,7 +47,6 @@ default è ``False`` proprio per non lasciare quella distinzione all'intuito.
 """
 from __future__ import annotations
 
-import contextlib
 import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -55,12 +54,16 @@ from datetime import date as _date
 from decimal import Decimal
 from enum import Enum
 
+from ._fields import member
+from ._receipt_text import DEFAULT_WIDTH as DEFAULT_WIDTH
+from ._receipt_text import print_receipt, receipt_lines
 from .enums import VatNature
 from .errors import ValidationError
-from .i18n import locale_for_country, normalize_locale, translate
+from .i18n import locale_for_country, normalize_locale
+from .i18n import translate as translate
 from .models import Advisory, Invoice, LineItem, Party, VatSummary
 from .money import D, q2
-from .pos import PosPaymentMethod, ReceiptReference, validate_lottery_code
+from .pos import PosPaymentMethod, ReceiptReference, cash_limit, validate_lottery_code
 
 __all__ = [
     "ReceiptKind",
@@ -72,8 +75,12 @@ __all__ = [
     "check_receipt",
 ]
 
-#: Larghezze tipiche in caratteri: 80 mm ≈ 42/48 colonne, 58 mm ≈ 32.
-DEFAULT_WIDTH = 42
+_CENT = Decimal("0.01")
+
+#: Fino a quanto due prezzi sono lo stesso prezzo, in lordo per pezzo. Un reso che
+#: chiude il centesimo ha un prezzo un po' diverso (:meth:`CommercialDocument.return_document`),
+#: e chi rilegge i prezzi da un archivio li ritrova con meno decimali.
+_SAME_PRICE = Decimal("0.03")
 
 #: I metodi che, in Italia, rendono lo scontrino idoneo alla lotteria: la
 #: lotteria degli scontrini vuole un pagamento **interamente elettronico**.
@@ -127,7 +134,7 @@ class ReceiptPayment:
     reference: str | None = None
 
     def __post_init__(self) -> None:
-        self.method = PosPaymentMethod(self.method)
+        self.method = member(PosPaymentMethod, self.method, "Mezzo di pagamento")
         self.amount = D(self.amount)
         if self.vat_rate is not None:
             self.vat_rate = D(self.vat_rate)
@@ -188,7 +195,7 @@ class CommercialDocument:
     tips: list[ReceiptPayment] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.kind = ReceiptKind(self.kind)
+        self.kind = member(ReceiptKind, self.kind, "Tipo di documento commerciale")
 
     def resolved_locale(self) -> str:
         """La lingua in cui stampare: quella richiesta, altrimenti quella del
@@ -199,14 +206,15 @@ class CommercialDocument:
 
     # ── i numeri ──────────────────────────────────────────────────────
     def line_gross(self, line: LineItem) -> Decimal:
-        """Il lordo di una riga: quello che compare stampato accanto al nome.
+        """Il lordo di una riga, sconti e maggiorazioni compresi.
 
         Arrotondato **per riga**, perché è per riga che il cliente lo legge, e
         un totale che non è la somma di ciò che sta scritto sopra è un totale
         che verrà contestato.
         """
-        unit_gross = line.unit_price * (Decimal("1") + line.vat_rate / Decimal("100"))
-        return q2(unit_gross * line.quantity)
+        net = line.unit_price * line.quantity + sum(
+            (d.signed for d in line.discounts), Decimal("0"))
+        return q2(net * (Decimal("1") + line.vat_rate / Decimal("100")))
 
     def total(self) -> Decimal:
         """Il totale lordo — i soldi che cambiano mano."""
@@ -291,7 +299,9 @@ class CommercialDocument:
         """Il documento che **annulla** questo, per intero.
 
         Si annulla un documento emesso per errore: tutte le righe, lo stesso
-        totale, e i soldi tornano come erano arrivati (salvo ``payments``).
+        totale, e i soldi tornano come erano arrivati (salvo ``payments``), al
+        netto del resto: di una vendita da 122,00 pagata con 150,00 si
+        restituiscono 122,00.
         Le mance non passano sull'annullo: non erano corrispettivo, e se vanno
         restituite è un movimento di cassa, non un documento.
         Per la merce che torna indietro dopo una vendita vera c'è
@@ -299,7 +309,7 @@ class CommercialDocument:
         """
         self._require_sale("annullare")
         return self._reversal(ReceiptKind.VOID, number, date, copy.deepcopy(self.lines),
-                              payments if payments is not None else copy.deepcopy(self.payments))
+                              payments if payments is not None else self._kept_payments())
 
     def return_document(self, *, number: str, date: _date,
                         lines: Mapping[int, Decimal | int | str] | None = None,
@@ -313,12 +323,16 @@ class CommercialDocument:
         della stessa bottiglia passerebbe, e a fine giornata i corrispettivi
         direbbero che si è restituito più di quanto si è venduto.
 
+        Una riga resa a pezzi restituisce il suo prezzo, al centesimo: 81,10 in
+        tre volte sono 27,03, 27,03 e 27,04. Quando la quota di un pezzo non
+        torna, il ``unit_price`` della riga resa si scosta di quanto serve.
+
         :raises ValidationError: una riga che non esiste, o una quantità oltre
             quella ancora rendibile.
         """
         self._require_sale("rendere")
-        remaining = [line.quantity - done for line, done in zip(
-            self.lines, returned_quantities(self, already_returned), strict=True)]
+        done = _already_returned(self, already_returned)
+        remaining = [line.quantity - back.quantity for line, back in zip(self.lines, done, strict=True)]
         wanted = {i: q for i, q in enumerate(remaining) if q > 0} if lines is None else {
             int(i): D(q) for i, q in lines.items()}
         if not wanted:
@@ -329,16 +343,56 @@ class CommercialDocument:
                 raise ValidationError(f"Reso: la riga {index + 1} non esiste")
             if not Decimal("0") < quantity <= remaining[index]:
                 raise ValidationError(
-                    f"Reso: quantità {quantity} per la riga {index + 1} "
-                    f"('{self.lines[index].description}') fuori da (0, {remaining[index]}]")
-            line = copy.deepcopy(self.lines[index])
-            ratio = quantity / line.quantity
-            line.quantity = quantity
-            for discount in line.discounts:
-                discount.amount = q2(discount.amount * ratio)
-            returned.append(line)
+                    f"Reso: quantità {quantity} per la riga {index + 1} fuori da "
+                    f"(0, {remaining[index]}]")
+            returned.append(self._returned_line(self.lines[index], quantity, done[index]))
         return self._reversal(ReceiptKind.RETURN, number, date, returned,
                               list(payments) if payments is not None else [])
+
+    def _returned_line(self, line: LineItem, quantity: Decimal, done: _Returned) -> LineItem:
+        """``quantity`` pezzi di ``line``, col lordo che fa tornare il conto."""
+        piece = copy.deepcopy(line)
+        ratio = quantity / line.quantity
+        piece.quantity = quantity
+        for discount in piece.discounts:
+            discount.amount = q2(discount.amount * ratio)
+        whole, after = self.line_gross(line), done.quantity + quantity
+        left = whole - done.gross
+        if left * whole < 0:
+            left = Decimal("0")  # i resi precedenti hanno già restituito di più
+        if after == line.quantity:
+            return self._priced_at(piece, left)
+        share = whole * after / line.quantity
+        if abs(done.gross + self.line_gross(piece) - share) <= _CENT:
+            return piece
+        low, high = sorted((Decimal("0"), left))
+        return self._priced_at(piece, min(max(q2(share) - done.gross, low), high))
+
+    def _priced_at(self, line: LineItem, gross: Decimal) -> LineItem:
+        """``line`` col prezzo unitario che dà ``gross``, con i decimali che servono."""
+        discounts = sum((d.signed for d in line.discounts), Decimal("0"))
+        exact = (gross / (Decimal("1") + line.vat_rate / Decimal("100")) - discounts) / line.quantity
+        for places in range(4, 16):
+            if self.line_gross(line) == gross:
+                break
+            line.unit_price = exact.quantize(Decimal(1).scaleb(-places))
+        return line
+
+    def _kept_payments(self) -> list[ReceiptPayment]:
+        """Le tranche al netto del resto: i soldi rimasti in cassa.
+
+        Il resto è uscito dal cassetto, quindi si toglie dai contanti, a partire
+        dall'ultima tranche. Se i contanti non bastano, dall'ultima delle altre.
+        """
+        kept, change = copy.deepcopy(self.payments), self.change()
+        last_first = kept[::-1]
+        cash = [p for p in last_first if p.method is PosPaymentMethod.CASH]
+        for payment in cash + [p for p in last_first if p.method is not PosPaymentMethod.CASH]:
+            given_back = max(min(change, payment.amount), Decimal("0"))
+            payment.amount -= given_back
+            change -= given_back
+        return [now for now, before in zip(kept, self.payments, strict=True)
+                if now.amount or not before.amount]
 
     def _require_sale(self, verb: str) -> None:
         if self.kind is not ReceiptKind.SALE:
@@ -379,219 +433,56 @@ def returned_quantities(sale: CommercialDocument,
                         returns: Sequence[CommercialDocument]) -> list[Decimal]:
     """Quanto è già tornato indietro, riga per riga del documento di vendita.
 
-    I resi non portano l'indice della riga da cui vengono — una cassa non lo
-    stampa — quindi si riconoscono da ciò che hanno in comune con la vendita:
-    descrizione, codice articolo, prezzo e aliquota. Un annullo conta come il
-    reso di tutto.
+    I resi non portano l'indice della riga da cui vengono, perché una cassa non
+    lo stampa: si riconoscono da descrizione, codice articolo, aliquota e prezzo.
+    Il prezzo può scostarsi di tre centesimi al pezzo: 79,99999 contro 80 è lo
+    stesso articolo. Fra due righe uguali che costano diverso vale la più vicina.
+    Un annullo conta come il reso di tutto.
     """
-    done = [Decimal("0")] * len(sale.lines)
+    return [done.quantity for done in _already_returned(sale, returns)]
+
+
+@dataclass
+class _Returned:
+    """Ciò che è già tornato di una riga: i pezzi e i soldi."""
+
+    quantity: Decimal = Decimal("0")
+    gross: Decimal = Decimal("0")
+
+
+def _already_returned(sale: CommercialDocument,
+                      returns: Sequence[CommercialDocument]) -> list[_Returned]:
+    done = [_Returned() for _ in sale.lines]
     for doc in returns:
         if doc.kind is ReceiptKind.VOID:
-            return [line.quantity for line in sale.lines]
+            return [_Returned(line.quantity, sale.line_gross(line)) for line in sale.lines]
         if doc.kind is not ReceiptKind.RETURN:
             continue
         for returned in doc.lines:
-            left = returned.quantity
-            for index, line in enumerate(sale.lines):
-                same = (line.description, line.article_code, line.unit_price, line.vat_rate) == (
-                    returned.description, returned.article_code, returned.unit_price,
-                    returned.vat_rate)
-                room = line.quantity - done[index]
-                if same and room > 0 and left > 0:
-                    taken = min(room, left)
-                    done[index] += taken
-                    left -= taken
+            left, gross = returned.quantity, doc.line_gross(returned)
+            for index in _same_article(sale, returned):
+                taken = min(sale.lines[index].quantity - done[index].quantity, left)
+                if taken <= 0:
+                    continue
+                share = q2(gross * taken / left)
+                done[index].quantity += taken
+                done[index].gross += share
+                left, gross = left - taken, gross - share
     return done
 
 
-def _money(amount: Decimal) -> str:
-    return f"{amount:.2f}"
+def _same_article(sale: CommercialDocument, returned: LineItem) -> list[int]:
+    """Le righe di vendita da cui può venire ``returned``, dalla più vicina nel prezzo."""
+    def article(line: LineItem) -> tuple[str, str | None, Decimal]:
+        return line.description, line.main_article_code(), line.vat_rate
 
+    def distance(index: int) -> Decimal:
+        apart = abs(sale.lines[index].unit_price - returned.unit_price)
+        return apart * (1 + returned.vat_rate / 100) * min(returned.quantity, Decimal("1"))
 
-def _centre(text: str, width: int) -> str:
-    """Centrato **e** tagliato alla carta.
-
-    ``str.center`` non accorcia: una ragione sociale più lunga della carta
-    passerebbe intatta e andrebbe a capo dove decide il firmware, di solito in
-    mezzo a una parola e con l'intestazione su due righe storte.
-    """
-    return text[:width].center(width).rstrip()
-
-
-def _row(left: str, right: str, width: int) -> str:
-    """Etichetta a sinistra, importo a destra, con l'importo intero.
-
-    Se non ci sta tutto si taglia l'etichetta, mai la cifra: uno scontrino con
-    un totale mozzato non è un documento, è un reclamo.
-    """
-    space = width - len(right) - 1
-    if space < 1:
-        return right[:width]
-    return f"{left[:space]:<{space}} {right}"
-
-
-def _labelled(label: str, value: str, width: int) -> str:
-    """``Etichetta: valore`` su una riga, col **valore** intero.
-
-    Un codice fiscale, un codice lotteria, una matricola sono dati che qualcuno
-    ricopia o che una macchina rilegge: tagliati non valgono niente. Le
-    etichette invece cambiano lunghezza con la lingua — in maltese «codice
-    fiscale del cliente» occupa da sola mezza riga — e tagliare la riga in
-    coda mangiava l'ultimo carattere del codice. Si accorcia l'etichetta.
-    """
-    room = width - len(value) - 1
-    if room < 1:
-        return value[:width]
-    return f"{label[:room]} {value}"
-
-
-def receipt_lines(doc: CommercialDocument, width: int = DEFAULT_WIDTH,
-                  locale: str | None = None) -> list[str]:
-    """Il documento come righe di testo, larghe ``width`` caratteri.
-
-    Nessun codice di controllo: solo testo. Va bene per l'anteprima a schermo,
-    per un allegato, per un test — e sono le stesse righe che
-    :func:`print_receipt` manda alla stampante, così ciò che si vede in
-    anteprima è ciò che esce.
-
-    ``locale`` vince su quella del documento; omessa, si stampa nella lingua
-    del paese di fatturazione. Gli **identificatori non si traducono**: un
-    metodo di pagamento arrivava sullo scontrino come ``card``, che è una
-    chiave di programma finita in mano a un cliente.
-    """
-    lang = normalize_locale(locale) if locale else doc.resolved_locale()
-
-    def t(key: str) -> str:
-        return translate(key, lang)
-
-    out: list[str] = []
-    rule = "-" * width
-
-    if doc.merchant:
-        out.append(_centre(doc.merchant, width))
-    out.extend(_centre(line, width) for line in doc.merchant_details)
-    if out:
-        out.append(rule)
-
-    title = t("receipt.commercial_document" if doc.fiscal else "receipt.courtesy_copy")
-    out.append(_centre(title, width))
-    if doc.kind.reverses:
-        # Un reso letto come una vendita è un cliente che paga due volte: il
-        # tipo sta sotto il titolo, e subito dopo il documento che rettifica.
-        out.append(_centre(t(f"receipt.{doc.kind.value}_title"), width))
-        if doc.refers_to is not None:
-            out.append(_centre(
-                f'{t("receipt.reference")} {doc.refers_to.number} '
-                f'{doc.refers_to.date:%d/%m/%Y}', width))
-    if not doc.fiscal:
-        # Il documento fiscale lo emette il registratore. Dirlo qui, e non
-        # lasciarlo dedurre dall'assenza di una matricola, è la differenza fra
-        # una copia e una contestazione.
-        out.append(_centre(t("receipt.not_fiscal"), width))
-    out.append(rule)
-
-    for line in doc.lines:
-        gross_unit = line.unit_price * (Decimal("1") + line.vat_rate / Decimal("100"))
-        out.append(_row(line.description, _money(doc.line_gross(line)), width))
-        if line.quantity != 1:
-            detail = f"  {line.quantity:g} x {_money(q2(gross_unit))}"
-            out.append(detail[:width])
-
-    out.append(rule)
-    out.append(_row(t("doc.total"), f"{_money(doc.total())} {doc.currency}", width))
-
-    summaries = doc.vat_summary()
-    if summaries:
-        out.append("")
-        out.append(_row(t("doc.taxable"), _money(doc.taxable_total()), width))
-        for summary in summaries:
-            label = f'  {t("doc.vat")} {summary.vat_rate:g}%'
-            out.append(_row(label, _money(summary.tax), width))
-
-    if doc.payments:
-        out.append("")
-        for payment in doc.payments:
-            label = t(f"pos_method.{payment.method.value}")
-            if doc.kind.reverses:
-                label = f'{t("receipt.refund")} {label}'
-            out.append(_row(label, _money(payment.amount), width))
-        if doc.change() > 0:
-            out.append(_row(t("receipt.change"), _money(doc.change()), width))
-    if doc.tips:
-        # Sotto i pagamenti e fuori dal totale: la mancia non è corrispettivo,
-        # e stamparla sopra il totale la farebbe leggere come parte del conto.
-        out.append("")
-        for tip in doc.tips:
-            label = f'{t("receipt.tip")} {t(f"pos_method.{tip.method.value}")}'
-            out.append(_row(label, _money(tip.amount), width))
-
-    out.append(rule)
-    out.append(_row(f'{t("doc.number")} {doc.number}',
-                    doc.date.strftime("%d/%m/%Y"), width))
-    if doc.customer_tax_id:
-        out.append(_labelled(f'{t("receipt.customer_tax_id")}:', doc.customer_tax_id, width))
-    if doc.rt_serial:
-        out.append(_labelled(t("receipt.device"), doc.rt_serial, width))
-    if doc.lottery_code and doc.fully_electronic:
-        out.append(_labelled(f'{t("receipt.lottery")}:', doc.lottery_code, width))
-    out.extend(_centre(line, width) for line in doc.footer)
-    return out
-
-
-def print_receipt(doc: CommercialDocument, printer, *, width: int = DEFAULT_WIDTH,
-                  cut: bool = True, open_drawer: bool = False,
-                  locale: str | None = None) -> None:
-    """Manda il documento a una stampante ESC/POS già aperta.
-
-    ``printer`` è qualunque oggetto con l'interfaccia di python-escpos —
-    ``Network``, ``Usb``, ``Serial``, o il loro ``Dummy()`` che raccoglie i
-    byte in memoria. **Non viene importato niente**: è duck typing, quindi il
-    pacchetto resta senza dipendenze e chi non stampa non installa nulla.
-
-    Le code page non sono affar nostro. Uno scontrino italiano è pieno di
-    accenti e di `€`, ogni modello li vuole in una tabella diversa, e la
-    libreria di stampa ha un meccanismo apposta: passarle testo e lasciarglielo
-    codificare è la ragione per cui questa funzione la guida invece di generare
-    byte.
-
-    Il cassetto si apre **dopo** il taglio e solo se richiesto: un cassetto che
-    scatta a ogni preconto è un cassetto che resta aperto.
-    """
-    intestazione = bool(doc.merchant or doc.merchant_details)
-    lines = receipt_lines(doc, width, locale)
-
-    for index, line in enumerate(lines):
-        if intestazione and index == 0:
-            _set(printer, align="center", bold=True)
-        elif line.startswith(translate("doc.total", locale or doc.resolved_locale())):
-            _set(printer, align="left", bold=True)
-        else:
-            _set(printer, align="left", bold=False)
-        printer.text(line + "\n")
-
-    _set(printer, align="left", bold=False)
-    if cut:
-        printer.cut()
-    if open_drawer:
-        # Pin 2 è lo standard di fatto; alcune stampanti cablano il 5.
-        for pin in (2, 5):
-            # Un pin non cablato non è un errore: la stampante lo ignora
-            # o solleva, e in entrambi i casi l'altro pin fa il lavoro.
-            with contextlib.suppress(Exception):
-                printer.cashdraw(pin)
-
-
-def _set(printer, **kwargs) -> None:
-    """``set()`` è opzionale nell'interfaccia: un oggetto che non ce l'ha
-    stampa comunque, senza grassetto. Meglio di un ``AttributeError`` in mezzo
-    a uno scontrino già mezzo uscito."""
-    setter = getattr(printer, "set", None)
-    if setter is None:
-        return
-    try:
-        setter(**kwargs)
-    except TypeError:
-        setter()
+    wanted = article(returned)
+    alike = [i for i, line in enumerate(sale.lines) if article(line) == wanted and distance(i) <= _SAME_PRICE]
+    return sorted(alike, key=distance)
 
 
 def check_receipt(doc: CommercialDocument) -> list[Advisory]:
@@ -611,8 +502,8 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
     if doc.kind.reverses and doc.payments and doc.paid() > doc.total():
         out.append(Advisory(
             "receipt_refund_exceeds_total",
-            f"Rimborsato {_money(doc.paid())} a fronte di un documento da "
-            f"{_money(doc.total())}: si restituisce al massimo ciò che si era incassato.",
+            f"Rimborsato {q2(doc.paid())} a fronte di un documento da "
+            f"{q2(doc.total())}: si restituisce al massimo ciò che si era incassato.",
         ))
 
     if doc.kind is ReceiptKind.SALE and doc.payments and doc.paid() < doc.total():
@@ -621,7 +512,7 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
         # ``paid()``, e qui conta che il conto sia chiuso.
         out.append(Advisory(
             "receipt_underpaid",
-            f"Incassato {_money(doc.paid())} a fronte di {_money(doc.total())}: "
+            f"Incassato {q2(doc.paid())} a fronte di {q2(doc.total())}: "
             "manca una tranche di pagamento, oppure il totale è sbagliato.",
         ))
 
@@ -629,8 +520,7 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
         if not validate_lottery_code(doc.lottery_code):
             out.append(Advisory(
                 "receipt_lottery_code_malformed",
-                f"Codice lotteria {doc.lottery_code!r}: attesi 8 caratteri "
-                "alfanumerici maiuscoli.",
+                "Codice lotteria: attesi 8 caratteri alfanumerici maiuscoli.",
             ))
         elif not doc.fully_electronic:
             # Stamparlo su un incasso in contanti promette al cliente una
@@ -652,7 +542,7 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
             out.append(Advisory(
                 "receipt_invoice_total_drift",
                 f"La fattura per queste stesse righe totalizzerebbe "
-                f"{_money(invoice_total)} invece di {_money(doc.total())} "
+                f"{q2(invoice_total)} invece di {q2(doc.total())} "
                 f"({delta:+.2f}): la cassa scorpora dal lordo, la fattura somma i "
                 "netti di riga arrotondati. Nessuno dei due sbaglia, ma è il "
                 "centesimo che non torna alla chiusura quando la stessa vendita "
@@ -666,8 +556,23 @@ def check_receipt(doc: CommercialDocument) -> list[Advisory]:
             "un documento commerciale valido esce da un dispositivo omologato, "
             "e la matricola è come si dimostra quale.",
         ))
+    out.extend(_cash_advisories(doc))
     out.extend(_tender_advisories(doc))
     return out
+
+
+def _cash_advisories(doc: CommercialDocument) -> list[Advisory]:
+    """Troppi contanti per un'operazione sola, in entrata o in uscita."""
+    limit = cash_limit(doc.date) if (doc.country or "").upper() == "IT" else None
+    cash = sum((p.amount for p in doc._kept_payments() if p.method is PosPaymentMethod.CASH), Decimal("0"))
+    if limit is None or cash < limit:
+        return []
+    return [Advisory(
+        "receipt_cash_limit",
+        f"Contanti per {q2(cash)} euro: fra soggetti diversi il trasferimento in contanti è "
+        f"vietato da {limit} euro in su, anche diviso in più tranche (art. 49 D.Lgs. 231/2007). "
+        "Per i turisti stranieri vale un limite più alto, con una procedura apposita.",
+    )]
 
 
 def _tender_advisories(doc: CommercialDocument) -> list[Advisory]:
@@ -685,8 +590,8 @@ def _tender_advisories(doc: CommercialDocument) -> list[Advisory]:
     if vouchers and voucher_total > doc.total():
         out.append(Advisory(
             "receipt_meal_voucher_exceeds_total",
-            f"Buoni pasto per {_money(voucher_total)} su un documento da "
-            f"{_money(doc.total())}: un buono pasto non dà resto.",
+            f"Buoni pasto per {q2(voucher_total)} su un documento da "
+            f"{q2(doc.total())}: un buono pasto non dà resto.",
         ))
     gross = doc.gross_by_rate()
     rates = {rate for rate, _nature in gross}
@@ -694,7 +599,7 @@ def _tender_advisories(doc: CommercialDocument) -> list[Advisory]:
         if payment.vat_rate is not None and payment.vat_rate not in rates:
             out.append(Advisory(
                 "receipt_payment_rate_missing",
-                f"Una tranche di {_money(payment.amount)} è attribuita all'aliquota "
+                f"Una tranche di {q2(payment.amount)} è attribuita all'aliquota "
                 f"{payment.vat_rate:g}%, che sul documento non c'è: verrà ripartita "
                 "sulle aliquote presenti.",
             ))

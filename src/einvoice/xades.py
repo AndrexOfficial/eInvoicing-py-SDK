@@ -100,6 +100,11 @@ _SHA256 = "http://www.w3.org/2001/04/xmlenc#sha256"
 _SHA1 = "http://www.w3.org/2000/09/xmldsig#sha1"
 _RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 
+#: References and certificates of the largest signature checked. A Facturae one
+#: has three references; each costs a canonical form of what it points at.
+_MAX_REFERENCES = 30
+_MAX_CERTIFICATES = 50
+
 
 def signed_filename(name: str) -> str:
     """``…-facturae.xml`` → ``…-facturae.xsig``: the extension FACe and the
@@ -144,9 +149,12 @@ def _hash(algorithm_uri: str, data: bytes, table: dict[str, str]) -> bytes:
     return digest.finalize()
 
 
-def _c14n(etree: Any, node: Any, algorithm: str = _C14N) -> bytes:
+def _c14n(etree: Any, node: Any, algorithm: str = _C14N, *, comments: bool = True) -> bytes:
+    """``comments=False`` for a reference inside the document: XMLDSig (4.4.3.3)
+    drops the comments of what ``URI=""`` and ``URI="#id"`` point at, whatever
+    the algorithm is called."""
     exclusive = algorithm in (_EXC_C14N, _EXC_C14N_COMMENTS)
-    comments = algorithm in (_C14N_COMMENTS, _EXC_C14N_COMMENTS)
+    comments = comments and algorithm in (_C14N_COMMENTS, _EXC_C14N_COMMENTS)
     if algorithm not in (_C14N, _C14N_COMMENTS, _EXC_C14N, _EXC_C14N_COMMENTS):
         raise ValueError(f"canonicalizzazione non supportata: {algorithm}")
     result: bytes = etree.tostring(node, method="c14n", exclusive=exclusive,
@@ -156,6 +164,19 @@ def _c14n(etree: Any, node: Any, algorithm: str = _C14N) -> bytes:
 
 def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
+
+
+def _from_b64(text: str | None) -> bytes:
+    return base64.b64decode("".join((text or "").split()))
+
+
+def _parse(etree: Any, xml: bytes) -> Any:
+    """Entities are refused before lxml sees the file: the enveloped transform
+    parses the document again, and that would expand what the first reading
+    left alone — the bytes digested would not be the bytes read."""
+    check_untrusted(xml)
+    parser = etree.XMLParser(remove_blank_text=False, resolve_entities=False, no_network=True)
+    return etree.fromstring(xml, parser)
 
 
 def _issuer_name(cert: Any) -> str:
@@ -192,10 +213,9 @@ def sign_facturae(
     key, cert, chain = _load_p12(p12, passphrase)
     if not isinstance(key, rsa.RSAPrivateKey):
         raise ValueError("la firma Facturae qui supporta chiavi RSA (rsa-sha256)")
-    parser = etree.XMLParser(remove_blank_text=False, resolve_entities=False, no_network=True)
     try:
-        root = etree.fromstring(xml, parser)
-    except etree.XMLSyntaxError as exc:
+        root = _parse(etree, xml)
+    except (ForbiddenXml, etree.XMLSyntaxError) as exc:
         raise ValueError(f"XML non valido: {exc}") from exc
     if root.find(f"{{{DS_NS}}}Signature") is not None:
         raise ValueError("il documento è già firmato")
@@ -299,8 +319,9 @@ class XadesVerification:
 
     ``valid`` is the cryptographic answer *plus* the XAdES consistency: every
     reference digest matches, the signature value verifies with the
-    certificate in ``KeyInfo``, and ``SigningCertificate`` names that very
-    certificate. ``facturae_policy`` says whether the declared policy is the
+    certificate in ``KeyInfo``, ``SigningCertificate`` names that very
+    certificate, and one of the references is the whole document.
+    ``facturae_policy`` says whether the declared policy is the
     Facturae one with its published hash — FACe refuses any other (440).
     Neither says the certificate is qualified or trusted.
     """
@@ -314,32 +335,32 @@ class XadesVerification:
     problems: list[str] = field(default_factory=list)
 
 
-def _by_id(root: Any, ident: str) -> Any:
-    for el in root.iter():
-        if not isinstance(el.tag, str):
-            continue
-        for attr in ("Id", "ID", "id"):
-            if el.get(attr) == ident:
-                return el
-    return None
+def _ids(root: Any) -> dict[str, list[Any]]:
+    """The elements under each ``Id``."""
+    found: dict[str, list[Any]] = {}
+    for el in root.iter("*"):
+        for ident in {el.get(attr) for attr in ("Id", "ID", "id")} - {None}:
+            found.setdefault(ident, []).append(el)
+    return found
 
 
-def _enveloped_document(etree: Any, root: Any, signature: Any) -> bytes:
-    """The whole document minus the signature element — the enveloped
-    transform. The signature's tail text is not part of it and stays."""
+def _enveloped_document(etree: Any, root: Any, signature: Any) -> Any:
+    """A copy of the document without the signature element — the enveloped
+    transform. The signature's tail text is not part of it and stays.
+
+    The signature is found again by position: its ``Id`` may be repeated, or
+    hold a quote that a search expression cannot."""
+    tag = f"{{{DS_NS}}}Signature"
+    position = next(i for i, el in enumerate(root.iter(tag)) if el is signature)
     copy = etree.fromstring(etree.tostring(root.getroottree()))
-    sig_copy = copy.find(f".//{{{DS_NS}}}Signature[@Id='{signature.get('Id')}']") \
-        if signature.get("Id") else copy.find(f".//{{{DS_NS}}}Signature")
-    parent = sig_copy.getparent()
-    tail = sig_copy.tail
-    previous = sig_copy.getprevious()
+    sig_copy = next(el for i, el in enumerate(copy.iter(tag)) if i == position)
+    parent, tail, previous = sig_copy.getparent(), sig_copy.tail, sig_copy.getprevious()
     parent.remove(sig_copy)
-    if tail:
-        if previous is not None:
-            previous.tail = (previous.tail or "") + tail
-        else:
-            parent.text = (parent.text or "") + tail
-    return _c14n(etree, copy.getroottree())
+    if tail and previous is not None:
+        previous.tail = (previous.tail or "") + tail
+    elif tail:
+        parent.text = (parent.text or "") + tail
+    return copy
 
 
 def verify_xades(xml: bytes) -> XadesVerification:
@@ -347,146 +368,187 @@ def verify_xades(xml: bytes) -> XadesVerification:
 
     A malformed signature (a missing element, a certificate that is not
     base64) is an invalid signature, reported in ``problems`` — never an
-    exception from deep inside the XML.
+    exception from deep inside the XML. One that does not cover the whole
+    document is invalid too: it says nothing about the invoice.
 
     :raises SigningUnavailable: ``lxml`` or ``cryptography`` missing.
     """
-    _libs()
-    try:
-        return _verify(xml)
-    except (AttributeError, TypeError, ValueError) as exc:
-        return XadesVerification(valid=False, problems=[f"firma malformata: {exc}"])
-
-
-def _verify(xml: bytes) -> XadesVerification:
     etree, _ = _libs()
-    from cryptography import x509
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.exceptions import UnsupportedAlgorithm
 
-    problems: list[str] = []
     try:
-        # Entities are refused before lxml sees the file: the enveloped
-        # transform re-parses the document, and a re-parse expands what the
-        # first one left alone, so the bytes digested would not be the bytes
-        # read.
-        check_untrusted(xml)
+        root = _parse(etree, xml)
     except ForbiddenXml as exc:
         return XadesVerification(valid=False, problems=[str(exc)])
-    parser = etree.XMLParser(remove_blank_text=False, resolve_entities=False, no_network=True)
-    try:
-        root = etree.fromstring(xml, parser)
     except etree.XMLSyntaxError as exc:
         return XadesVerification(valid=False, problems=[f"XML non valido: {exc}"])
+    except ValueError as exc:
+        return XadesVerification(valid=False, problems=[f"documento non leggibile: {exc}"])
     signature = root.find(f"{{{DS_NS}}}Signature")
     if signature is None:
         signature = root.find(f".//{{{DS_NS}}}Signature")
     if signature is None:
         return XadesVerification(valid=False, problems=["nessuna firma ds:Signature"])
-
-    signed_info = signature.find(f"{{{DS_NS}}}SignedInfo")
-    c14n_alg = signed_info.find(f"{{{DS_NS}}}CanonicalizationMethod").get("Algorithm")
-    sig_alg = signed_info.find(f"{{{DS_NS}}}SignatureMethod").get("Algorithm")
-
-    referenced_types: dict[str, str] = {}
-    for ref in signed_info.findall(f"{{{DS_NS}}}Reference"):
-        uri = ref.get("URI") or ""
-        transforms = [t.get("Algorithm") for t in ref.findall(f"{{{DS_NS}}}Transforms/{{{DS_NS}}}Transform")]
-        digest_alg = ref.find(f"{{{DS_NS}}}DigestMethod").get("Algorithm")
-        expected = (ref.findtext(f"{{{DS_NS}}}DigestValue") or "").strip()
-        try:
-            if uri == "":
-                if _ENVELOPED not in transforms:
-                    problems.append("riferimento al documento senza trasformazione enveloped")
-                c14n = next((t for t in transforms if t != _ENVELOPED), _C14N)
-                data = _enveloped_document(etree, root, signature) if c14n == _C14N else \
-                    _c14n(etree, etree.fromstring(_enveloped_document(etree, root, signature)), c14n)
-            elif uri.startswith("#"):
-                target = _by_id(root, uri[1:])
-                if target is None:
-                    problems.append(f"riferimento {uri}: elemento non trovato")
-                    continue
-                c14n = next((t for t in transforms if t != _ENVELOPED), _C14N)
-                data = _c14n(etree, target, c14n)
-                referenced_types[uri[1:]] = ref.get("Type") or ""
-            else:
-                problems.append(f"riferimento esterno {uri} non verificabile")
-                continue
-            actual = _b64(_hash(digest_alg, data, _DIGESTS))
-        except ValueError as exc:
-            problems.append(str(exc))
-            continue
-        if actual != expected:
-            problems.append(f"impronta del riferimento '{uri or 'documento'}' non corrisponde: "
-                            "il contenuto firmato è stato modificato")
-
-    certs = [x509.load_der_x509_certificate(base64.b64decode("".join((c.text or "").split())))
-             for c in signature.iter(f"{{{DS_NS}}}X509Certificate")]
-    if not certs:
-        return XadesVerification(valid=False, problems=[*problems, "nessun certificato in KeyInfo"])
-
-    qp = signature.find(f".//{{{XADES_NS}}}QualifyingProperties")
-    if qp is None:  # an older XAdES namespace — look by local name
-        qp = next((el for el in signature.iter() if isinstance(el.tag, str)
-                   and el.tag.endswith("}QualifyingProperties")), None)
-    ns = qp.tag.split("}")[0][1:] if qp is not None else XADES_NS
-    sp = qp.find(f"{{{ns}}}SignedProperties") if qp is not None else None
-    signer_cert = certs[0]
-    if sp is None:
-        problems.append("XAdES: mancano le SignedProperties")
-    else:
-        if sp.get("Id") not in referenced_types:
-            problems.append("XAdES: le SignedProperties non sono firmate (nessun riferimento)")
-        cert_ref = sp.find(f".//{{{ns}}}SigningCertificate/{{{ns}}}Cert")
-        if cert_ref is not None:
-            alg = cert_ref.find(f"{{{ns}}}CertDigest/{{{DS_NS}}}DigestMethod").get("Algorithm")
-            value = (cert_ref.findtext(f"{{{ns}}}CertDigest/{{{DS_NS}}}DigestValue") or "").strip()
-            match = next((c for c in certs if _b64(_hash(
-                alg, c.public_bytes(serialization.Encoding.DER), _DIGESTS)) == value), None)
-            if match is None:
-                problems.append("XAdES: SigningCertificate non corrisponde ad alcun certificato in KeyInfo")
-            else:
-                signer_cert = match
-    key_info = signature.find(f"{{{DS_NS}}}KeyInfo")
-    if key_info is not None and key_info.get("Id") not in referenced_types:
-        problems.append("KeyInfo non firmato: il certificato potrebbe essere sostituito "
-                        "(la politica Facturae ne chiede il riferimento)")
-
-    value = base64.b64decode("".join((signature.findtext(f"{{{DS_NS}}}SignatureValue") or "").split()))
     try:
-        public_key = signer_cert.public_key()
-        if not isinstance(public_key, rsa.RSAPublicKey):
-            raise ValueError("chiave non RSA")
-        hash_name = _SIGNATURES.get(sig_alg)
-        if hash_name is None:
-            raise ValueError(f"algoritmo di firma non supportato: {sig_alg}")
-        public_key.verify(value, _c14n(etree, signed_info, c14n_alg), padding.PKCS1v15(),
-                          getattr(hashes, hash_name)())
-    except InvalidSignature:
-        problems.append("valore di firma non valido per il certificato")
-    except ValueError as exc:
-        problems.append(str(exc))
+        return _Check(etree, root, signature).result()
+    except (AttributeError, TypeError, ValueError, UnsupportedAlgorithm, etree.LxmlError) as exc:
+        return XadesVerification(valid=False, problems=[f"firma malformata: {exc}"])
 
-    policy_id = role = None
-    when = None
-    facturae_policy = False
-    if sp is not None:
-        policy_id = sp.findtext(f".//{{{ns}}}SigPolicyId/{{{ns}}}Identifier")
-        policy_hash = (sp.findtext(f".//{{{ns}}}SigPolicyHash/{{{DS_NS}}}DigestValue") or "").strip()
-        policy_alg = sp.find(f".//{{{ns}}}SigPolicyHash/{{{DS_NS}}}DigestMethod")
-        facturae_policy = (
-            (policy_id or "").strip() == FACTURAE_POLICY_ID and policy_hash == FACTURAE_POLICY_SHA1
-            and policy_alg is not None and policy_alg.get("Algorithm") == _SHA1)
-        role = sp.findtext(f".//{{{ns}}}ClaimedRole")
-        stamp = sp.findtext(f".//{{{ns}}}SigningTime")
+
+class _Check:
+    """One verification. What a reference signs is kept as the *element* it
+    resolved to: a property is believed only if it is that very element, not
+    another one with the same ``Id`` (signature wrapping)."""
+
+    def __init__(self, etree: Any, root: Any, signature: Any):
+        self.etree, self.root, self.signature = etree, root, signature
+        self.signed_info = signature.find(f"{{{DS_NS}}}SignedInfo")
+        self.key_info = signature.find(f"{{{DS_NS}}}KeyInfo")
+        self.problems: list[str] = []
+        self.signed: list[Any] = []
+
+    def result(self) -> XadesVerification:
+        self._references()
+        certificates = self._certificates()
+        if not certificates:
+            return XadesVerification(
+                valid=False, problems=[*self.problems, "nessun certificato in KeyInfo"])
+        properties, ns = self._signed_properties()
+        signer = self._signer(certificates, properties, ns)
+        self._signature_value(signer)
+        declared = {} if properties is None else self._declared(properties, ns)
+        return XadesVerification(valid=not self.problems, signer=signer.subject.rfc4514_string(),
+                                 problems=self.problems, **declared)
+
+    def _is_signed(self, element: Any) -> bool:
+        return any(element is signed for signed in self.signed)
+
+    def _references(self) -> None:
+        references = self.signed_info.findall(f"{{{DS_NS}}}Reference")
+        if len(references) > _MAX_REFERENCES:
+            raise ValueError(f"{len(references)} riferimenti, più dei {_MAX_REFERENCES} ammessi")
+        ids = _ids(self.root)
+        for reference in references:
+            uri = reference.get("URI") or ""
+            try:
+                target = self._target(uri, ids)
+                data = self._referenced(reference, uri, target)
+            except ValueError as exc:
+                self.problems.append(str(exc))
+                continue
+            algorithm = reference.find(f"{{{DS_NS}}}DigestMethod").get("Algorithm")
+            expected = _from_b64(reference.findtext(f"{{{DS_NS}}}DigestValue"))
+            if _hash(algorithm, data, _DIGESTS) != expected:
+                self.problems.append(f"impronta del riferimento '{uri or 'documento'}' non corrisponde: "
+                                     "il contenuto firmato è stato modificato")
+            self.signed.append(target)
+        if not self._is_signed(self.root):
+            self.problems.append("nessun riferimento copre il documento: la firma non riguarda la fattura")
+
+    def _target(self, uri: str, ids: dict[str, list[Any]]) -> Any:
+        if not uri:
+            return self.root
+        if not uri.startswith("#"):
+            raise ValueError(f"riferimento esterno {uri} non verificabile")
+        found = ids.get(uri[1:], [])
+        if len(found) != 1:
+            raise ValueError(f"riferimento {uri}: " + (
+                "Id ripetuto nel documento" if found else "elemento non trovato"))
+        return found[0]
+
+    def _referenced(self, reference: Any, uri: str, target: Any) -> bytes:
+        """The canonical bytes a reference covers."""
+        algorithms = [t.get("Algorithm") for t in reference.findall(
+            f"{{{DS_NS}}}Transforms/{{{DS_NS}}}Transform")]
+        others = [a for a in algorithms if a != _ENVELOPED]
+        if len(others) > 1:
+            raise ValueError(f"riferimento '{uri or 'documento'}': più trasformazioni di quelle calcolate")
+        if target is self.root:
+            if _ENVELOPED not in algorithms:
+                self.problems.append("riferimento al documento senza trasformazione enveloped")
+            target = _enveloped_document(self.etree, self.root, self.signature)
+            if not uri:
+                target = target.getroottree()
+        return _c14n(self.etree, target, *others, comments=False)
+
+    def _certificates(self) -> list[Any]:
+        from cryptography import x509
+
+        found = [] if self.key_info is None else list(self.key_info.iter(f"{{{DS_NS}}}X509Certificate"))
+        if len(found) > _MAX_CERTIFICATES:
+            raise ValueError(f"{len(found)} certificati, più dei {_MAX_CERTIFICATES} ammessi")
+        if self.key_info is not None and not self._is_signed(self.key_info):
+            self.problems.append("KeyInfo non firmato: il certificato potrebbe essere sostituito "
+                                 "(la politica Facturae ne chiede il riferimento)")
+        return [x509.load_der_x509_certificate(_from_b64(el.text)) for el in found]
+
+    def _signed_properties(self) -> tuple[Any, str]:
+        """The ``SignedProperties`` and their namespace (older XAdES versions
+        have their own: looked for by local name)."""
+        qualifying = self.signature.find(f".//{{{XADES_NS}}}QualifyingProperties")
+        if qualifying is None:
+            qualifying = next((el for el in self.signature.iter("*")
+                               if el.tag.endswith("}QualifyingProperties")), None)
+        ns = XADES_NS if qualifying is None else qualifying.tag.split("}")[0][1:]
+        properties = None if qualifying is None else qualifying.find(f"{{{ns}}}SignedProperties")
+        if properties is None:
+            self.problems.append("XAdES: mancano le SignedProperties")
+        elif not self._is_signed(properties):
+            self.problems.append("XAdES: le SignedProperties non sono firmate (nessun riferimento)")
+        return properties, ns
+
+    def _signer(self, certificates: list[Any], properties: Any, ns: str) -> Any:
+        """The certificate the signed properties name, or the first one."""
+        from cryptography.hazmat.primitives import serialization
+
+        named = None if properties is None else properties.find(
+            f".//{{{ns}}}SigningCertificate/{{{ns}}}Cert")
+        if named is None:
+            return certificates[0]
+        algorithm = named.find(f"{{{ns}}}CertDigest/{{{DS_NS}}}DigestMethod").get("Algorithm")
+        digest = _from_b64(named.findtext(f"{{{ns}}}CertDigest/{{{DS_NS}}}DigestValue"))
+        for certificate in certificates:
+            der = certificate.public_bytes(serialization.Encoding.DER)
+            if _hash(algorithm, der, _DIGESTS) == digest:
+                return certificate
+        self.problems.append("XAdES: SigningCertificate non corrisponde ad alcun certificato in KeyInfo")
+        return certificates[0]
+
+    def _signature_value(self, signer: Any) -> None:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+        canonical = self.signed_info.find(f"{{{DS_NS}}}CanonicalizationMethod").get("Algorithm")
+        algorithm = self.signed_info.find(f"{{{DS_NS}}}SignatureMethod").get("Algorithm")
+        value = _from_b64(self.signature.findtext(f"{{{DS_NS}}}SignatureValue"))
+        public_key, digest = signer.public_key(), _SIGNATURES.get(algorithm)
+        if not isinstance(public_key, rsa.RSAPublicKey):
+            self.problems.append("chiave non RSA")
+        elif digest is None:
+            self.problems.append(f"algoritmo di firma non supportato: {algorithm}")
+        else:
+            try:
+                public_key.verify(value, _c14n(self.etree, self.signed_info, canonical),
+                                  padding.PKCS1v15(), getattr(hashes, digest)())
+            except InvalidSignature:
+                self.problems.append("valore di firma non valido per il certificato")
+
+    def _declared(self, properties: Any, ns: str) -> dict[str, Any]:
+        policy_id = (properties.findtext(f".//{{{ns}}}SigPolicyId/{{{ns}}}Identifier") or "").strip()
+        policy_hash = (properties.findtext(
+            f".//{{{ns}}}SigPolicyHash/{{{DS_NS}}}DigestValue") or "").strip()
+        method = properties.find(f".//{{{ns}}}SigPolicyHash/{{{DS_NS}}}DigestMethod")
+        stamp, when = properties.findtext(f".//{{{ns}}}SigningTime"), None
         if stamp:
             try:
-                when = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+                when = datetime.fromisoformat(stamp.strip())
             except ValueError:
-                problems.append(f"SigningTime non leggibile: {stamp}")
-    return XadesVerification(
-        valid=not problems, facturae_policy=facturae_policy,
-        signer=signer_cert.subject.rfc4514_string(), signing_time=when, role=role,
-        policy_id=(policy_id or "").strip() or None, problems=problems,
-    )
+                self.problems.append(f"SigningTime non leggibile: {stamp[:40]}")
+        return {
+            "policy_id": policy_id or None,
+            "facturae_policy": (policy_id, policy_hash) == (FACTURAE_POLICY_ID, FACTURAE_POLICY_SHA1)
+            and method is not None and method.get("Algorithm") == _SHA1,
+            "role": properties.findtext(f".//{{{ns}}}ClaimedRole"),
+            "signing_time": when,
+        }

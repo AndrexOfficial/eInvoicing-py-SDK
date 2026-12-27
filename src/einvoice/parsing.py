@@ -33,13 +33,15 @@ from __future__ import annotations
 import base64
 import re
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from xml.etree import ElementTree as ET
 
-from ._xml import parse_untrusted, reader
+from ._xml import parse_untrusted as parse_untrusted
+from ._xml import read_root, reader
 from .enums import (
     DocumentType,
     PaymentMeans,
+    TransmissionFormat,
     TransportBy,
     TransportReason,
     VatExigibility,
@@ -47,10 +49,11 @@ from .enums import (
     WithholdingType,
 )
 from .errors import ValidationError
-from .formats.en16931 import NATURE_ATTRIBUTE
+from .formats.en16931 import CODICE_FISCALE_SCHEME, NATURE_ATTRIBUTE, article_codes_from
 from .models import (
     Address,
     AllowanceCharge,
+    ArticleCode,
     Attachment,
     BankAccount,
     Carrier,
@@ -67,6 +70,7 @@ from .models import (
 from .money import D, q2, q6
 from .stamp_duty import STAMP_DUTY_AMOUNT, is_en16931_stamp_duty_mark
 from .taxid import normalize_tax_id
+from .units import UNIT_ATTRIBUTE, UNKNOWN_UNIT, unit_code
 
 __all__ = [
     "detect_standard",
@@ -99,13 +103,6 @@ _CII = {"rsm": RSM, "ram": RAM, "udt": UDT}
 # ── small helpers ──────────────────────────────────────────────────────────
 
 
-def _root(xml: bytes | str) -> ET.Element:
-    try:
-        return parse_untrusted(xml.encode("utf-8") if isinstance(xml, str) else xml)
-    except ET.ParseError as exc:
-        raise ValidationError(f"XML non valido: {exc}") from exc
-
-
 def _text(el: ET.Element | None, path: str, ns: dict) -> str | None:
     if el is None:
         return None
@@ -114,10 +111,12 @@ def _text(el: ET.Element | None, path: str, ns: dict) -> str | None:
 
 
 def _dec(value: str | None, default: str = "0") -> Decimal:
-    try:
-        return Decimal((value or default).strip())
-    except (InvalidOperation, AttributeError):
-        return Decimal(default)
+    """An amount of the file, ``default`` when it is not there.
+
+    One that is there and is not a number («1.234,56») is an error: up to 0.12.1
+    it was read as zero, and the invoice of the supplier lost that line.
+    """
+    return D(value.strip()) if value and value.strip() else Decimal(default)
 
 
 def _opt_dec(value: str | None) -> Decimal | None:
@@ -134,10 +133,14 @@ def _iso_date(value: str | None) -> date | None:
 
 
 def _cii_date(el: ET.Element | None) -> date | None:
-    """CII wraps dates in ``udt:DateTimeString`` with a format code."""
+    """CII wraps dates in ``DateTimeString`` with a format code.
+
+    ``udt:``, or ``qdt:`` in the date of a referenced document: read with
+    ``udt:`` alone, every conforming credit note lost the date of its invoice.
+    """
     if el is None:
         return None
-    stamp = el.find(f"{{{UDT}}}DateTimeString")
+    stamp = el.find("{*}DateTimeString")
     raw = (stamp.text if stamp is not None and stamp.text else el.text or "").strip()
     if not raw:
         return None
@@ -234,6 +237,25 @@ def _without_nature(attributes: list[tuple[str, str]],
     return out
 
 
+def _line_unit(code: str | None, attributes: list[tuple[str, str]],
+               ) -> tuple[str | None, list[tuple[str, str]]]:
+    """The unit of a line, and its attributes without the one that spelled it out.
+
+    :func:`einvoice.formats.en16931.line_unit` puts the words beside the code: «PZ»
+    beside ``H87``, «Bancale EPAL» beside ``ZZ`` («mutually defined»). An attribute
+    with that name which does not say this code is the issuer's own, and stays one.
+    A file without the words gives back its code: :func:`einvoice.units.unit_text`
+    reads it in Italian.
+    """
+    for i, (name, value) in enumerate(attributes):
+        words = value.strip()
+        if name.strip().casefold() != UNIT_ATTRIBUTE.casefold() or not words:
+            continue
+        if code == UNKNOWN_UNIT or (code and code in (unit_code(words, "IT"), unit_code(words, None))):
+            return words, attributes[:i] + attributes[i + 1:]
+    return code, attributes
+
+
 def _natures_by_category(breakdowns: list[tuple[str | None, str | None]]) -> dict[str, VatNature]:
     """Category → the one Natura its breakdowns name in BT-120, where there is one.
 
@@ -261,12 +283,16 @@ def _natures_by_category(breakdowns: list[tuple[str | None, str | None]]) -> dic
 
 @reader
 def detect_standard(xml: bytes | str) -> str:
-    """``"fatturapa"`` | ``"ubl"`` | ``"cii"``, from the document's root element.
+    """``"fatturapa"`` | ``"ubl"`` | ``"cii"`` | ``"ksef"`` | ``"facturae"``, from the
+    document's root element.
 
     Detection is by namespace, not by guessing at content: the root element is
     the one thing every one of these standards agrees to be explicit about.
     """
-    root = _root(xml)
+    return _standard_of(read_root(xml))
+
+
+def _standard_of(root: ET.Element) -> str:
     tag = root.tag
     if tag.startswith(f"{{{RSM}}}"):
         return "cii"
@@ -284,8 +310,8 @@ def detect_standard(xml: bytes | str) -> str:
     if is_facturae(tag):
         return "facturae"
     raise ValidationError(
-        f"Formato non riconosciuto: elemento radice {tag!r}. "
-        "Attesi FatturaPA, UBL Invoice/CreditNote o CII CrossIndustryInvoice."
+        f"Formato non riconosciuto: elemento radice {tag[:120]!r}. "
+        "Attesi FatturaPA, UBL Invoice/CreditNote, CII CrossIndustryInvoice, KSeF FA(3) o Facturae."
     )
 
 
@@ -296,29 +322,30 @@ def parse_invoice(xml: bytes | str, *, standard: str | None = None) -> Invoice:
     ``standard`` forces a parser; by default the format is detected from the
     root element.
     """
-    chosen = standard or detect_standard(xml)
-    if chosen.lower() == "ksef":
-        from .formats.ksef_read import parse_ksef_xml
+    root = read_root(xml)
+    return _invoice_of(root, standard or _standard_of(root))
 
-        return parse_ksef_xml(xml)
-    if chosen.lower() == "facturae":
-        from .formats.facturae_read import parse_facturae_xml
 
-        return parse_facturae_xml(xml)
-    parsers = {
-        "ubl": parse_ubl_xml,
-        "peppol": parse_ubl_xml,
-        "cii": parse_cii_xml,
-        "facturx": parse_cii_xml,
-        "zugferd": parse_cii_xml,
-        "fatturapa": parse_fattura_xml,
+def _invoice_of(root: ET.Element, standard: str) -> Invoice:
+    from .formats.facturae_read import facturae_invoice
+    from .formats.ksef_read import ksef_invoice
+
+    readers = {
+        "ubl": _ubl_invoice,
+        "peppol": _ubl_invoice,
+        "cii": _cii_invoice,
+        "facturx": _cii_invoice,
+        "zugferd": _cii_invoice,
+        "fatturapa": _fattura_invoice,
+        "ksef": ksef_invoice,
+        "facturae": facturae_invoice,
     }
-    parser = parsers.get(chosen.lower())
-    if parser is None:
+    read = readers.get(standard.lower())
+    if read is None:
         raise ValidationError(
-            f"Nessun parser per {chosen!r}. Disponibili: {', '.join(sorted(parsers))}"
+            f"Nessun parser per {standard!r}. Disponibili: {', '.join(sorted(readers))}"
         )
-    return parser(xml)
+    return read(root)
 
 
 # ── UBL ────────────────────────────────────────────────────────────────────
@@ -372,7 +399,10 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
     2.00 charge written up to 0.12.0 has no mark and stays a charge, which is
     what that file asks the buyer to pay.
     """
-    root = _root(xml)
+    return _ubl_invoice(read_root(xml))
+
+
+def _ubl_invoice(root: ET.Element) -> Invoice:
     is_cn = root.tag.startswith(f"{{{CN_NS}}}")
     line_tag = "cac:CreditNoteLine" if is_cn else "cac:InvoiceLine"
     qty_tag = "cbc:CreditedQuantity" if is_cn else "cbc:InvoicedQuantity"
@@ -396,17 +426,28 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
         attributes = [(_text(prop, "cbc:Name", _UBL) or "", _text(prop, "cbc:Value", _UBL) or "")
                       for prop in (item.findall("cac:AdditionalItemProperty", _UBL)
                                    if item is not None else [])]
+        unit, attributes = _line_unit(qty_el.get("unitCode") if qty_el is not None else None,
+                                      attributes)
         period = el.find("cac:InvoicePeriod", _UBL)
+        standard = item.find("cac:StandardItemIdentification/cbc:ID", _UBL) if item is not None else None
         line = LineItem(
             description=_text(item, "cbc:Name", _UBL) or "—",
             quantity=_dec(qty_el.text if qty_el is not None else None, "1"),
             unit_price=_unit_price(_text(el, "cac:Price/cbc:PriceAmount", _UBL),
                                    _text(el, "cac:Price/cbc:BaseQuantity", _UBL)),
             vat_rate=rate,
-            unit_of_measure=qty_el.get("unitCode") if qty_el is not None else None,
+            unit_of_measure=unit,
             nature=_line_nature(category, attributes, breakdown_natures) if rate == 0 else None,
             exemption_reason=reason,
             article_code=_text(item, "cac:SellersItemIdentification/cbc:ID", _UBL),
+            article_codes=article_codes_from(
+                buyer=_text(item, "cac:BuyersItemIdentification/cbc:ID", _UBL),
+                standard=(standard.get("schemeID"), standard.text)
+                if standard is not None else (None, None),
+                classifications=[
+                    (code.get("listID"), code.text) for code in (item.findall(
+                        "cac:CommodityClassification/cbc:ItemClassificationCode", _UBL)
+                        if item is not None else [])]),
             period_start=_iso_date(_text(period, "cbc:StartDate", _UBL)),
             period_end=_iso_date(_text(period, "cbc:EndDate", _UBL)),
             management_data=_management_data_from_attributes(
@@ -417,7 +458,9 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
                 amount=_dec(_text(ac, "cbc:Amount", _UBL)),
                 is_charge=(_text(ac, "cbc:ChargeIndicator", _UBL) or "").lower() == "true",
                 reason=_text(ac, "cbc:AllowanceChargeReason", _UBL),
+                percent=_opt_dec(_text(ac, "cbc:MultiplierFactorNumeric", _UBL)),
             ))
+        _keep_true_percentages(line)
         lines.append(line)
 
     allowances, stamp_duty = _stamp_duty_marks([
@@ -436,7 +479,7 @@ def parse_ubl_xml(xml: bytes | str) -> Invoice:
         iban = _text(pm, "cac:PayeeFinancialAccount/cbc:ID", _UBL)
         payments.append(Payment(
             means=_payment_means(_text(pm, "cbc:PaymentMeansCode", _UBL)),
-            due_date=_iso_date(_text(root, "cbc:DueDate", _UBL)),
+            due_date=_iso_date(_text(root, "cbc:DueDate", _UBL) or _text(pm, "cbc:PaymentDueDate", _UBL)),
             account=BankAccount(
                 iban=iban,
                 holder=_text(pm, "cac:PayeeFinancialAccount/cbc:Name", _UBL),
@@ -524,11 +567,13 @@ def _payment_means(code: str | None) -> PaymentMeans:
 # ── CII ────────────────────────────────────────────────────────────────────
 
 
-def _cii_party(el: ET.Element | None) -> Party:
+def _cii_party(el: ET.Element | None, *, default_country: str = "IT") -> Party:
+    """A party. The MINIMUM profile has no address for the buyer: its country is
+    then ``default_country``, which for a buyer is the seller's."""
     if el is None:
         raise ValidationError("CII: TradeParty mancante")
     addr = el.find("ram:PostalTradeAddress", _CII)
-    country = _text(addr, "ram:CountryID", _CII) or "IT"
+    country = _text(addr, "ram:CountryID", _CII) or default_country
     # UNCL 1153: "VA" is a VAT registration, "FC" a fiscal number. In a country
     # that levies no VAT the fiscal number IS the tax identifier — a US EIN
     # arrives as "FC" and belongs in ``vat_number``, or it would vanish.
@@ -542,6 +587,12 @@ def _cii_party(el: ET.Element | None) -> Party:
             vat = value
         else:
             tax_code = value
+    if tax_code is None and country == "IT":
+        # A buyer has no "FC" in EN 16931: its codice fiscale is BT-46, under its
+        # own ICD. A bare ``ram:ID`` stays unread: it is a customer number.
+        tax_code = next(((i.text or "").strip() or None
+                         for i in el.findall("ram:GlobalID", _CII)
+                         if i.get("schemeID") == CODICE_FISCALE_SCHEME), None)
     vat = normalize_tax_id(country, vat) or None
     uri = el.find("ram:URIUniversalCommunication/ram:URIID", _CII)
     scheme = uri.get("schemeID") if uri is not None else None
@@ -578,7 +629,10 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
     design, so an invoice parsed from one has none either — its declared totals
     are still readable via :func:`compare_declared_totals`.
     """
-    root = _root(xml)
+    return _cii_invoice(read_root(xml))
+
+
+def _cii_invoice(root: ET.Element) -> Invoice:
     doc = root.find("rsm:ExchangedDocument", _CII)
     txn = root.find("rsm:SupplyChainTradeTransaction", _CII)
     if doc is None or txn is None:
@@ -607,6 +661,8 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
         attributes = [(_text(pc, "ram:Description", _CII) or "", _text(pc, "ram:Value", _CII) or "")
                       for pc in el.findall(
                           "ram:SpecifiedTradeProduct/ram:ApplicableProductCharacteristic", _CII)]
+        unit, attributes = _line_unit(qty.get("unitCode") if qty is not None else None, attributes)
+        standard = el.find("ram:SpecifiedTradeProduct/ram:GlobalID", _CII)
         line = LineItem(
             description=_text(el, "ram:SpecifiedTradeProduct/ram:Name", _CII) or "—",
             quantity=_dec(qty.text if qty is not None else None, "1"),
@@ -616,9 +672,16 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
                 _text(el, "ram:SpecifiedLineTradeAgreement/"
                           "ram:NetPriceProductTradePrice/ram:BasisQuantity", _CII)),
             vat_rate=rate,
-            unit_of_measure=qty.get("unitCode") if qty is not None else None,
+            unit_of_measure=unit,
             nature=_line_nature(category, attributes, breakdown_natures) if rate == 0 else None,
             article_code=_text(el, "ram:SpecifiedTradeProduct/ram:SellerAssignedID", _CII),
+            article_codes=article_codes_from(
+                buyer=_text(el, "ram:SpecifiedTradeProduct/ram:BuyerAssignedID", _CII),
+                standard=(standard.get("schemeID"), standard.text)
+                if standard is not None else (None, None),
+                classifications=[(code.get("listID"), code.text) for code in el.findall(
+                    "ram:SpecifiedTradeProduct/ram:DesignatedProductClassification/"
+                    "ram:ClassCode", _CII)]),
             period_start=_cii_date(period.find("ram:StartDateTime", _CII)) if period is not None else None,
             period_end=_cii_date(period.find("ram:EndDateTime", _CII)) if period is not None else None,
             management_data=_management_data_from_attributes(
@@ -626,7 +689,11 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
         )
         if line_settle is not None:
             for ac in line_settle.findall("ram:SpecifiedTradeAllowanceCharge", _CII):
-                line.discounts.append(_cii_allowance(ac))
+                discount = _cii_allowance(ac)
+                discount.vat_rate = None          # it is the line's
+                discount.percent = _opt_dec(_text(ac, "ram:CalculationPercent", _CII))
+                line.discounts.append(discount)
+            _keep_true_percentages(line)
         lines.append(line)
 
     allowances, stamp_duty = _stamp_duty_marks([
@@ -682,11 +749,14 @@ def parse_cii_xml(xml: bytes | str) -> Invoice:
             description=_text(adr, "ram:Name", _CII),
         ))
 
+    seller = _cii_party(agreement.find("ram:SellerTradeParty", _CII) if agreement is not None else None)
+    buyer = _cii_party(agreement.find("ram:BuyerTradeParty", _CII) if agreement is not None else None,
+                       default_country=seller.country_code)
     return Invoice(
         number=_text(doc, "ram:ID", _CII) or "—",
         date=issue,
-        seller=_cii_party(agreement.find("ram:SellerTradeParty", _CII) if agreement is not None else None),
-        buyer=_cii_party(agreement.find("ram:BuyerTradeParty", _CII) if agreement is not None else None),
+        seller=seller,
+        buyer=buyer,
         lines=lines,
         document_type=_document_type(_text(doc, "ram:TypeCode", _CII)),
         currency=_text(settlement, "ram:InvoiceCurrencyCode", _CII) or "EUR",
@@ -817,7 +887,10 @@ def parse_fattura_xml(xml: bytes | str) -> Invoice:
     previdenziale, bollo and the ``Natura`` sub-codes all have dedicated
     elements here, so a FatturaPA round-trip is lossless where a UBL one is not.
     """
-    root = _root(xml)
+    return _fattura_invoice(read_root(xml))
+
+
+def _fattura_invoice(root: ET.Element) -> Invoice:
     bodies = _fattura_bodies(root)
     if len(bodies) > 1:
         # Silenziosamente ne leggeva una sola. Su un flusso di fatture ricevute
@@ -854,8 +927,17 @@ def parse_fattura_batch(xml: bytes | str) -> list[Invoice]:
     allo stesso cliente in una trasmissione. L'intestazione è condivisa: cambia
     solo il corpo.
     """
-    root = _root(xml)
+    return _fattura_batch(read_root(xml))
+
+
+def _fattura_batch(root: ET.Element) -> list[Invoice]:
     return [_parse_fattura_body(root, body) for body in _fattura_bodies(root)]
+
+
+def _fpa_child(root: ET.Element, name: str) -> ET.Element | None:
+    """A child of the root, with the namespace or without it."""
+    found = root.find(f"{{{FPA}}}{name}")
+    return found if found is not None else root.find(name)
 
 
 def _is_simplified(root: ET.Element) -> bool:
@@ -972,7 +1054,7 @@ def _parse_simplified_body(root: ET.Element, body: ET.Element) -> Invoice:
 def _parse_fattura_body(root, body) -> Invoice:
     if _is_simplified(root):
         return _parse_simplified_body(root, body)
-    header = root.find(f"{{{FPA}}}FatturaElettronicaHeader") or root.find("FatturaElettronicaHeader")
+    header = _fpa_child(root, "FatturaElettronicaHeader")
     if header is None:
         raise ValidationError("FatturaPA: header o body mancante")
 
@@ -995,6 +1077,7 @@ def _parse_fattura_body(root, body) -> Invoice:
             line_allowances.append(allowance)
             continue
         nature_code = _text(el, "Natura", {})
+        codes = _fpa_article_codes(el)
         line = LineItem(
             description=_text(el, "Descrizione", {}) or "—",
             quantity=_dec(_text(el, "Quantita", {}), "1"),
@@ -1002,16 +1085,23 @@ def _parse_fattura_body(root, body) -> Invoice:
             vat_rate=_dec(_text(el, "AliquotaIVA", {})),
             unit_of_measure=_text(el, "UnitaMisura", {}),
             nature=VatNature(nature_code) if nature_code else None,
-            article_code=_text(el, "CodiceArticolo/CodiceValore", {}),
-            article_code_type=_text(el, "CodiceArticolo/CodiceTipo", {}) or "INTERNO",
+            article_code=codes[0].value if codes else None,
+            article_code_type=codes[0].kind if codes else "INTERNO",
             period_start=_iso_date(_text(el, "DataInizioPeriodo", {})),
             period_end=_iso_date(_text(el, "DataFinePeriodo", {})),
             management_data=[_fpa_management_data(md) for md in el.findall("AltriDatiGestionali")],
+            article_codes=codes[1:],
         )
         line.discounts = _fpa_line_discounts(el, line)
+        _keep_true_percentages(line)
         lines.append(line)
 
     payments: list[Payment] = []
+    # Each DatiPagamento has its own condition: an advance already paid (TP03)
+    # and the instalments of the rest (TP01) are two blocks of one invoice.
+    conditions = {id(dp): _text(block, "CondizioniPagamento", {}) or "TP02"
+                  for block in body.findall("DatiPagamento")
+                  for dp in block.findall("DettaglioPagamento")}
     for dp in body.findall("DatiPagamento/DettaglioPagamento"):
         iban = _text(dp, "IBAN", {})
         means_code = _text(dp, "ModalitaPagamento", {})
@@ -1019,7 +1109,7 @@ def _parse_fattura_body(root, body) -> Invoice:
             means=PaymentMeans(means_code) if means_code else PaymentMeans.BANK_TRANSFER,
             amount=_opt_dec(_text(dp, "ImportoPagamento", {})),
             due_date=_iso_date(_text(dp, "DataScadenzaPagamento", {})),
-            condition=_text(body, "DatiPagamento/CondizioniPagamento", {}) or "TP02",
+            condition=conditions[id(dp)],
             account=BankAccount(
                 iban=iban,
                 bank_name=_text(dp, "IstitutoFinanziario", {}),
@@ -1129,6 +1219,7 @@ def _parse_fattura_body(root, body) -> Invoice:
         art73=_text(general, "Art73", {}) == "SI",
         exigibility=_fpa_exigibility(body),
         transport=_fpa_transport(body.find("DatiGenerali/DatiTrasporto")),
+        transmission_format=_fpa_transmission_format(header),
     )
     _attribute_document_allowances(invoice, body)
     _attribute_legal_references(invoice, body)
@@ -1148,6 +1239,9 @@ def _attribute_legal_references(invoice: Invoice, body: ET.Element) -> None:
     """
     from .formats.latin import to_latin
 
+    first: dict[tuple[VatNature | None, Decimal], LineItem] = {}
+    for line in invoice.lines:
+        first.setdefault((line.nature, line.vat_rate), line)
     for summary in body.findall("DatiBeniServizi/DatiRiepilogo"):
         text = _text(summary, "RiferimentoNormativo", {})
         nature = _fpa_nature(_text(summary, "Natura", {}))
@@ -1158,10 +1252,9 @@ def _attribute_legal_references(invoice: Invoice, body: ET.Element) -> None:
         if text == default:
             continue
         rate = _opt_dec(_text(summary, "AliquotaIVA", {}))
-        line = next((ln for ln in invoice.lines
-                     if ln.nature is nature and ln.vat_rate == rate), None)
-        if line is not None and line.exemption_reason is None:
-            line.exemption_reason = text
+        covered = first.get((nature, rate)) if rate is not None else None
+        if covered is not None and covered.exemption_reason is None:
+            covered.exemption_reason = text
 
 
 #: The description this package writes on an allowance line that has no reason.
@@ -1199,6 +1292,18 @@ def _fpa_allowance_line(el: ET.Element) -> AllowanceCharge | None:
         vat_rate=_dec(_text(el, "AliquotaIVA", {})),
         reason=None if description == _FPA_ALLOWANCE_DEFAULTS[kind] else description,
     )
+
+
+def _fpa_article_codes(el: ET.Element) -> list[ArticleCode]:
+    """Every ``CodiceArticolo`` of a line, in the order of the file.
+
+    The first is the line's main code. Up to 0.12.1 the others were dropped:
+    a supplier's invoice that names an article by its own code, the
+    manufacturer's and the EAN came back with one of the three.
+    """
+    return [ArticleCode(_text(code, "CodiceTipo", {}) or "INTERNO", value)
+            for code in el.findall("CodiceArticolo")
+            if (value := _text(code, "CodiceValore", {}))]
 
 
 def _fpa_management_data(el: ET.Element) -> ManagementData:
@@ -1256,6 +1361,18 @@ def _management_data_from_attributes(pairs: list[tuple[str, str]]) -> list[Manag
     return out
 
 
+def _keep_true_percentages(line: LineItem) -> None:
+    """A received percentage stays only where it gives the amount beside it.
+
+    Suppliers mean different things by it: «50+10» as 45% of the list price or
+    as 40%, a UBL factor of 0.05 for 5%. The amount is what they charge; a
+    percentage that does not lead to it would be read as a mistake in their
+    invoice, by who prints it and by :meth:`Invoice.check`.
+    """
+    for discount, percent in zip(line.discounts, line.discount_percentages(), strict=True):
+        discount.percent = percent
+
+
 def _fpa_line_discounts(el: ET.Element, line: LineItem) -> list[AllowanceCharge]:
     """The line's ``ScontoMaggiorazione`` as model discounts.
 
@@ -1282,7 +1399,8 @@ def _fpa_line_discounts(el: ET.Element, line: LineItem) -> list[AllowanceCharge]
         else:
             continue
         running = running + per_unit if is_charge else running - per_unit
-        out.append(AllowanceCharge(amount=q2(per_unit * line.quantity), is_charge=is_charge))
+        out.append(AllowanceCharge(amount=q2(per_unit * line.quantity), is_charge=is_charge,
+                                   percent=percent))
     return out
 
 
@@ -1420,9 +1538,12 @@ def _attribute_document_allowances(invoice: Invoice, body: ET.Element) -> None:
     if not deltas:
         return
 
+    moved: dict[Decimal, list[str]] = {}
+    for key, delta in reversed(deltas.items()):
+        moved.setdefault(delta, []).append(key)
     for ac in pending:
         wanted = -ac.signed          # uno sconto abbassa il bucket in cui sta
-        match = next((k for k, d in deltas.items() if d == wanted), None)
+        match = moved[wanted].pop() if moved.get(wanted) else None
         if match is None and len(deltas) == 1 and len(pending) == 1:
             # Un solo bucket si è mosso: lo sconto non può che stare lì, anche
             # se l'importo non torna al centesimo — quello è un problema di
@@ -1431,9 +1552,16 @@ def _attribute_document_allowances(invoice: Invoice, body: ET.Element) -> None:
         if match is None:
             continue
         ac.vat_rate = D(match)
-        deltas[match] -= wanted
-        if deltas[match] == 0:
-            del deltas[match]
+
+
+def _fpa_transmission_format(header: ET.Element) -> TransmissionFormat:
+    """A chi va il file: un ente pubblico (FPA12) o un privato.
+
+    Decide la lunghezza del codice destinatario. Persa, una fattura a un ente riletta dal
+    suo file non passava più i controlli, e riscritta diventava una fattura fra privati.
+    """
+    public = _text(header, "DatiTrasmissione/FormatoTrasmissione", {}) == TransmissionFormat.PA.value
+    return TransmissionFormat.PA if public else TransmissionFormat.PRIVATE
 
 
 def _fpa_nature(code: str | None) -> VatNature | None:
@@ -1501,18 +1629,18 @@ def compare_declared_totals(xml: bytes | str) -> dict[str, Decimal | None]:
     :mod:`einvoice.stamp_duty`). Always ``None`` for UBL and CII, where money
     asked of the buyer is a line or a charge and is already in ``computed``.
     """
-    standard = detect_standard(xml)
+    root = read_root(xml)
+    standard = _standard_of(root)
     if standard == "facturae":
         # Facturae's InvoiceTotal includes the equivalence surcharge and is net
         # of the withholding: compared with the Facturae arithmetic.
-        from .formats.facturae_read import compare_facturae_totals
+        from .formats.facturae_read import facturae_difference
 
-        return compare_facturae_totals(xml)
-    root = _root(xml)
+        return facturae_difference(root)
     if standard == "ksef":
-        from .formats.ksef_read import ksef_declared_total
+        from .formats.ksef_read import declared_total
 
-        declared = ksef_declared_total(xml)
+        declared = declared_total(root)
     elif standard == "ubl":
         declared = _opt_dec(_text(root, "cac:LegalMonetaryTotal/cbc:PayableAmount", _UBL))
     elif standard == "cii":
@@ -1527,7 +1655,7 @@ def compare_declared_totals(xml: bytes | str) -> dict[str, Decimal | None]:
         rounding = _opt_dec(_text(root, money + "ram:RoundingAmount", _CII))
         declared = None if grand is None else grand + (rounding or Decimal("0"))
     else:
-        body = root.find(f"{{{FPA}}}FatturaElettronicaBody") or root.find("FatturaElettronicaBody")
+        body = _fpa_child(root, "FatturaElettronicaBody")
         if _is_simplified(root):
             # The simplified invoice states no total: it IS its amounts.
             amounts = [_opt_dec(_text(el, "Importo", {}))
@@ -1537,7 +1665,7 @@ def compare_declared_totals(xml: bytes | str) -> dict[str, Decimal | None]:
             declared = _opt_dec(_text(
                 body, "DatiGenerali/DatiGeneraliDocumento/ImportoTotaleDocumento", {}))
 
-    parsed = parse_invoice(xml, standard=standard)
+    parsed = _invoice_of(root, standard)
     computed = parsed.total_document()
     recharged: Decimal | None = None
     if standard == "fatturapa" and declared is not None and parsed.stamp_duty:
@@ -1565,11 +1693,12 @@ def parse_invoices(xml: bytes | str) -> list[Invoice]:
     Chi legge fatture in ingresso dovrebbe usare questa e ciclare: costa una
     riga in più e toglie la possibilità di perdere una fattura per sempre.
     """
-    standard = detect_standard(xml)
+    root = read_root(xml)
+    standard = _standard_of(root)
     if standard == "fatturapa":
-        return parse_fattura_batch(xml)
+        return _fattura_batch(root)
     if standard == "facturae":  # Modality L: several invoices in one file
-        from .formats.facturae_read import parse_facturae_batch
+        from .formats.facturae_read import facturae_documents
 
-        return parse_facturae_batch(xml)
-    return [parse_invoice(xml)]
+        return [doc.invoice for doc in facturae_documents(root)]
+    return [_invoice_of(root, standard)]

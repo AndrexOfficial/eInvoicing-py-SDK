@@ -22,25 +22,41 @@ Tre regole attraversano tutto il modulo.
   bonifico di 1.000: guardarle separate la farebbe sembrare scaduta.
 * **I tassi si leggono da una tabella datata, mai da un'ipotesi.** Il tasso
   di mora cambia ogni semestre, quello legale ogni anno: un semestre che la
-  tabella non contiene è un errore che chiede il tasso al chiamante, non un
-  valore preso dal semestre accanto. Ogni valore porta il comunicato o il
-  decreto in Gazzetta Ufficiale da cui viene (:data:`RATE_SOURCES`).
+  tabella non contiene è un errore che dice che cosa manca, non un valore preso
+  dal semestre accanto. Chi non può aspettare passa il tasso uscito o ferma il
+  conto all'ultimo giorno noto (:func:`late_interest`). Ogni valore porta il
+  comunicato o il decreto in Gazzetta Ufficiale da cui viene
+  (:data:`RATE_SOURCES`).
 
-Fonti verificate l'8 dicembre 2026 (:data:`PAYMENTS_VERIFIED_AS_OF`); l'elenco
+Fonti verificate il 25 dicembre 2026 (:data:`PAYMENTS_VERIFIED_AS_OF`); l'elenco
 completo con gli indirizzi è in ``docs/PAYMENTS.md``.
 """
 from __future__ import annotations
 
 import calendar
 import copy
-import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
 from itertools import pairwise
 
+from ._citations import cited_documents
+from ._interest import (
+    ECB_REFERENCE_RATES,
+    LATE_PAYMENT_SPREAD,
+    LEGAL_INTEREST_RATES,
+    PAYMENTS_VERIFIED_AS_OF,
+    RATE_SOURCES,
+    RECOVERY_COSTS_FLAT,
+    InterestBasis,
+    InterestPeriod,
+    LateInterest,
+    late_interest,
+    late_payment_rate,
+    rates_known_until,
+)
 from .commerce import debit_note_for
 from .enums import PaymentMeans, VatNature
 from .errors import ValidationError
@@ -57,6 +73,7 @@ __all__ = [
     "RECOVERY_COSTS_FLAT",
     "InterestBasis",
     "late_payment_rate",
+    "rates_known_until",
     "InterestPeriod",
     "LateInterest",
     "late_interest",
@@ -77,260 +94,6 @@ __all__ = [
     "late_interest_note",
     "interest_rates_reference",
 ]
-
-#: Quando tassi e regole di questo modulo sono stati riletti sulle fonti.
-PAYMENTS_VERIFIED_AS_OF = date(2026, 12, 8)
-
-#: Tasso di riferimento della BCE per semestre, ``(anno, semestre)`` → percento.
-#:
-#: È il tasso «applicato dalla Banca centrale europea alle sue più recenti
-#: operazioni di rifinanziamento principali» (art. 2 c.1 lett. f D.Lgs. 231/2002)
-#: in vigore il 1° gennaio per il primo semestre e il 1° luglio per il secondo
-#: (art. 5 c.2), come lo pubblica il Ministero dell'economia in Gazzetta
-#: Ufficiale (art. 5 c.3). Un semestre che manca qui non si indovina.
-ECB_REFERENCE_RATES: dict[tuple[int, int], Decimal] = {
-    (2024, 1): Decimal("4.50"),
-    (2024, 2): Decimal("4.25"),
-    (2025, 1): Decimal("3.15"),
-    (2025, 2): Decimal("2.15"),
-    (2026, 1): Decimal("2.15"),
-    (2026, 2): Decimal("2.40"),
-}
-
-#: I punti che il D.Lgs. 231/2002 aggiunge al tasso di riferimento (art. 2 c.1
-#: lett. e: «tasso di riferimento maggiorato di otto punti percentuali»), per le
-#: transazioni concluse dal 1° gennaio 2013 (art. 3 c.1 D.Lgs. 192/2012).
-LATE_PAYMENT_SPREAD = Decimal("8")
-
-#: Saggio degli interessi legali (art. 1284 c.c.) per anno solare, percento.
-#: Lo fissa ogni anno un decreto del Ministro; se entro il 15 dicembre non ne
-#: esce uno nuovo, quello in vigore resta (art. 1284 c.1): finché quella data non
-#: è passata l'anno successivo non è in tabella.
-LEGAL_INTEREST_RATES: dict[int, Decimal] = {
-    2024: Decimal("2.50"),
-    2025: Decimal("2.00"),
-    2026: Decimal("1.60"),
-}
-
-#: Da dove viene ogni valore delle due tabelle, così che un controllo possa
-#: rileggerlo senza cercarlo.
-RATE_SOURCES: dict[str, str] = {
-    "ecb:2024-1": "Comunicato MEF, GU Serie generale n. 12 del 16/01/2024 (24A00193)",
-    "ecb:2024-2": "Comunicato MEF, GU Serie generale n. 176 del 29/07/2024 (24A03951)",
-    "ecb:2025-1": "Comunicato MEF, GU Serie generale n. 63 del 17/03/2025 (25A01696)",
-    "ecb:2025-2": "Comunicato MEF, GU Serie generale n. 161 del 14/07/2025 (25A03971)",
-    "ecb:2026-1": "Comunicato MEF, GU Serie generale n. 15 del 20/01/2026 (26A00172)",
-    "ecb:2026-2": "Comunicato MEF, GU Serie generale n. 163 del 16/07/2026 (26A03514)",
-    "legal:2024": "DM 29/11/2023, GU n. 288 dell'11/12/2023 (richiamato nel DM 10/12/2024)",
-    "legal:2025": "DM 10/12/2024, GU Serie generale n. 294 del 16/12/2024 (24A06721)",
-    "legal:2026": "DM 10/12/2025, GU Serie generale n. 289 del 13/12/2025 (25A06705)",
-}
-
-#: Il risarcimento forfettario delle spese di recupero (art. 6 c.2 D.Lgs.
-#: 231/2002): spetta «senza che sia necessaria la costituzione in mora». Il
-#: pacchetto non lo aggiunge da sé alla nota degli interessi: il trattamento IVA
-#: di un risarcimento lo decide chi addebita (vedi :func:`late_interest_note`).
-RECOVERY_COSTS_FLAT = Decimal("40.00")
-
-_HUNDRED = Decimal("100")
-
-
-# ── tassi ─────────────────────────────────────────────────────────────────
-
-
-class InterestBasis(str, Enum):
-    """Quale legge dà il tasso di mora.
-
-    * ``COMMERCIAL``: transazioni commerciali fra imprese, o fra imprese e
-      pubblica amministrazione (art. 2 c.1 lett. a D.Lgs. 231/2002): tasso BCE
-      del semestre più otto punti.
-    * ``LEGAL``: tutto il resto, per esempio un consumatore: il saggio legale
-      dell'anno (art. 1284 c.c.).
-
-    Un tasso concordato fra imprese (art. 5 c.1, nei limiti dell'art. 7) non è
-    una base: si passa come ``rate=`` a :func:`late_interest`.
-    """
-
-    COMMERCIAL = "commercial"
-    LEGAL = "legal"
-
-
-def _semester(day: date) -> tuple[int, int]:
-    return day.year, 1 if day.month <= 6 else 2
-
-
-def late_payment_rate(day: date, basis: InterestBasis = InterestBasis.COMMERCIAL) -> Decimal:
-    """Il tasso annuo di mora, in percento, che vale il giorno ``day``.
-
-    :raises ValidationError: il semestre o l'anno non sono in tabella. Il tasso
-        si chiede al chiamante (``rate=``), non si prende dal periodo vicino.
-    """
-    basis = InterestBasis(basis)
-    if basis is InterestBasis.COMMERCIAL:
-        key = _semester(day)
-        if key not in ECB_REFERENCE_RATES:
-            raise ValidationError(
-                f"Tasso di riferimento BCE del {key[1]}° semestre {key[0]} non in tabella "
-                f"(verificata il {PAYMENTS_VERIFIED_AS_OF:%d/%m/%Y}): passare il tasso con rate=")
-        return ECB_REFERENCE_RATES[key] + LATE_PAYMENT_SPREAD
-    if day.year not in LEGAL_INTEREST_RATES:
-        raise ValidationError(
-            f"Saggio degli interessi legali del {day.year} non in tabella (verificata il "
-            f"{PAYMENTS_VERIFIED_AS_OF:%d/%m/%Y}): passare il tasso con rate=")
-    return LEGAL_INTEREST_RATES[day.year]
-
-
-def _rate_boundaries(start: date, end: date, basis: InterestBasis | None) -> list[date]:
-    """I giorni, dentro ``(start, end]``, da cui il tasso può cambiare: il 1° gennaio
-    per entrambe le basi, anche il 1° luglio per la mora commerciale, nessuno
-    per un tasso concordato (``basis=None``)."""
-    if basis is None:
-        return []
-    out: list[date] = []
-    for year in range(start.year, end.year + 1):
-        starts = [date(year, 1, 1)]
-        if basis is InterestBasis.COMMERCIAL:
-            starts.append(date(year, 7, 1))
-        out.extend(d for d in starts if start < d <= end)
-    return out
-
-
-# ── interessi di mora ─────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class InterestPeriod:
-    """Un tratto di mora a capitale e tasso costanti, estremi inclusi."""
-
-    start: date
-    end: date
-    principal: Decimal
-    #: Tasso annuo in percento.
-    rate: Decimal
-    days: int
-    #: Interessi del tratto, al centesimo.
-    amount: Decimal
-
-
-@dataclass(frozen=True)
-class LateInterest:
-    """Gli interessi di mora maturati, tratto per tratto.
-
-    Il totale è la **somma dei tratti già arrotondati**: è ciò che si scrive in
-    una nota di debito che li elenca, e un totale che non è la somma delle righe
-    sopra viene contestato. La differenza con l'arrotondamento del solo totale
-    è al più mezzo centesimo per tratto.
-    """
-
-    periods: tuple[InterestPeriod, ...]
-    #: ``None`` quando il tasso è stato concordato e passato dal chiamante.
-    basis: InterestBasis | None
-    #: Il divisore dei giorni: 365, oppure ``None`` per i giorni effettivi
-    #: dell'anno (366 negli anni bisestili).
-    days_in_year: int | None = 365
-
-    @property
-    def total(self) -> Decimal:
-        return q2(sum((p.amount for p in self.periods), Decimal("0")))
-
-    @property
-    def start(self) -> date | None:
-        return min((p.start for p in self.periods), default=None)
-
-    @property
-    def end(self) -> date | None:
-        return max((p.end for p in self.periods), default=None)
-
-    def __add__(self, other: LateInterest) -> LateInterest:
-        return LateInterest(tuple(sorted(self.periods + other.periods,
-                                         key=lambda p: (p.start, p.end))),
-                            self.basis if self.basis == other.basis else None,
-                            self.days_in_year)
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "basis": self.basis.value if self.basis else None,
-            "days_in_year": self.days_in_year,
-            "total": f"{self.total:.2f}",
-            "periods": [{"start": p.start.isoformat(), "end": p.end.isoformat(),
-                         "principal": f"{p.principal:.2f}", "rate": f"{p.rate}",
-                         "days": p.days, "amount": f"{p.amount:.2f}"} for p in self.periods],
-        }
-
-
-def _year_length(year: int, days_in_year: int | None) -> int:
-    if days_in_year is not None:
-        return days_in_year
-    return 366 if calendar.isleap(year) else 365
-
-
-def late_interest(principal: Decimal | int | str, due: date, until: date, *,
-                  basis: InterestBasis = InterestBasis.COMMERCIAL,
-                  rate: Decimal | int | str | None = None,
-                  payments: Iterable[tuple[date, Decimal | int | str]] = (),
-                  days_in_year: int | None = 365) -> LateInterest:
-    """Gli interessi di mora su ``principal`` scaduto il ``due``, fino a ``until`` incluso.
-
-    La mora decorre **dal giorno successivo alla scadenza**, senza bisogno di
-    mettere in mora il debitore (art. 4 c.1 D.Lgs. 231/2002): una fattura
-    scaduta il 31 gennaio e pagata il 10 febbraio ha dieci giorni di ritardo.
-    Gli interessi sono **semplici, su base giornaliera** (art. 2 c.1 lett. e):
-    ``capitale × tasso × giorni / 365``.
-
-    * ``basis`` sceglie la legge del tasso (:class:`InterestBasis`); il tasso
-      cambia il 1° gennaio e, per la mora commerciale, il 1° luglio, e ogni
-      tratto usa il suo.
-    * ``rate`` è un tasso annuo concordato fra le parti: vale per tutto il
-      periodo e sostituisce la tabella.
-    * ``payments`` sono gli incassi ``(giorno, importo)``: dal giorno dopo
-      ciascuno il capitale scende. Il giorno del pagamento conta ancora col
-      capitale di prima.
-    * ``days_in_year`` è il divisore: 365 per convenzione (la norma dice «su
-      base giornaliera» senza fissarlo), ``None`` per i giorni effettivi
-      dell'anno.
-
-    :raises ValidationError: capitale non positivo, o un tasso che la tabella
-        non contiene e che non è stato passato.
-    """
-    capital = q2(D(principal))
-    if capital <= 0:
-        raise ValidationError("Interessi di mora: il capitale scaduto deve essere positivo")
-    if days_in_year is not None and days_in_year not in (360, 365, 366):
-        raise ValidationError(f"Divisore dei giorni non valido: {days_in_year}")
-    fixed = D(rate) if rate is not None else None
-    if fixed is not None and fixed < 0:
-        raise ValidationError("Il tasso di mora non può essere negativo")
-    events: dict[date, Decimal] = {}
-    for day, amount in payments:
-        value = q2(D(amount))
-        if value <= 0:
-            raise ValidationError("Un pagamento deve avere un importo positivo")
-        events[day] = events.get(day, Decimal("0")) + value
-    # Ciò che è stato pagato entro la scadenza non è mai stato in ritardo.
-    for day in [d for d in events if d <= due]:
-        capital -= events.pop(day)
-    periods: list[InterestPeriod] = []
-    if capital <= 0 or until <= due:
-        return LateInterest((), None if fixed is not None else InterestBasis(basis), days_in_year)
-
-    resolved_basis = None if fixed is not None else InterestBasis(basis)
-    cuts = set(_rate_boundaries(due, until, resolved_basis))
-    if days_in_year is None:
-        cuts |= {date(y, 1, 1) for y in range(due.year + 1, until.year + 1)}
-    # Il capitale cambia il giorno DOPO ogni pagamento.
-    cuts |= {d + timedelta(days=1) for d in events if due < d < until}
-    start = due + timedelta(days=1)
-    for cut in [*sorted(c for c in cuts if c > start), until + timedelta(days=1)]:
-        end = cut - timedelta(days=1)
-        if capital > 0 and end >= start:
-            pct = fixed if fixed is not None else late_payment_rate(start, InterestBasis(basis))
-            days = (end - start).days + 1
-            amount = q2(capital * pct / _HUNDRED * days / _year_length(start.year, days_in_year))
-            periods.append(InterestPeriod(start, end, capital, pct, days, amount))
-        paid = events.get(end, Decimal("0"))
-        capital -= paid
-        start = cut
-    return LateInterest(tuple(periods), resolved_basis, days_in_year)
 
 
 # ── ciò che il cliente deve ───────────────────────────────────────────────
@@ -463,7 +226,9 @@ class Collection:
         if value <= 0:
             raise ValidationError("Un incasso deve avere un importo positivo")
         object.__setattr__(self, "amount", value)
-        object.__setattr__(self, "declared", tuple(self.declared))
+        # Una stringa sola è un documento, non l'elenco delle sue lettere.
+        named = (self.declared,) if isinstance(self.declared, str) else tuple(self.declared)
+        object.__setattr__(self, "declared", tuple(number for number in named if number))
 
 
 class PaymentStatus(str, Enum):
@@ -555,12 +320,15 @@ class InvoiceBalance:
     def late_interest(self, until: date | None = None, *,
                       basis: InterestBasis = InterestBasis.COMMERCIAL,
                       rate: Decimal | int | str | None = None,
-                      days_in_year: int | None = 365) -> LateInterest:
+                      days_in_year: int | None = 365,
+                      published_rates: Mapping[str, Decimal | int | str] | None = None,
+                      stop_at_last_rate: bool = False) -> LateInterest:
         """Gli interessi di mora di ogni rata, fino a ``until`` (predefinito: ``as_of``).
 
         Solo sugli **importi scaduti**, rata per rata (art. 4 c.7 D.Lgs.
         231/2002): una rata non ancora scaduta non produce interessi anche se
         quella prima è in ritardo. Gli incassi tolgono capitale dal giorno dopo.
+        Gli altri argomenti sono quelli di :func:`late_interest`.
         """
         end = until or self.as_of
         out = LateInterest((), None if rate is not None else InterestBasis(basis), days_in_year)
@@ -569,7 +337,8 @@ class InvoiceBalance:
                 continue
             out = out + late_interest(installment.amount, installment.due, end, basis=basis,
                                       rate=rate, payments=installment.payments,
-                                      days_in_year=days_in_year)
+                                      days_in_year=days_in_year, published_rates=published_rates,
+                                      stop_at_last_rate=stop_at_last_rate)
         return out
 
     def to_dict(self) -> dict[str, object]:
@@ -780,6 +549,8 @@ class Allocation:
 
 @dataclass(frozen=True)
 class Reconciliation:
+    """Il risultato di :func:`reconcile`: che cosa ha pagato che cosa, e i resti."""
+
     allocations: tuple[Allocation, ...]
     #: Per ogni incasso, ciò che non ha trovato partite: un anticipo o un
     #: versamento in eccesso, da restituire o da tenere a credito del cliente.
@@ -820,17 +591,17 @@ def declared_documents(text: str | None, candidates: Iterable[str]) -> tuple[str
     Cerca il numero intero, non un pezzo: «12/2026» non si trova dentro
     «112/2026». Restituisce i numeri nell'ordine in cui compaiono nel testo,
     che per l'art. 1193 c.c. è l'ordine in cui chi paga li vuole saldare.
+
+    Riconosce anche un numero scritto in un altro modo: ``FT-2026-0009`` per chi
+    scrive «fatt. 9/2026», «FT2026 0009» o «fattura n. 9 del 10/03/2026». Solo
+    quando il testo la chiama fattura (o usa la sigla del documento), anno,
+    numero e sezionale coincidono e il candidato è **uno solo**: «canone 9/2026»
+    è settembre, e due candidati che si leggono uguali non danno risultato.
+
+    ``candidates`` sono i documenti aperti di chi ha pagato: con quelli di tutti
+    i clienti anche un numero esatto può essere di un altro.
     """
-    if not text:
-        return ()
-    found: list[tuple[int, str]] = []
-    for number in set(candidates):
-        if not number:
-            continue
-        match = re.search(rf"(?<![0-9A-Za-z]){re.escape(number)}(?![0-9A-Za-z])", text)
-        if match:
-            found.append((match.start(), number))
-    return tuple(n for _, n in sorted(found))
+    return cited_documents(text, candidates)
 
 
 def _age(item: OpenItem) -> tuple[date, date]:
@@ -867,6 +638,15 @@ def reconcile(items: Sequence[OpenItem], collections: Sequence[Collection]) -> R
     balance = [i.amount for i in remaining]
     allocations: list[Allocation] = []
     leftovers = [Decimal("0")] * len(collections)
+    # Chi sta con chi, una volta sola: cercarlo a ogni incasso costa il quadrato
+    # delle partite.
+    by_document: dict[str, list[int]] = {}
+    interest: dict[str, list[int]] = {}
+    for n in sorted(range(len(remaining)), key=lambda n: _age(remaining[n])):
+        by_document.setdefault(remaining[n].document, []).append(n)
+        principal = remaining[n].interest_for
+        if principal is not None:
+            interest.setdefault(principal, []).append(n)
 
     def take(index: int, budget: Decimal, rule: str, collection: int) -> Decimal:
         cut = min(balance[index], budget)
@@ -877,13 +657,11 @@ def reconcile(items: Sequence[OpenItem], collections: Sequence[Collection]) -> R
         return cut
 
     def interest_of(document: str) -> list[int]:
-        return sorted((j for j, item in enumerate(remaining)
-                       if item.interest_for == document and balance[j] > 0),
-                      key=lambda j: _age(remaining[j]))
+        return [j for j in interest.get(document, ()) if balance[j] > 0]
 
     def capital_open(document: str) -> bool:
-        return any(item.document == document and item.interest_for is None and balance[j] > 0
-                   for j, item in enumerate(remaining))
+        return any(remaining[j].interest_for is None and balance[j] > 0
+                   for j in by_document.get(document, ()))
 
     for k in sorted(range(len(collections)), key=lambda n: collections[n].on):
         collection = collections[k]
@@ -891,9 +669,7 @@ def reconcile(items: Sequence[OpenItem], collections: Sequence[Collection]) -> R
         for document in collection.declared:
             for j in interest_of(document):
                 budget -= take(j, budget, "interest_first", k)
-            for j in sorted((j for j, item in enumerate(remaining)
-                             if item.document == document and balance[j] > 0),
-                            key=lambda j: _age(remaining[j])):
+            for j in by_document.get(document, ()):
                 budget -= take(j, budget, "declared", k)
         for overdue in (True, False):
             if budget <= 0:

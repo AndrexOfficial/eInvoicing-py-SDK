@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from ..errors import ProviderConfigError
+from ._legacy import calls_a_gateway
+from .adapters import adapter_class
 from .aruba import ArubaTransport
 from .base import Transport, TransportConfig
 from .fattureincloud import FattureInCloudTransport, FattureInCloudXmlTransport
@@ -18,8 +20,7 @@ _REGISTRY: dict[str, type[Transport]] = {
     "file_export": FileExportTransport,
     "xml_export": FileExportTransport,
     "fattureincloud": FattureInCloudTransport,
-    # Same vendor, but uploads a pre-rendered FatturaPA instead of
-    # letting FIC build one — for hosts that already persisted the XML.
+    # Same vendor, for hosts that already rendered and persisted the XML.
     "fattureincloud_xml": FattureInCloudXmlTransport,
     "aruba": ArubaTransport,
     "zucchetti": ZucchettiTransport,
@@ -36,7 +37,8 @@ _REGISTRY: dict[str, type[Transport]] = {
     # Intermediaries with no bespoke adapter. They share one REST shape, so they
     # run on the configurable hub rather than on vendor modules written against
     # contracts we cannot test — see ``generic_hub`` for the ``extra`` knobs.
-    # Each needs at least ``base_url`` + a credential.
+    # Each needs at least ``base_url`` + a credential. Those whose published contract
+    # has another shape have a module in ``adapters``, found by the preset's name.
     "hub": GenericHubTransport,
     "infocert": GenericHubTransport,
     "notartel": GenericHubTransport,
@@ -69,21 +71,48 @@ def _resolve(key: str) -> type[Transport] | None:
     return cls
 
 
-def available_transports() -> list[str]:
-    return sorted(set(_REGISTRY) | set(_LAZY))
+def transport_class(name: str) -> type[Transport]:
+    """The adapter registered under ``name``.
 
-
-def register_transport(name: str, cls: type[Transport]) -> None:
-    _REGISTRY[name.lower()] = cls
-
-
-def get_transport(name: str, config: TransportConfig | None = None) -> Transport:
-    key = (name or "").lower()
-    cls = _resolve(key)
+    :raises ProviderConfigError: nothing is.
+    """
+    cls = _resolve((name or "").lower())
     if cls is None:
         raise ProviderConfigError(
             f"Transport sconosciuto: {name!r}. Disponibili: {', '.join(available_transports())}"
         )
+    return cls
+
+
+def class_for(name: str, config: TransportConfig) -> type[Transport]:
+    """The adapter that serves ``config``: the one registered under ``name``, unless the
+    provider named in the configuration has its own (:mod:`.adapters`).
+
+    :raises ProviderConfigError: nothing is registered under ``name``.
+    """
+    cls = transport_class(name)
+    if cls is FileExportTransport and calls_a_gateway(config):
+        return GenericHubTransport
+    return (adapter_class(config) or cls) if cls is GenericHubTransport else cls
+
+
+def available_transports() -> list[str]:
+    """I nomi che :func:`get_transport` accetta."""
+    return sorted(set(_REGISTRY) | set(_LAZY))
+
+
+def register_transport(name: str, cls: type[Transport]) -> None:
+    """Registra un adattatore scritto fuori dal pacchetto."""
+    _REGISTRY[name.lower()] = cls
+
+
+def get_transport(name: str, config: TransportConfig | None = None) -> Transport:
+    """Costruisce l'adattatore registrato come ``name``.
+
+    :raises ProviderConfigError: il nome non c'è, o la configurazione non basta.
+    """
+    key = (name or "").lower()
+    config = config or TransportConfig(name=key)
     # The hub reads its own identity from the config, so a registry alias like
     # "infocert" keeps its name in results and error messages instead of "hub".
-    return cls(config or TransportConfig(name=key))
+    return class_for(key, config)(config)

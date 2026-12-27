@@ -37,6 +37,7 @@ from decimal import Decimal
 from typing import Any
 
 from ..errors import ValidationError
+from ..formats.base import xml_text
 from ..money import D, q2
 
 __all__ = [
@@ -164,13 +165,13 @@ def _timestamp(value: datetime) -> str:
 
 def _check_nif(value: str, where: str) -> str:
     nif = (value or "").strip().upper()
-    if len(nif) != 9 or not nif.isalnum():
-        raise ValidationError(f"VERI*FACTU: {where}: NIF '{value}' (9 caratteri alfanumerici)")
+    if len(nif) != 9 or not (nif.isascii() and nif.isalnum()):
+        raise ValidationError(f"VERI*FACTU: {where}: NIF non valido (9 lettere e cifre)")
     return nif
 
 
 def _check_text(value: str | None, max_len: int, where: str) -> str:
-    text = (value or "").strip()
+    text = xml_text(value or "").strip()
     if not text:
         raise ValidationError(f"VERI*FACTU: {where} mancante")
     if len(text) > max_len:
@@ -191,7 +192,8 @@ class InvoiceId:
         object.__setattr__(self, "issuer_nif", _check_nif(self.issuer_nif, "IDEmisorFactura"))
         number = (self.number or "").strip()
         if not 1 <= len(number) <= 60:
-            raise ValidationError(f"VERI*FACTU: NumSerieFactura '{number}' (1–60 caratteri)")
+            raise ValidationError(
+                f"VERI*FACTU: NumSerieFactura di {len(number)} caratteri (da 1 a 60)")
         bad = {ch for ch in number if not 32 <= ord(ch) <= 126} | (set(number) & _FORBIDDEN_IN_NUMBER)
         if bad:
             raise ValidationError(
@@ -229,7 +231,7 @@ class Counterparty:
     def __post_init__(self) -> None:
         if (self.nif is None) == (self.foreign is None):
             raise ValidationError(
-                f"VERI*FACTU: '{self.name}' vuole un NIF oppure un IDOtro, uno solo")
+                "VERI*FACTU: la controparte vuole un NIF oppure un IDOtro, uno solo")
 
 
 @dataclass(frozen=True)

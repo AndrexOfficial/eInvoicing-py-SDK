@@ -1,0 +1,73 @@
+name: Rilascio
+
+# Parte da un tag nella forma 0.13.0, senza «v». Lancia la CI, costruisce i due archivi e li
+# mette nel rilascio di GitHub, che in un repository privato vede solo chi ha accesso.
+#
+# Su PyPI non va niente: il pacchetto è privato, e il classificatore «Private :: Do Not Upload»
+# lo farebbe rifiutare. Ai prodotti lo consegna scripts/vendor.py (docs/DISTRIBUTION.md).
+# I passi sono in docs/RELEASING.md. Al 26/12/2026 questo flusso non è mai stato eseguito.
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+# Due rilasci insieme no, e nessuno si interrompe a metà.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: archivi della versione
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: versione, registro, pacchetto privato
+        run: python scripts/release_check.py --tag "$GITHUB_REF_NAME"
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - run: python scripts/release_check.py --dist dist
+      - run: python scripts/release_check.py --notes > dist/NOTES.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+
+  # Due passi soli: chi può scrivere nel repository non esegue il codice del pacchetto.
+  release:
+    name: rilascio su GitHub
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist/
+      - name: wheel e sorgenti nel rilascio
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME"
+          --notes-file dist/NOTES.md dist/*.whl dist/*.tar.gz

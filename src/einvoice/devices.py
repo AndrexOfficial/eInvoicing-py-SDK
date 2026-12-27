@@ -113,7 +113,9 @@ FISCAL_DEVICE_REGIMES: dict[str, FiscalDeviceRegime] = {
         pos_link_required=True, pos_link_since=date(2026, 1, 1),
         notes="L'RT emette il documento commerciale e trasmette i corrispettivi "
               "alla chiusura giornaliera. Dal 1° gennaio 2026 il terminale di "
-              "pagamento va collegato al registratore telematico. La fattura "
+              "pagamento va collegato al registratore telematico: si registra in "
+              "«Fatture e Corrispettivi», senza un cavo (provvedimento n. 424470 "
+              "del 31 ottobre 2025). La fattura "
               "emessa dopo un documento commerciale deve citarlo, altrimenti la "
               "stessa vendita risulta due volte — vedi einvoice.pos.",
     ),
@@ -285,12 +287,14 @@ def countries_requiring_a_device() -> list[str]:
 # i listini dei fornitori — con l'esito prevedibile che due prodotti della
 # stessa casa finiscono per credere cose diverse sullo stesso modello.
 #
-# **Questo pacchetto non parla con nessuna stampante e con nessun terminale.**
-# Non c'è nessun driver qui dentro e non ce ne saranno: il trasporto verso il
-# ferro è locale, dipende dalla rete della sala e va tenuto nel prodotto. Qui
-# c'è l'anagrafica — chi produce cosa, che protocollo parla, come si collega e
-# dove sta la documentazione — perché quella è la parte che non cambia da un
-# prodotto all'altro.
+# Questo modulo è l'anagrafica: chi produce cosa, che protocollo parla, come si
+# collega e dove sta la documentazione. Non parla con nessun apparecchio.
+#
+# Dalla 0.13.0 i registratori telematici si comandano anche:
+# :mod:`einvoice.registers` scrive i comandi e legge le risposte di Epson, RCH e
+# Custom, e ``register_maker`` dice quali voci di questo elenco. La connessione
+# resta di chi lo usa, perché dipende dalla rete della sala. Con i terminali di
+# pagamento il pacchetto non parla: ogni fornitore ha la sua API.
 #
 # Vale la stessa regola dei preset di trasmissione: nessun endpoint inventato.
 # `protocol` nomina il protocollo **come lo chiama il fornitore**; dove non
@@ -373,6 +377,9 @@ class FiscalDeviceModel:
     kind: str = "fiscal_printer"
     docs_url: str = ""
     notes: str = ""
+    #: Con quale marca lo comanda :mod:`einvoice.registers` (un valore di
+    #: ``Maker``), o ``None`` se il pacchetto non ne parla la lingua.
+    register_maker: str | None = None
 
     @property
     def channels(self) -> tuple[str, ...]:
@@ -478,32 +485,60 @@ FISCAL_DEVICE_MODELS: dict[str, FiscalDeviceModel] = {
         connection=("lan", "usb", "serial"),
         capabilities=("receipt", "refund", "void", "z_report", "drawer", "lottery"),
         driver_hint="fiscal_epson", public_protocol=True,
-        docs_url="https://www.epson.it/",
-        notes="Il modello più diffuso in Italia e l'unico con una specifica "
-              "pubblicata per intero. Va messo in modalità di rete con "
-              "l'estensione ePOS-Print Fiscal attiva, e il certificato RT lo "
+        docs_url="https://www.scontrinosmart.it/en/fp81ii/documents",
+        notes="Il modello più diffuso in Italia, con le specifiche pubblicate "
+              "per intero. Il servizio di rete risponde sulla porta 80; se dalla "
+              "programmazione (SET 34) si attiva la connessione protetta, la "
+              "porta 80 smette di rispondere e l'indirizzo comincia con "
+              "«https». Il certificato RT lo "
               "installa un tecnico abilitato: non è una configurazione che si "
               "fa da soli.",
+        register_maker="epson",
     ),
     "custom_rt": FiscalDeviceModel(
-        "custom_rt", "Custom S.p.A.", ("Q3X", "KUBE II"), ("IT",),
-        protocol="XML fiscale Custom (SDK Custom4Innovation), TCP 9100",
-        connection=("lan", "usb"),
-        capabilities=("receipt", "z_report", "drawer"),
+        "custom_rt", "Custom S.p.A.",
+        ("Q3X", "KUBE II", "K3-F RT", "K3-N RT", "Q3X-F RT", "KUBEX-F RT",
+         "JSMART RT", "BIG PLUS RT", "VKP80III-F RT"), ("IT",),
+        protocol="XML fiscale Custom (HTTP su /xml/printer.htm)",
+        connection=("lan", "usb", "serial"),
+        capabilities=("receipt", "refund", "void", "z_report", "drawer", "lottery"),
         driver_hint="fiscal_custom",
-        docs_url="https://www.custom.biz/",
-        notes="Il firmware va portato in emulazione «XML»: fuori da quella "
-              "modalità la stessa porta risponde con un protocollo diverso. "
-              "I tag sono vicini a quelli Epson ma non identici.",
+        docs_url="https://www.custom4u.it/",
+        notes="Sul registratore il protocollo va messo su «CUSTOM»: con un "
+              "altro i comandi vengono rifiutati. Su K3-F, KUBEX-F, Q3X-F e "
+              "VKP80III-F il servizio web arriva con un aggiornamento del "
+              "firmware; per KUBE II-F e BIG3 il costruttore non lo nomina. "
+              "I tag sono vicini a quelli Epson ma non identici, e gli importi "
+              "sono in centesimi. Il manuale dei comandi (0577100M000056) si "
+              "chiede al costruttore o al rivenditore.",
+        register_maker="custom",
+    ),
+    "italretail_rt": FiscalDeviceModel(
+        "italretail_rt", "Italretail", ("PR2", "PR3"), ("IT",),
+        protocol="Protocolli di Custom, servizio web compreso",
+        connection=("lan", "serial"),
+        capabilities=("receipt", "refund", "void", "z_report", "drawer", "lottery"),
+        docs_url="https://www.italretail.it/",
+        notes="Le schede del costruttore dichiarano i protocolli di Custom: va "
+              "provato con il tecnico prima di usarlo in negozio.",
+        register_maker="custom",
     ),
     "rch_rt": FiscalDeviceModel(
-        "rch_rt", "RCH", ("Print!F", "ONDA", "ABC"), ("IT",),
-        protocol="Protocollo RCH (SDK del produttore)",
+        "rch_rt", "RCH",
+        ("Print!F", "ONDA", "ABC", "Print! RT", "PRINT! 3.0 RT"), ("IT",),
+        protocol="Protocollo RCH, in XML su HTTP (/service.cgi)",
         connection=("lan", "serial", "usb"),
-        capabilities=("receipt", "z_report"),
-        docs_url="https://www.rch.it/",
-        notes="Diffuso nella panificazione e nella ristorazione veloce. La "
-              "specifica si ottiene dal produttore: senza, non si parte.",
+        capabilities=("receipt", "refund", "void", "z_report", "drawer", "lottery"),
+        driver_hint="fiscal_rch", public_protocol=True,
+        docs_url="https://support.rch.it/docs/print-f/manuale-protocollo/",
+        notes="Diffuso nella panificazione e nella ristorazione veloce; "
+              "parlano la stessa lingua gli apparecchi Coris, MCT e Asso. Il "
+              "servizio web è documentato per le stampanti Print!, e sulle "
+              "Print!F con matricola precedente alla 72018101 va abilitato dal "
+              "menu; per i registratori con la tastiera (ONDA, ABC) chiedi al "
+              "costruttore. Il manuale del protocollo del 2019 è pubblico, "
+              "l'edizione corrente richiede un accesso.",
+        register_maker="rch",
     ),
     "ditron_rt": FiscalDeviceModel(
         "ditron_rt", "Ditron", ("Quadra", "Labo"), ("IT",),
@@ -511,13 +546,19 @@ FISCAL_DEVICE_MODELS: dict[str, FiscalDeviceModel] = {
         connection=("lan", "serial"),
         capabilities=("receipt", "z_report"),
         docs_url="https://www.ditron.it/",
+        notes="Il costruttore dichiara anche un'API REST e servizi web, e la "
+              "documentazione si chiede a lui. Hanno la stessa omologazione i "
+              "modelli Sarema, Sweda e Suprema.",
     ),
     "olivetti_rt": FiscalDeviceModel(
         "olivetti_rt", "Olivetti", ("Nettuna", "Form 100"), ("IT",),
-        protocol="Protocollo Olivetti (SDK del produttore)",
+        protocol="Protocollo Olivetti: ELA, o OliWeb (HTTP su /oli_webservice.cgi)",
         connection=("lan", "serial", "usb"),
-        capabilities=("receipt", "z_report"),
+        capabilities=("receipt", "refund", "void", "z_report", "drawer", "lottery"),
         docs_url="https://www.olivetti.com/",
+        notes="La guida del servizio OliWeb (novembre 2020) la distribuiscono i "
+              "centri di assistenza. La stampante PRINTO è diversa: parla i "
+              "protocolli di Axon.",
     ),
     "swissbit_tse": FiscalDeviceModel(
         "swissbit_tse", "Swissbit", ("TSE microSD", "TSE USB"), ("DE",),

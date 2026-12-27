@@ -1,0 +1,8 @@
+# L'archivio dei sorgenti contiene anche ciò che serve a provarlo: chi lo distribuisce
+# in altro modo lancia la stessa suite.
+include CHANGELOG.md CONTRIBUTING.md README.it.md SECURITY.md
+graft docs
+graft examples
+graft scripts
+graft tests
+global-exclude __pycache__ *.py[cod] .DS_Store

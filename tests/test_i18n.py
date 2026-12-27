@@ -78,6 +78,18 @@ def test_normalize_locale_is_forgiving(tag, expected):
     assert normalize_locale(tag) == expected
 
 
+@pytest.mark.parametrize("header,expected", [
+    ("it-IT,it;q=0.9,en;q=0.8", "it"), ("it, en;q=0.8", "it"),
+    # The catalog has no Catalan: the next one the reader asks for, not English.
+    ("ca, es;q=0.9, en;q=0.1", "es"), ("en;q=0.2, de;q=0.9", "de"), ("de;q=0, fr", "fr"),
+    ("ca, de;q=0", DEFAULT_LOCALE),
+    ("fr;Q=0.7,de;q=0.5", "fr"), ("*", DEFAULT_LOCALE), ("it;q=high", "it"), (",;,", DEFAULT_LOCALE),
+])
+def test_a_whole_accept_language_header_is_read(header, expected):
+    """A host can hand over the header as it came."""
+    assert normalize_locale(header) == expected
+
+
 def test_unknown_key_returns_itself():
     """A visible ``step.nope`` is a bug report; an empty string is a mystery."""
     assert translate("step.nope", "it") == "step.nope"

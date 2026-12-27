@@ -58,13 +58,14 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
-from .._xml import parse_untrusted
+from .._xml import parse_untrusted, serialize
 from ..enums import DocumentType, PaymentMeans, VatNature
 from ..errors import RenderError
 from ..models import Address, Invoice, LineItem, Party
 from ..money import D, fmt2, fmt_price, q2, q6
 from ..naming import safe_filename
 from .base import InvoiceRenderer, RenderedDocument, require_invoice, xml_text
+from .en16931 import item_codes
 
 __all__ = [
     "FA3_NAMESPACE", "FA3_FORM_CODE", "KSEF_RATE_CODES", "KsefDetails",
@@ -196,10 +197,6 @@ def _q(name: str) -> str:
 
 
 def _el(parent: ET.Element, name: str, text: str | None = None, **attrib: str) -> ET.Element:
-    # Built with bare names under an ``xmlns`` declared on the root: the
-    # schema's two attributes on ``KodFormularza`` are unqualified, which
-    # ElementTree's ``default_namespace`` option refuses, and registering the
-    # empty prefix globally would evict the one the UBL renderer uses.
     node = ET.SubElement(parent, name, attrib)
     if text is not None:
         node.text = xml_text(text)
@@ -244,7 +241,7 @@ def _rate_text(rate: Decimal) -> str:
 # ── rate codes ─────────────────────────────────────────────────────────────
 
 
-def ksef_rate_code(line: LineItem, *, override: str | None = None) -> str:
+def ksef_rate_code(line: LineItem, *, override: str | None = None, where: str = "Riga") -> str:
     """The ``P_12`` value of one line.
 
     Derived only where the neutral model leaves no doubt:
@@ -260,21 +257,23 @@ def ksef_rate_code(line: LineItem, *, override: str | None = None) -> str:
     ``np I`` and ``np II`` by a criterion — art. 100 ust. 1 pkt 4, services to
     an EU taxable person — that the Italian code does not record.
 
+    ``where`` opens the message of an error («Riga 3»).
+
     :raises RenderError: no code can be stated.
     """
     rate = D(line.vat_rate)
     if override is not None:
         if override not in KSEF_RATE_CODES:
             raise RenderError(
-                f"Riga '{line.description}': codice KSeF '{override}' sconosciuto. "
+                f"{where}: codice KSeF '{override}' sconosciuto. "
                 f"Ammessi: {', '.join(KSEF_RATE_CODES)}")
         if override in _TAXED_FIELD and D(override) != rate:
             raise RenderError(
-                f"Riga '{line.description}': il codice '{override}' non corrisponde "
+                f"{where}: il codice '{override}' non corrisponde "
                 f"all'aliquota {rate}%")
         if override not in _TAXED_FIELD and rate != 0:
             raise RenderError(
-                f"Riga '{line.description}': il codice '{override}' vuole aliquota 0, "
+                f"{where}: il codice '{override}' vuole aliquota 0, "
                 f"la riga ha {rate}%")
         return override
     nature = line.nature
@@ -284,13 +283,13 @@ def ksef_rate_code(line: LineItem, *, override: str | None = None) -> str:
         code = _rate_text(rate)
         if code not in _TAXED_FIELD:
             raise RenderError(
-                f"Riga '{line.description}': aliquota {rate}% non prevista da FA(3) per "
+                f"{where}: aliquota {rate}% non prevista da FA(3) per "
                 "una vendita nazionale (23, 8, 5; 22 e 7 per le rettifiche). Le aliquote "
                 "4 e 3 del forfait dei taxi e quelle OSS non sono coperte")
         return code
     if rate != 0:
         raise RenderError(
-            f"Riga '{line.description}': natura {nature.value} con aliquota {rate}%")
+            f"{where}: natura {nature.value} con aliquota {rate}%")
     if nature is VatNature.NOT_TAXABLE:
         return "0 WDT"
     if nature is VatNature.NOT_TAXABLE_EXPORT:
@@ -300,7 +299,7 @@ def ksef_rate_code(line: LineItem, *, override: str | None = None) -> str:
     if nature.value.startswith("N6"):
         return "oo"
     raise RenderError(
-        f"Riga '{line.description}': la natura {nature.value} non dice quale codice KSeF "
+        f"{where}: la natura {nature.value} non dice quale codice KSeF "
         "usare (np I, np II, …). Indicarlo in KsefDetails.rate_codes per questa riga")
 
 
@@ -380,7 +379,7 @@ def _contacts(parent: ET.Element, party: Party, role: str) -> None:
         email = _text(party.email, field_name=f"{role}: email", max_len=255)
         local, _, domain = email.partition("@")
         if not (local and domain):
-            raise RenderError(f"FA(3): {role}: email '{email}' non valida")
+            raise RenderError(f"FA(3): {role}: email non valida")
         _el(block, "Email", email)
     if party.phone:
         _el(block, "Telefon", _text(party.phone, field_name=f"{role}: telefono", max_len=16))
@@ -392,7 +391,7 @@ def _seller(root: ET.Element, invoice: Invoice, prefix: bool) -> None:
     if not _NIP.fullmatch(nip or ""):
         raise RenderError(
             "FA(3): il venditore (Podmiot1) deve avere un NIP polacco di 10 cifre; "
-            f"ricevuto {seller.country_code}/{seller.vat_number!r}")
+            f"quello indicato non lo è (paese {seller.country_code})")
     block = _el(root, "Podmiot1")
     if prefix:
         # «PrefiksPodatnika» — the seller's EU VAT prefix, shown where the
@@ -421,7 +420,7 @@ def _buyer(root: ET.Element, invoice: Invoice, *, simplified: bool) -> bool:
     eu_vat = False
     if vat and country == "PL":
         if not _NIP.fullmatch(vat):
-            raise RenderError(f"FA(3): NIP dell'acquirente '{buyer.vat_number}' non valido")
+            raise RenderError("FA(3): NIP dell'acquirente non valido (10 cifre)")
         _el(ids, "NIP", vat)
     elif vat and (country in EU_COUNTRIES or country == "XI"):
         _el(ids, "KodUE", _eu_prefix(country))
@@ -461,7 +460,8 @@ class _Row:
 
 def _rows(invoice: Invoice, details: KsefDetails) -> list[_Row]:
     rows = [
-        _Row(line, ksef_rate_code(line, override=details.rate_codes.get(number)))
+        _Row(line, ksef_rate_code(line, override=details.rate_codes.get(number),
+                                  where=f"Riga {number}"))
         for number, line in enumerate(invoice.lines, start=1)
     ]
     for ac in invoice.allowances_charges:
@@ -472,7 +472,8 @@ def _rows(invoice: Invoice, details: KsefDetails) -> list[_Row]:
         # allowance never lands in a different P_13_x from its own lines.
         same = next((r.code for r in rows if r.line.vat_rate == rate and r.line.nature == nature),
                     None)
-        rows.append(_Row(line, same or ksef_rate_code(line)))
+        rows.append(_Row(line, same or ksef_rate_code(
+            line, where="Sconto o maggiorazione di documento")))
     return rows
 
 
@@ -510,7 +511,7 @@ def build_ksef_xml(invoice: Invoice, *, details: KsefDetails | None = None) -> b
     sign = Decimal("-1") if invoice.document_type.is_credit_note else Decimal("1")
     rows = _rows(invoice, details)
 
-    root = ET.Element("Faktura", {"xmlns": FA3_NAMESPACE})
+    root = ET.Element("Faktura")
     header = _el(root, "Naglowek")
     _el(header, "KodFormularza", "FA", kodSystemowy="FA (3)", wersjaSchemy="1-0E")
     _el(header, "WariantFormularza", "3")
@@ -585,8 +586,7 @@ def build_ksef_xml(invoice: Invoice, *, details: KsefDetails | None = None) -> b
                 f"FA(3) UPR: la fattura semplificata non supera 450 PLN o 100 EUR; "
                 f"questa vale {total} {currency}")
 
-    ET.indent(root, space="  ")
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return serialize(root, {"": FA3_NAMESPACE})
 
 
 _FIELD_ORDER = ["P_13_6_1", "P_13_6_2", "P_13_6_3", "P_13_7", "P_13_8", "P_13_9",
@@ -722,8 +722,11 @@ def _line(fa: ET.Element, number: int, row: _Row, sign: Decimal,
             not _uniform_period(fa):
         _el(block, "P_6A", line.period_start.isoformat())
     _el(block, "P_7", _text(line.description, field_name=f"riga {number}: descrizione", max_len=512))
-    if line.article_code:
-        _el(block, "Indeks", _text(line.article_code, field_name=f"riga {number}: codice", max_len=50))
+    codes = item_codes(line)
+    if codes.seller:
+        _el(block, "Indeks", _text(codes.seller, field_name=f"riga {number}: codice", max_len=50))
+    if codes.gtin:
+        _el(block, "GTIN", _text(codes.gtin, field_name=f"riga {number}: GTIN", max_len=20))
     if line.unit_of_measure:
         _el(block, "P_8A", _text(line.unit_of_measure, field_name=f"riga {number}: unità"))
     _el(block, "P_8B", _quantity(line.quantity))
@@ -781,13 +784,13 @@ def _payment(fa: ET.Element, invoice: Invoice) -> None:
             continue
         seen.add(iban)
         if not 10 <= len(iban) <= 34:
-            raise RenderError(f"FA(3): conto '{account.iban}' fuori lunghezza (10–34)")
+            raise RenderError(f"FA(3): conto di {len(iban)} caratteri, fuori lunghezza (10–34)")
         bank = _el(block, "RachunekBankowy")
         _el(bank, "NrRB", iban)
         if account.bic:
             bic = account.bic.strip().upper()
             if not _BIC.fullmatch(bic):
-                raise RenderError(f"FA(3): BIC '{account.bic}' non valido (8 o 11 caratteri)")
+                raise RenderError("FA(3): BIC non valido (8 o 11 caratteri)")
             _el(bank, "SWIFT", bic)
         if account.bank_name:
             _el(bank, "NazwaBanku", _text(account.bank_name, field_name="NazwaBanku"))
@@ -820,8 +823,8 @@ def _order(fa: ET.Element, invoice: Invoice, details: KsefDetails) -> None:
     block = _el(fa, "Zamowienie")
     gross = Decimal("0")
     rows: list[tuple[LineItem, str, Decimal]] = []
-    for line in details.order_lines:
-        code = ksef_rate_code(line)
+    for number, line in enumerate(details.order_lines, start=1):
+        code = ksef_rate_code(line, where=f"Riga d'ordine {number}")
         vat = q2(line.total * D(code) / Decimal("100")) if code in _TAXED_FIELD else Decimal("0")
         gross += line.total + vat
         rows.append((line, code, vat))
@@ -831,8 +834,11 @@ def _order(fa: ET.Element, invoice: Invoice, details: KsefDetails) -> None:
         _el(item, "NrWierszaZam", str(number))
         _el(item, "P_7Z", _text(line.description, field_name=f"ordine {number}: descrizione",
                                 max_len=512))
-        if line.article_code:
-            _el(item, "IndeksZ", _text(line.article_code, field_name="IndeksZ", max_len=50))
+        codes = item_codes(line)
+        if codes.seller:
+            _el(item, "IndeksZ", _text(codes.seller, field_name="IndeksZ", max_len=50))
+        if codes.gtin:
+            _el(item, "GTINZ", _text(codes.gtin, field_name="GTINZ", max_len=20))
         if line.unit_of_measure:
             _el(item, "P_8AZ", _text(line.unit_of_measure, field_name="P_8AZ"))
         _el(item, "P_8BZ", _quantity(line.quantity))

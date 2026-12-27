@@ -240,6 +240,8 @@ def change_plan(invoice: Invoice, *, line: int, change_on: _date, new_line: Line
     fattura.
     """
     _item, start, end = _line_period(invoice, line, None, None)
+    if not new_line.quantity:
+        raise ValidationError("Cambio di piano: la riga del nuovo piano ha quantità zero")
     credit = prorated_credit_note(invoice, line=line, from_day=change_on, number=credit_number,
                                   date=date, convention=convention,
                                   already_credited=already_credited, reason=reason)

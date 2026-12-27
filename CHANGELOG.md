@@ -4,6 +4,654 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] — 2026-12-27
+
+**Dalla prova alla produzione.** Si sceglie per nome dove va un documento, e ciò che si chiede in
+prova non arriva in produzione. Ogni fornitore si prova, anche chi un ambiente di prova non ce l'ha.
+Gli errori dicono che cosa fare, e un invio dall'esito incerto si riprende senza mandarlo due volte.
+
+**Quasi ogni fornitore ora parla con il pacchetto secondo la documentazione che pubblica**: 81 schede,
+41 adattatori, e accanto all'invio le fatture ricevute, le ricevute dell'autorità e le risposte a chi
+ha emesso la fattura (sezione 8).
+
+**I registratori telematici si comandano da un programma**: Epson, RCH e Custom, con lo scontrino
+fiscale, l'annullo, il reso e la chiusura (sezione 9).
+
+**Chi consegna con DDT e fattura a fine mese**, a partire da un distributore di ricambi, trova **più
+codici sullo stesso articolo**, i **DDT raggruppati per la differita**, gli **sconti in percentuale**
+dei listini («50+10»), un **PDF con il colore dell'azienda** e un'impaginazione moderna a scelta, le
+**unità di misura** tradotte nei codici ufficiali (sezioni 1-5).
+
+Il nucleo è stato riletto con file ostili, enormi e rovinati. Aliquote e obblighi di trenta paesi sono
+stati ricontrollati sulle fonti (sezione 6). Le prove passano da 6.257 a oltre 22.000, e nessuna chiama
+un servizio vero.
+
+### Aggiornare dalla 0.12: niente da cambiare
+
+Il codice scritto per la 0.12 gira com'è. Restano i nomi, i valori predefiniti, gli indirizzi, le credenziali e le
+parole degli esiti. Nessuna firma perde o sposta un argomento: i campi nuovi sono in coda, gli argomenti nuovi si
+passano per nome. Lo confronta `tests/test_upgrade_from_0_12.py`, con ciò che è stato misurato sulla 0.12.1 vera. Un
+JSON salvato si rilegge con gli stessi totali; quello nuovo ha in più `article_codes` e `percent`, dove ci sono.
+
+**Le regole nuove si chiedono per nome.** Chi scrive `environment=` le ha tutte; chi scrive solo
+`sandbox=`, o niente, ritrova la 0.12 ([ENVIRONMENTS.md](docs/ENVIRONMENTS.md#con-sandbox-come-nella-012)).
+
+```python
+# Come nella 0.12 manda una fattura vera, perché la PEC non ha un ambiente di prova. Adesso un avviso lo dice.
+transport_for_provider("sdi_pec", username="…", password="…", smtp_host="…", imap_host="…")
+
+# Il modo nuovo: si scrive che cosa si vuole.
+transport_for_provider("sdi_pec", environment="test")
+transport_for_provider("sdi_pec", environment="production", username="…", password="…",
+                       smtp_host="…", imap_host="…")
+```
+
+| Solo con `environment=` | |
+|---|---|
+| una prova che non si può garantire | `SandboxUnavailable` (`"sandbox"`), o il simulatore (`"test"`) |
+| un indirizzo o una credenziale di prova in produzione, un indirizzo in chiaro accanto a un segreto | `ProviderConfigError` |
+| un argomento sconosciuto (un'opzione dell'adattatore va in `extra`), una credenziale che manca, un fornitore a cui il pacchetto non sa inviare | `ProviderConfigError` alla costruzione. Con la forma della 0.12 lo dice la prima chiamata, con un `ProviderError` |
+| una fattura **consegnata** negli hub, in Openapi, Zucchetti e Peppol | `delivered`; `accepted` vuol dire che il destinatario ha accettato |
+| Fatture in Cloud `error`, `not_sent`, `discarded` | `error`, `pending`, `rejected` |
+| SdICoop, EI01-EI04 | `DocumentRejected` (EI01, EI04), `ProviderUnreachable` (EI02), `CredentialsRejected` (EI03), con `exc.code` |
+| KSeF, `transport.environment` | `production` o `sandbox`; TEST, DEMO e PROD sono in `transport.ksef_environment` |
+| Peppol, un cliente senza recapito elettronico | `ValidationError` |
+| un «ricevuto» senza l'identificativo che il fornitore promette | `OutcomeUnknown` |
+| lo stesso nome di file con un altro contenuto (`file`) | `ValidationError`, salvo `extra={"overwrite": True}` |
+
+**Due avvisi nuovi**, che non fermano niente: `SandboxNotApplied` quando `sandbox=True` non basta e il
+documento è vero, `EInvoiceWarning` quando un file ne sostituisce un altro. `EINVOICE_ENVIRONMENT` ed
+`EINVOICE_BLOCK_PRODUCTION`, se ci sono, valgono per tutti.
+
+#### Che cosa cambia da sé
+
+Tre motivi soltanto ([STABILITY.md](docs/STABILITY.md#la-regola)): il documento sarebbe sbagliato, l'operazione
+non era mai riuscita, o c'era un rischio.
+
+**Un invio dall'esito incerto non passa più per fallito.** Le classi nuove sono tutte `ProviderError`: chi le
+prende insieme non cambia niente, chi le distingue sa se rimandare.
+
+```python
+try:
+    result = await transport.transmit(rendered, invoice)
+except OutcomeUnknown as exc:                      # può essere arrivato: prima si guarda
+    found = await transport.recover(rendered, invoice, raw=exc.raw)
+except (RateLimited, ProviderUnreachable) as exc:  # niente è partito: si riprova
+    try_again_in(exc.retry_after)
+except (CredentialsRejected, DocumentRejected) as exc:
+    log(exc.code, exc.reason)
+```
+
+| Caso | Prima | Adesso |
+|---|---|---|
+| 500, 502, 504 su un invio | `ProviderError`, `status="error"` | `OutcomeUnknown`, `status="unknown"` |
+| 200 con una pagina HTML o un corpo troncato | `submitted` senza identificativo | `OutcomeUnknown` |
+| 503, connessione rifiutata, accesso che non risponde | `ProviderError` | `ProviderUnreachable`: niente è partito, si può rimandare |
+| esito sconosciuto passando dal motore | stato `FAILED` | stato `SENT`, il risultato è in `exc.attempt` |
+| un rifiuto dentro un 200 (hub) | `submitted` | `rejected`, `error` o `DocumentRejected` |
+| VERI\*FACTU, registro che l'AEAT ha già | `rejected` | `accepted` |
+| l'archivio non scrive dopo l'invio | un'eccezione: l'invio sembrava fallito | il risultato, con l'eccezione in `result.archive_error` |
+
+**Fornitori che non potevano funzionare.** Dove la 0.12.1 chiamava percorsi o campi che l'API non ha, ora parte la
+richiesta documentata: B2Brouter, bexio, Billit, Chorus Pro, e-Factura, Fattura Elettronica API, Invoicetronic,
+Storecove, Fatture in Cloud. Chi li correggeva con `extra` può togliere le correzioni: ciò che si passa vince ancora.
+L'indirizzo di B2Brouter è cambiato (`https://api.b2brouter.net`), e chi lo aveva scritto in `base_url` lo toglie.
+
+- **Fatture in Cloud** non riceve un XML già pronto: crea la fattura dai suoi campi e scrive lui il file.
+  `fattureincloud_xml` chiamava un indirizzo che non esiste; ora crea la fattura, rilegge il file che ne esce, lo
+  confronta con quello dato e solo se dice le stesse cose lo manda a SdI. Vuole un metodo di pagamento e un numero
+  intero, con o senza sezionale (`107`, `107/FPA`). Il file da conservare è `result.transmitted`.
+- **Aruba** scartava (0094) ogni fattura che portava un altro trasmittente. Il motore scrive quello giusto; chi
+  renderizza a mano scrive `get_renderer("fatturapa", transmitter=transport.transmitter)`, e se lo dimentica un
+  avviso lo dice prima dell'invio.
+- **Danea Easyfatt e Register.it** non hanno un'API: scrivono il file da caricare a mano. Chi passa un
+  indirizzo e una chiave propri li ritrova com'erano.
+
+**Documenti che si fermano prima di uscire.** Erano file che il destinatario respingeva, o importi sbagliati in
+silenzio. L'errore nomina il campo e la riga.
+
+| Che cosa | Adesso |
+|---|---|
+| un `datetime` dove va una data | `ValidationError`: si passa `.date()` |
+| un'aliquota fuori da 0-100, un importo da 10^15 in su | `ValidationError` |
+| un codice fuori dagli elenchi (tipo documento, natura, pagamento…) | errore quando si crea l'oggetto. I codici si possono scrivere come testo, e una stringa vuota vuol dire nessun codice |
+| CAP, paese, IBAN, BIC, PEC, causale o condizioni di pagamento, tipo cassa in una forma che SdI scarta | `ValidationError` in FatturaPA |
+| una valuta che non è tre lettere maiuscole | `ValidationError` |
+| la precisione di `decimal` abbassata per tutto il thread | `EInvoiceError`: i propri calcoli vanno in `decimal.localcontext()` |
+| `balance_invoice` con un campo sconosciuto, `change_plan` con quantità zero | `TypeError`, `ValidationError` |
+| `sdi_filename` con un paese o un identificativo non valido | `ValidationError`, che è anche un `ValueError` |
+| un modello di `NumberFormat` senza un solo `{seq}`, con segnaposto ripetuti o larghezze oltre 20 | `ValidationError` |
+
+**Gli importi restano.** Confrontati con la 0.12.1 400 documenti a caso (259 fatture, 89 note di credito, 52
+differite), nessuno cambia in nessun formato. FatturaPA è identica in 299 dei 320 di un cedente italiano; gli altri
+21 sono differite di più DDT (sezione 2). UBL e CII cambiano quasi sempre, se non altro perché «PZ» ora è un codice
+(sezione 5), e il codice fiscale vi esce in maiuscole e senza spazi.
+
+**Il progressivo come intero è scritto in base 36 anche nell'XML.** Era in base 36 nel nome e in base dieci dentro:
+due valori diversi per lo stesso file.
+
+```python
+get_renderer("fatturapa", progressivo_invio=37)   # IT…_00011.xml, e <ProgressivoInvio>00011
+```
+
+**File ricevuti e JSON.**
+
+- **Un importo che non si legge o una data di emissione che manca** sono un `ValidationError`. Prima
+  valevano zero e l'anno 1.
+- **Limiti**: 2.000.000 di marcatori e 100 livelli per un XML, 500.000 pezzi per un `.p7m`. Una fattura
+  vera ne sta molto lontana ([PERFORMANCE.md](docs/PERFORMANCE.md#i-limiti-sui-file-ricevuti)).
+- **Un `.p7m` che non si apre** è un `ValidationError`, che resta un `ValueError`.
+- **Più blocchi `DatiPagamento`** con condizioni diverse tengono ognuno la sua.
+- **JSON**: un tipo sbagliato è un errore, `null` in un campo obbligatorio vale come assente, un
+  flag è `true`, `false`, `1` o `0` (la stringa `"false"` diventava vero), il base64 è controllato.
+- **`verify_xades`** rifiuta una firma che non copre il documento intero, o con più di 30 riferimenti.
+- **`SdiReceipt.at`** ha sempre un fuso; `to_notification().raw["errors"]` porta tutti gli errori di
+  uno scarto, e non più solo il primo.
+- **I testi degli errori non riportano più il contenuto** di un campo, né l'indirizzo con i suoi parametri:
+  dicono quale campo e quale riga. Per riconoscere un errore ci sono `Advisory.code` e la classe.
+
+**Scontrini e cassa.**
+
+- **Gli sconti di riga contano**, nel totale e in stampa: 100 meno il 10% più IVA fa 109,80, e prima
+  122,00.
+- **`void_document()` restituisce il prezzo e non la banconota**: una vendita da 122 pagata con 150 e poi
+  annullata lascia la cassa a zero, e prima a −28.
+- **I resi a pezzi tornano al centesimo.** L'ultimo può valere un centesimo in più, e il suo
+  `unit_price` si sposta di conseguenza.
+- **`returned_quantities()`** riconosce la riga anche se il prezzo differisce di tre centesimi lordi
+  per pezzo; con più righe simili sceglie la più vicina.
+- **Avviso nuovo `receipt_cash_limit`**: contanti da 5.000 € in su, per l'Italia (art. 49 D.Lgs.
+  231/2007). La tabella è `CASH_LIMITS`.
+- **I testi** scrivono «12,20» in italiano (era «12.20») e vanno a capo al posto di tagliare.
+  `document_pdf(scontrino)` dice di usare `receipt_pdf`.
+- **`invoice_from_receipt`** rifiuta un totale lontano dallo scontrino più di 5 centesimi per aliquota.
+
+**Registri, detrazione, incassi.**
+
+- **Una TD24 ricevuta si detrae nel mese delle consegne**, se è ricevuta e annotata entro il 15 del
+  mese dopo (art. 1 c.1 DPR 100/1998, circolare 14/E del 17 giugno 2019, § 3.4). Per tenere il mese della
+  fattura si scrive `Purchase(…, deduct_on=fattura.date)`.
+- **Per l'IVA per cassa** l'anno di tempo parte dall'operazione.
+- **Una fattura di dicembre ricevuta a gennaio** non si detrae più in dicembre: `deduct_on` nell'anno
+  prima della ricezione è un `ValidationError`. L'avviso nuovo `settlement_early_deduction` segnala
+  una detrazione anticipata che dipende dal periodo di liquidazione.
+- **Avviso nuovo `ledger_duplicate_document`**: lo stesso documento annotato due volte.
+- **`declared_documents()`** riconosce anche i numeri scritti in un altro modo («fatt. 9/2026» per
+  `FT-2026-0009`), quando il candidato è uno solo. Con due candidati uguali non risponde.
+- **`LateInterest.to_dict()`** ha in più `missing_from`.
+
+**Aliquote, paesi, attività.** `rate_for` e `business_profile` rispondono in modo diverso dove la tabella era vecchia
+o sbagliata. Chi salva l'aliquota proposta la ricontrolla.
+
+- **Aliquote** (al 26 dicembre 2026): Finlandia 13,5 al posto di 14, e giornali al 10; Germania ristoranti
+  al 7; Belgio alloggi al 12; Estonia alloggi al 13; Lituania alloggi e trasporti al 12, libri e giornali al
+  5; Svezia alimentari al 6; Irlanda ristoranti, elettricità, gas e parrucchieri al 9, alloggi al 13,5,
+  giornali e libri elettronici allo zero; Ungheria alloggi e ristoranti al 5; Polonia acqua, giornali e
+  prodotti per l'agricoltura all'8; Cipro libri e giornali al 3; Lussemburgo edilizia e agricoltura al 3;
+  Spagna dispositivi medici al 10; Portogallo agricoltura al 6. Austria e Grecia hanno un'aliquota in più
+  (4,9 e 4). `einvoice rates FI` mostra un paese intero.
+- **Alcune categorie ora tornano `None`**, dove la legge distingue caso per caso o l'aliquota ridotta non
+  c'è più: elettricità in Francia, edilizia nel Regno Unito, alimentari in Ungheria e Lettonia, alloggi
+  nei Paesi Bassi (dal 2026 al 21).
+- **`business_profile`**: le officine hanno l'aliquota ordinaria, salvo in Irlanda, perché la ridotta delle
+  riparazioni riguarda biciclette, scarpe e vestiti. Palestre in Austria, Francia e Croazia e campeggi
+  nei Paesi Bassi hanno la loro.
+- **Profili**: Germania 8 anni di conservazione, Bulgaria in euro, Slovacchia e Grecia con obbligo
+  fra imprese, `b2g="voluntary"` per Bulgaria, Cipro, Cechia, Ungheria, Irlanda e Malta.
+- **`legal_reference_repealed`** segnala dal 2027 anche i richiami a L. 190/2014, DL 331/93 e DL 41/95.
+
+**PDF, firme, conservazione.**
+
+- **I PDF cambiano aspetto** dove la riga ha un codice o un'unità, nei pagamenti, nel titolo dei tipi
+  diversi da TD01, e quando le pagine sono più d'una (sezione 4). L'impaginazione moderna esce solo a
+  chi chiede `layout="modern"`.
+- **`sign_cades`** scrive una firma CAdES Baseline B, e rifiuta un certificato scaduto o non ancora
+  valido. `sign_facturae` rifiuta un documento con una DTD.
+- **`build_conservation_package`** rifiuta due nomi di file uguali a meno delle maiuscole, che su Windows e su
+  macOS sarebbero uno. Un pacchetto già scritto si riscrive, con un avviso; `overwrite=False` lo impedisce.
+- **`WebhookConservationProvider`** solleva `ProviderUnreachable`, `OutcomeUnknown` o `ProviderError`.
+  In un processo chiuso alla produzione (`EINVOICE_ENVIRONMENT=sandbox`) vuole `environment="sandbox"`.
+- **`font_for_text`** restituisce un nome che dipende dal contenuto del font.
+
+**Nelle prove.**
+
+- **Nel mock un nome di file si usa una volta sola**, come in SdI: chi rimanda dopo uno scarto passa
+  un progressivo nuovo.
+
+  ```python
+  env.simulate(invoice, scenario="rejected:00404")
+  env.simulate(invoice)                               # prima consegnata, adesso scartata con 00002
+  env.simulate(invoice, progressivo_invio="00002")    # consegnata
+  ```
+- **Chi rilegge un UBL o un CII di un cedente italiano** trova l'unità come si scrive in Italia: «MESE»
+  dove tornava «MON», «PZ» dove tornava `H87`.
+- **Rilievi nuovi** in `check()`: `immediate_late`, `discount_percent`, `unit_code`, e quelli qui sopra. Chi li
+  traduce nella propria interfaccia li aggiunge. Chi misurava le TD25 con `deferred_late` ne vede meno: fra il
+  16 e la fine del mese dopo sono in tempo.
+- **Importare il pacchetto non registra più prefissi XML** per tutto il processo.
+- **Un `Transport` scritto fuori dal pacchetto** funziona come prima; `result.environment` è `None` finché
+  non usa `self.request_json` o `self.wire` ([TRANSPORT.md](docs/TRANSPORT.md#aggiungere-un-canale)).
+
+### Novità
+
+**Errori e riprese** ([TRANSPORT.md](docs/TRANSPORT.md)). Cinque classi per causa, ognuna con `reason`,
+`retryable`, `retry_after` e `code`. `transport.recover()` cerca il documento dal fornitore e dice se
+rimandare è sicuro; `transport.resend()` riprende un invio rimasto a metà (`result.resumable`) senza rifarlo da capo.
+Chiave di idempotenza dove il fornitore la prevede. `Lifecycle.apply_status()` per chi rilegge lo stato e non riceve
+notifiche.
+
+**Che cosa è partito davvero.** `result.transmitted` è il file mandato, anche quando lo scrive il fornitore, e
+l'archivio del motore conserva quello (`EngineResult.document`). `result.environment` dice in che ambiente è finito.
+
+**Notifiche.** `verify_webhook()` controlla la firma (HMAC, segreto condiviso, JWT ES256) sul corpo in byte.
+`Notification.provider_id` ritrova la fattura.
+
+**Prima di inviare.** `check_provider()` ed `einvoice check-provider` dicono ambiente, indirizzi e credenziali
+che mancano, senza mandare niente. `RequestEvent`, uno per richiesta, senza segreti né contenuti.
+
+**Cassa, registri, incassi.**
+
+- `build_ledger(…, first_protocol=)` e `Sale.protocol`: chi stampa un mese per volta continua la
+  numerazione dell'anno. `Purchase.operation_date`, `VatMovement.operation`.
+- `cash_limit(giorno)`, `takings_transmission_deadline(giorno)` (i dodici giorni dei corrispettivi) e
+  l'articolo da citare.
+- `late_interest(…, published_rates=)` accetta un tasso BCE che la tabella non ha ancora;
+  `stop_at_last_rate=True` si ferma all'ultimo semestre noto e lo scrive in `missing_from`.
+  `rates_known_until()` dice fin dove arriva la tabella.
+
+**Il resto del nucleo.** `Attachment.safe_filename`, `Party.normalized_tax_code()`, i codici come testo nei
+costruttori, `SDI_ERRORS` con i quattro codici per la PA che mancavano (69), `DeliveryLine.from_line(riga)` che
+porta nel DDT i codici, la categoria e gli altri dati.
+
+**Python 3.14 e 3.15** entrano fra le versioni provate, accanto a 3.11, 3.12 e 3.13.
+
+**Documenti.** Il README è in [inglese](README.md) e in [italiano](README.it.md), con lo stesso codice, che gira
+nella suite; anche le regole per chi contribuisce hanno le due lingue ([inglese](CONTRIBUTING.md),
+[italiano](CONTRIBUTING.it.md)). Sono nuovi [QUICKSTART](docs/QUICKSTART.md), [ENVIRONMENTS](docs/ENVIRONMENTS.md),
+[SIMULATOR](docs/SIMULATOR.md), [RECEIVING](docs/RECEIVING.md), [REGISTERS](docs/REGISTERS.md), [PRODUCTION](docs/PRODUCTION.md),
+[TROUBLESHOOTING](docs/TROUBLESHOOTING.md), [STABILITY](docs/STABILITY.md), [PERFORMANCE](docs/PERFORMANCE.md),
+[COVERAGE](docs/COVERAGE.md), [DISTRIBUTION](docs/DISTRIBUTION.md), [RELEASING](docs/RELEASING.md),
+[GO-TO-MARKET](docs/GO-TO-MARKET.md), [SECURITY](SECURITY.md) e otto [esempi](examples/README.md).
+
+**Un repository privato** ([DISTRIBUTION.md](docs/DISTRIBUTION.md)). `scripts/vendor.py` costruisce il pacchetto e lo
+consegna a chi lo usa, con l'impronta scritta fra i requisiti: chi installa non ha bisogno di accedere a questo
+repository. Un tag pubblica un rilascio qui e in nessun altro posto.
+
+**Per chi mantiene il pacchetto**: una fotografia dell'API pubblica, il confronto delle aliquote con la banca
+dati della Commissione, l'età dei dati, le tabelle generate.
+
+### Corretto
+
+**Una fattura che partiva due volte, o si perdeva.**
+
+- Un documento già consegnato passava per «non inviato» dopo un 500, una pagina HTML al posto della
+  risposta o una connessione caduta alla fine.
+- Un archivio che falliva faceva sembrare fallito l'invio.
+- PEC: un invio interrotto partiva lo stesso; un messaggio illeggibile nella casella fermava tutte le
+  ricevute; una ricevuta non data una volta era persa; lo stesso file mandato due volte faceva
+  risultare scartata una fattura consegnata.
+- `file` cancellava la fattura precedente con lo stesso nome, senza dirlo.
+- KSeF: una chiusura fallita perdeva il riferimento della fattura.
+
+**File ostili.**
+
+- Una firma XAdES valida, spostata accanto a un altro contenuto, risultava buona.
+- Un XML di 1,7 MB teneva occupato il processore per più di tre minuti, uno di 9 MB prendeva 410 MB di
+  memoria, una parola di 100.000 caratteri fermava il PDF per più di trenta secondi.
+- Il nome di un allegato o di un file poteva essere un percorso (`../../`).
+- Un carattere di controllo in una descrizione apriva il cassetto della stampante.
+- Errori e avvisi riportavano nomi, partite IVA e testi del documento; il registro di `httpx` l'indirizzo con la
+  chiave dentro.
+
+**Sotto carico.** In più thread la resa UBL scambiava i prefissi fra i documenti (248 file sbagliati su 480), e
+due font con lo stesso nome di file si confondevano. Una fattura con 6.000 righe e 6.000 pagamenti si legge in
+0,17 s (1,50), un file con 3.000 pagamenti e 5.000 righe in 0,21 s (46,61), `reconcile` su 2.000 rate non è più
+cubico ([PERFORMANCE.md](docs/PERFORMANCE.md)).
+
+**Sbagliato in silenzio.**
+
+- Un XML in ISO-8859-1 letto come testo usciva con gli accenti rovinati.
+- Le cifre delle tastiere araba e giapponese, i trattini tipografici e i segni invisibili nei codici.
+- L'ora di uno scontrino senza fuso era quella del server.
+- Il `.p7m` non era una firma CAdES Baseline.
+- Una nota di credito in UBL perdeva la scadenza: ora sta nel mezzo di pagamento, come vuole Peppol.
+- Una riga di storno con il prezzo negativo era un file respinto (BR-27): il segno passa alla quantità.
+- Peppol mandava ogni cliente come italiano: ora mittente e destinatario sono quelli del documento.
+- Una fattura CII a un cliente francese portava il proprio numero al posto del codice del servizio, e Chorus Pro lo
+  cercava invano.
+- Il collegamento fra POS e registratore è una comunicazione sul portale dell'Agenzia: il documento diceva
+  che dipendeva dal firmware.
+
+### 1. Più codici sullo stesso articolo
+
+In FatturaPA `CodiceArticolo` si ripete (0..N), e un ricambio ha il codice del
+magazzino, quello del produttore, l'EAN e l'originale del costruttore. Il
+pacchetto ne scriveva uno e, leggendo una fattura ricevuta, teneva il primo.
+
+**Added.**
+
+- **`ArticleCode(kind, value)`** e **`LineItem.article_codes`**, accanto ad
+  `article_code`, che resta il principale. `riga.all_article_codes()` li dà tutti,
+  `riga.main_article_code()` il primo. Un codice senza tipo o senza valore è un
+  `ValidationError` quando lo si crea.
+- **`DeliveryLine`** ha gli stessi campi della riga di fattura (`article_codes`,
+  `article_code_type`, `exemption_reason`, `category`, `management_data`), con
+  `DeliveryLine.from_line(riga)` e `riga_ddt.to_line(prezzo, aliquota)`.
+- **`LineItem.with_changes(…)`**: una copia della riga con ciò che cambia.
+- **FatturaPA**: un blocco `CodiceArticolo` per codice, in scrittura e in lettura.
+- **UBL e CII**: l'EAN in BT-157 con lo schema 0160, se la cifra di controllo è
+  giusta; il codice del compratore in BT-156; quello del produttore, l'originale e
+  il CPV in BT-158; gli altri fra gli attributi (BG-32). **KSeF** scrive e rilegge
+  il `GTIN`. Facturae ha posto per un codice solo, Factur-X BASIC per il GTIN.
+- **JSON**: `article_codes[]` con `kind` e `value`, sulle righe che ne hanno.
+
+**Fixed.** Le righe copiate campo per campo perdevano qualcosa: dal preventivo al
+DDT, e quindi alla fattura, il tipo del codice, la categoria, il motivo di
+esenzione e gli `AltriDatiGestionali`; nel conto diviso (`split_bill`) anche il
+periodo. Ora la riga passa intera in ogni conversione.
+
+**Byte.** Identici per chi usa solo `article_code`. Un file ricevuto con più codici,
+riletto e riscritto, ora li tiene tutti.
+
+### 2. I DDT e la fattura differita
+
+**Added.**
+
+- **`group_for_deferred(notes, by="month")`** divide i DDT in ciò che può stare su
+  una fattura sola: un **`DeferredGroup`** per cedente, cessionario, valuta e mese
+  solare della data del DDT, con `buyer`, `period_start`, `period_end`, `notes`,
+  `issue_by` (il 15 del mese dopo), `priced` e `to_invoice(number=…, date=…)`.
+  L'ordine è sempre lo stesso, comunque arrivino i DDT.
+- **`einvoice.deadlines`**: `immediate_invoice_deadline` (12 giorni),
+  `deferred_invoice_deadline` (il 15 del mese dopo), `triangular_invoice_deadline`
+  (la fine del mese dopo), e l'articolo da citare per la data del documento
+  (`immediate_invoice_law`, `deferred_invoice_law`, `triangular_invoice_law`). Lo
+  stesso conto era riscritto in tre moduli; ora è qui. Le funzioni danno il giorno
+  scritto nella legge e non lo spostano se cade di sabato o in un festivo.
+- Rilievo **`immediate_late`**: una TD01 italiana che cita un DDT di più di dodici
+  giorni prima. Il giorno sarebbe giusto per una TD24, il tipo no.
+
+**Changed.** I rilievi citano l'art. 72 c.4 del testo unico IVA per i documenti
+datati dal 1° gennaio 2027, l'art. 21 c.4 DPR 633/72 per quelli di prima.
+
+**Fixed.**
+
+- **TD25 segnalata in ritardo quando non lo era.** `deferred_late` la misurava sul
+  15 del mese dopo; il termine della differita triangolare (lett. b) è la fine del
+  mese dopo.
+- **L'ordine del cliente** citato da un DDT risultava l'ordine di tutta la fattura.
+  Ora `DatiOrdineAcquisto`, e gli altri riferimenti del DDT, portano le righe che
+  coprono.
+- I DDT dello stesso giorno seguono il numero come lo legge una persona: il 9 prima
+  del 10.
+
+**Byte.** Cambiano solo le differite di più DDT: `RiferimentoNumeroLinea` in più sugli
+ordini e sui contratti (FatturaPA), e l'ordine delle righe quando due DDT dello
+stesso giorno hanno numeri di lunghezza diversa (tutti i formati).
+
+### 3. Gli sconti in percentuale
+
+**Added.**
+
+- **`percent_discounts(prezzo, quantità, 50, 10)`** dà gli sconti della riga già in
+  euro: «50+10» su 642,00 sono 321,00 e 32,10. Uno dopo l'altro, con un
+  arrotondamento solo per riga: passaggio per passaggio, 1,13 meno 50+10+5
+  verrebbe 0,47 invece di 0,48.
+- **`AllowanceCharge.percent`** dice da quale percentuale viene l'importo, che resta
+  ciò che conta. Va sul PDF, in FatturaPA (`Percentuale` accanto a `Importo`), in
+  UBL e CII (BT-138 con la base BT-137) e nel JSON, e torna in lettura. Facturae e
+  KSeF portano solo l'importo.
+- Rilievo **`discount_percent`**: la percentuale non porta all'importo (più di un
+  centesimo di differenza). Allora non si scrive e non si stampa.
+
+Le specifiche FatturaPA non dicono quale campo valga quando ci sono entrambi
+(Allegato A 1.10, 2.2.1.10 e controllo 00423): le percentuali escono solo se la
+riga torna al centesimo in tutti e due i modi. `Percentuale` ha due decimali:
+33,333% esce come importo.
+
+**Byte.** Identici senza `percent`. Un file ricevuto con `Percentuale`, riletto e
+riscritto, ora la tiene.
+
+### 4. Il PDF
+
+**Added.**
+
+- **`PdfBranding.layout="modern"`**: un'altra impaginazione per fatture, note, preventivi,
+  pro forma e DDT. Testata nel colore dell'azienda, cedente e cessionario in due riquadri
+  affiancati e le righe `info` in una fascia sotto; tabella con l'intestazione ripetuta e
+  le righe alternate; riepilogo IVA per aliquota, rate in tabella con importo, IBAN e
+  banca, totale in evidenza, «Pagina 1 di 3». Per un soggetto italiano «P.IVA» e
+  «C.F.» sono scritti accanto al loro numero. Il DDT valorizzato dice il totale
+  imponibile. Il valore predefinito resta `"classic"` (`PDF_LAYOUTS`).
+- **`PdfBranding.accent`** (`#RRGGBB`): titolo, filetti e totale. Se su bianco non si
+  legge colora solo i filetti; un valore che non è un colore è un `ValidationError`
+  prima di disegnare.
+- **`PdfBranding.watermark`**: una scritta diagonale chiara su ogni pagina, sotto al
+  contenuto. **`PdfBranding.notice`**: un avviso in un riquadro sulla prima pagina.
+- **`PdfBranding.localized_numbers`**: «1.234,56» in italiano, «1,234.56» in inglese
+  (`NUMBER_MARKS` e `number_marks()`, 31 lingue, da Unicode CLDR 48). Spento,
+  «1 234.56» come prima.
+- **`info=[("Veicolo", "…")]`** su `document_pdf`, `invoice_pdf`, `quote_pdf`,
+  `proforma_pdf` e `delivery_note_pdf`: righe accanto alle parti.
+
+**Changed.** Senza chiedere niente, la pagina dice di più: i codici in piccolo sotto
+la descrizione, l'unità accanto alla quantità, il DDT sopra le righe di ogni
+consegna. Con più pagine, «1/3» su ognuna e, dalla seconda, numero, data e chi
+emette. Una riga non si separa dai suoi sconti e il totale non resta da solo su una
+pagina.
+
+- **Ogni pagamento ha il suo nome**, da MP01 a MP23 in 31 lingue. Sette uscivano «Altro»,
+  RiBa e MAV compresi, e dieci con un nome generico. Più rate, o un pagamento di una parte
+  sola, dicono anche quanto: «RiBa (MP12) · Scadenza 28/02/2027 · 189.22 EUR».
+- **Il titolo dice il tipo**: «Fattura differita» (TD24, TD25), «Parcella» (TD06),
+  integrazioni, autofatture ed estrazioni da deposito IVA con il loro nome, e accanto alla
+  data l'operazione. TD01 resta «Fattura».
+
+**Fixed.**
+
+- Un documento che emette il cessionario (TD16–TD20, TD22, TD23, TD28, TD29) usciva nella
+  lingua del fornitore: l'integrazione di una fattura tedesca era in tedesco. Ora è in
+  quella di chi la scrive.
+- Un titolo lungo arrivava sopra il numero del documento: ora si stringe.
+- Una quantità letta da un file come `2.000` usciva «2.000», cioè duemila per chi
+  legge in italiano; dieci poteva uscire «1e+1».
+- Un prezzo unitario di tre o quattro decimali usciva al centesimo, e «10 × 3.33 =
+  33.33» non tornava. Ora si vede intero.
+- Sul DDT una descrizione lunga finiva sopra l'unità di misura; un totale da un
+  milione in su copriva la parola «TOTALE»; una parola senza spazi usciva dal foglio.
+- Il motivo di uno sconto non entrava nella scelta del font, e in un alfabeto non
+  latino usciva illeggibile: ora si cerca un font che lo scriva o si solleva
+  `PdfFontUnavailable`, come per gli altri testi. `receipt_pdf(logo=…)` dimenticava
+  il `font_path` del branding.
+- Il titolo del file PDF era «untitled».
+
+### 5. UBL e CII, contro le regole ufficiali
+
+Dei 400 documenti di prova, schemi e regole ufficiali respingevano 368 UBL, 387 CII del
+profilo EN 16931 e tutti i Factur-X BASIC, BASIC WL e MINIMUM. Ora MINIMUM passa sempre.
+Negli altri restano quelli che non dicono ciò che la loro natura IVA chiede: 64 in UBL e in
+CII EN 16931 (53 cessioni intracomunitarie senza la consegna, un limite noto dalla 0.12.1,
+e 11 inversioni contabili a un cliente senza partita IVA), 58 in BASIC e 49 in BASIC WL.
+Altri 29, con un arrotondamento, BASIC e BASIC WL li rifiutano prima di scriverli.
+
+Regole e schemi usati, scaricati il 25 dicembre 2026: CEN EN 16931 1.3.17.1, Peppol BIS
+Billing 2026.11, Factur-X 1.10.0 (profili da MINIMUM a EN 16931), UBL 2.1, CII D16B; liste
+[UNTDID 5189](https://docs.peppol.eu/poacc/billing/3.0/codelist/UNCL5189/),
+[UNTDID 7161](https://docs.peppol.eu/poacc/billing/3.0/codelist/UNCL7161/) e
+[UN/ECE 20 e 21](https://docs.peppol.eu/poacc/billing/3.0/codelist/UNECERec20/).
+
+**Added.**
+
+- **`einvoice.units`**: in UBL e in CII l'unità di misura è un codice, e un file con «PZ»
+  è respinto (BR-CL-23). Le abbreviazioni italiane ora escono con il loro codice (PZ →
+  `H87`, NR → `C62`, KG → `KGM`, ORE → `HUR`, CONF → `XPK`, SCATOLA → `XBX`: 199 modi di
+  scriverne 67) e in lettura tornano abbreviazioni. Un'unità che nessuna lista conosce esce
+  `ZZ`, con il testo in un attributo della riga, e il file resta valido. FatturaPA, KSeF e
+  il PDF tengono il testo scritto.
+- Rilievo **`unit_code`**: un'unità senza codice, su un documento che può viaggiare in UBL
+  o in CII. Fra due italiani non si segnala: in FatturaPA l'unità è un testo libero.
+
+**Fixed.**
+
+- **Uno sconto o una maggiorazione senza motivo** era un file che un validatore
+  respinge (BR-33, BR-38, BR-42, BR-44). Senza `reason` ora esce il codice che dice
+  solo che cos'è: `95` «discount» o `ZZZ` «mutually defined».
+- **CII, la data della fattura collegata.** `FormattedIssueDateTime` vuole un
+  `qdt:DateTimeString` e usciva `udt:`: ogni nota di credito che la diceva era
+  invalida, e leggendone una conforme il parser perdeva la data. Ora si scrive
+  giusta e si leggono entrambe.
+- **CII, sconti di riga** senza `CategoryTradeTax`: la categoria è quella della riga
+  (CII-SR-191).
+- **Factur-X BASIC, BASIC WL e MINIMUM** scrivono solo ciò per cui hanno un posto. I loro
+  schemi non hanno i contatti, gli allegati, l'intestatario e il BIC del conto, i codici e
+  gli attributi di riga (BASIC ha il GTIN), e bastava l'email del cedente per far respingere
+  il file. Che cosa si perde in ogni profilo: `docs/RENDERERS.md`. Un arrotondamento in
+  BASIC e BASIC WL è un `RenderError`, perché senza il suo campo il totale da pagare non
+  torna.
+- **CII, il codice fiscale del cliente** usciva come registrazione fiscale `FC`, che
+  EN 16931 dà al solo cedente: ogni Factur-X a un cliente con il codice fiscale era
+  respinto. Ora è fra gli identificativi (BT-46), con lo schema `0210`, e torna in lettura.
+- **CII, il nome della banca** non si scrive più, perché lo schema ammette solo il BIC.
+- **CII, un solo mezzo di pagamento** (BT-81, CII-SR-467): escono i pagamenti che usano
+  quello del primo.
+
+**Byte.** UBL: il codice dell'unità, e un `AllowanceChargeReasonCode` in più negli sconti e
+nelle maggiorazioni senza motivo. CII: lo stesso (`ReasonCode`), più le correzioni qui
+sopra.
+
+### 6. Le norme, rilette il 25 e il 26 dicembre 2026
+
+- **Saggio degli interessi legali 2027: 3,40%**, dal 1° gennaio (DM 14 dicembre 2026,
+  [GU n. 291 del 15 dicembre 2026](https://www.gazzettaufficiale.it/atto/serie_generale/caricaDettaglioAtto/originario?atto.dataPubblicazioneGazzetta=2026-12-15&atto.codiceRedazionale=26A06595),
+  26A06595): `LEGAL_INTEREST_RATES[2027]`.
+- **Tasso di mora del primo semestre 2027: non ancora pubblicato** (Gazzetta letta fino
+  al n. 299 del 24 dicembre). Per una scadenza del 2027 l'errore dice che cosa manca, e si va
+  avanti con `published_rates=`, `stop_at_last_rate=True` o `rate=`.
+- **Testo unico IVA** ([D.Lgs. 10/2026](https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legislativo:2026-01-19;10)):
+  si applica dal 1° gennaio 2027 (art. 171), nessuna proroga trovata. L'art. 72
+  riprende l'art. 21, l'art. 73 il 21-bis, l'art. 92 il 26. Il DDT resta quello del
+  [DPR 472/1996](https://www.normattiva.it/uri-res/N2Ls?urn:nir:presidente.repubblica:decreto:1996-08-14;472),
+  che l'art. 72 cita.
+- **Specifiche FatturaPA**: le più recenti sono ancora le
+  [1.10](https://www.agenziaentrate.gov.it/portale/specifiche-tecniche-versione-1.10-utilizzabili-dall-11-gennaio-2027),
+  utilizzabili dall'11 gennaio 2027. Gli schemi 1.2.4 e VFSM10 1.0.3 sono identici
+  byte per byte a quelli in `tests/schemas/fatturapa`; nessun codice di scarto, tipo
+  documento o natura nuovi. Dall'11 gennaio 2027 SdI usa le proprie specifiche 1.8.5, che
+  aggiornano solo i riferimenti di legge.
+- **Riferimenti nuovi**: la LIPE è all'art. 51 del D.Lgs. 141/2026, i termini che cadono di
+  sabato o in un festivo agli artt. 8 e 11 del D.Lgs. 33/2025, i corrispettivi all'art. 82 del
+  testo unico IVA ([LEDGER.md](docs/LEDGER.md)). Il reverse charge a tempo su telefoni,
+  tablet, console ed energia scade il 31 dicembre 2026.
+- **Polonia**: le sanzioni di KSeF partono dal 2028. Il regolamento in vigore ammette i token
+  fino al 31 dicembre 2026, e la proroga annunciata non è pubblicata
+  ([KSEF.md](docs/KSEF.md#lo-stato-delle-regole-26122026)). **Spagna**: il rinvio di VERI\*FACTU
+  al 6 ottobre 2028 è stato convalidato il 22 dicembre. **Regno Unito**: obbligo dal 1° aprile
+  2029. **Slovacchia**: dal 1° gennaio 2027. Il calendario dei paesi, con le fonti, è in
+  [COUNTRIES.md](docs/COUNTRIES.md#il-calendario).
+- **Da riguardare a gennaio**: la legge di bilancio 2027 e il decreto milleproroghe
+  non erano ancora pubblicati, e il tasso di mora esce con un comunicato del MEF.
+
+### 7. Ambienti e prove
+
+La guida è [ENVIRONMENTS.md](docs/ENVIRONMENTS.md).
+
+- **`environment=`** vale `"production"`, `"test"`, `"sandbox"` o `"simulator"`. Con `"test"` si prova ogni
+  fornitore: nel suo ambiente quando ciò che si passa basta a garantirlo, altrimenti nel simulatore.
+  `transport.trial` dice quale dei due e perché, in 31 lingue.
+- **Due controlli**, alla costruzione e a ogni richiesta. `sandbox_base_url=` è l'indirizzo di prova di chi ne ha uno
+  suo; dove prova e produzione hanno lo stesso indirizzo serve una chiave che si riconosce (`ik_test_…`) o
+  `confirm_test_credentials=True`.
+- **`EINVOICE_ENVIRONMENT` ed `EINVOICE_BLOCK_PRODUCTION`** limitano un processo intero, e non accendono mai la
+  produzione. Chi la chiede lo stesso riceve `ProductionBlocked`.
+- **`ProviderAccount`** tiene insieme il fornitore di un cliente, le credenziali vere e quelle di prova, e passa
+  dalle une alle altre senza riscriverle. Rifiuta di chiamare «di prova» l'indirizzo o la chiave della produzione.
+  `ProviderAccount.from_switch` legge una configurazione della 0.12, e dove l'interruttore non diceva la verità lascia
+  decidere una persona.
+- **`rehearse(transport, invoice)`** fa la prova generale: scrive il file, lo manda, legge le ricevute e dice a quale
+  passo si ferma. `specimen_invoice()` dà una fattura da mandare, a un'impresa, a un privato o a un ente pubblico.
+- **Il simulatore** ([SIMULATOR.md](docs/SIMULATOR.md)) prova ogni fornitore con il suo adattatore vero, PEC e file
+  compresi, senza credenziali: undici guasti, tredici esiti fiscali, fatture in arrivo, un registro degli scambi.
+  `einvoice simulator` lo offre in HTTP a chi scrive in altri linguaggi.
+- **Nella guida di un fornitore** `trial_credential_fields()`, `environment_choices()` e
+  `setup_guide(…, named_environment="test")` danno a un'interfaccia i campi, le due scelte e i passi.
+
+### 8. I fornitori
+
+Riletti uno per uno sulla documentazione che pubblicano: ogni fatto ha la pagina e la data
+([PROVIDERS.md](docs/PROVIDERS.md)). Le schede sono 81 (erano 77), 44 con gli indirizzi verificati (erano 5), 15 i
+portali di uno Stato. Di 59 si conosce l'ambiente di prova (erano 9): 37 lo pubblicano, 10 lo distinguono dalle
+credenziali, 12 lo danno al cliente.
+
+**Ciò che un trasporto sa fare è in `transport.operations`**; `preset.supports` resta ciò che offre il fornitore. Chi non
+sa fare qualcosa solleva `NotSupported`, che è un `ProviderError`.
+
+| Che cosa | Con che cosa | Quanti |
+|---|---|---|
+| mandare | `transmit` | 74 |
+| leggere lo stato, o la notifica che lo dice | `fetch_status`, `parse_notification` | 58, 23 |
+| ritrovare un invio incerto | `recover` | 37 |
+| **ricevere** le fatture dei fornitori | `list_received`, `fetch_received`, `received()`, `parse_received` | 36 |
+| segnarle come prese | `confirm_received` | 17 |
+| **le prove**: le ricevute dello SdI, il file originale, la consegna | `fetch_evidence` | 26 |
+| **rispondere** a chi ha emesso: accettata, contestata, rifiutata, pagata | `send_response` | 22 |
+
+- **Mandano per la prima volta**: Tradeshift, Basware, SAP Business Network, Coupa, Tickstar, Galaxy Gateway, Apix,
+  InExchange, Banqup (`unifiedpost`), Docaposte, Sovos, Esker, Sage, SmartBill, bexio, Exact, Fattura per tutti,
+  Chorus Pro. DATEV e OpusCapita seguono il contratto pubblicato.
+- **Portali nuovi**: FACe dal programma (`face_webservice`), SABIS in Lituania, e-Rechnung.gv.at in Austria, le caselle
+  dati della Repubblica Ceca (`isds`). KSeF riceve, anche a pacchetti; e-Factura riceve e dà il file firmato dal
+  Ministero.
+- **Francia**: le piattaforme parlano con i messaggi della riforma (XP Z12-012, Z12-013). Il file si controlla prima con le
+  regole di FNFE-MPE, e `UblRenderer` e `CiiRenderer` hanno `process=` (il cadre de facturation) e `notes=`.
+- **Fatture in Cloud** porta sconti, bollo, ritenuta, cassa, scissione dei pagamenti, riferimenti e più scadenze, e
+  confronta il file che scrive con quello chiesto.
+- **Sette schede si fermano**, e dicono perché: `comarch`, `digipoort`, `ebill_ch`, `fattura24`, `fonoa`, `namirial`,
+  `nemhandel`. Chi ha già la propria richiesta la dichiara con `extra={"upload_path": …}`; il simulatore le prova
+  tutte.
+- **`base_url` è facoltativo** dove la scheda conosce l'indirizzo.
+- **`fetch_status`** risponde `unknown`, senza chiamare, dove il fornitore non pubblica un modo di rileggere lo stato. Il
+  messaggio dice dove arriva l'esito.
+
+Le credenziali sono quelle che ogni fornitore dà davvero, e `credential_fields()` le elenca. Con la forma della 0.12
+valgono ancora quelle di prima.
+
+| Scheda | Con `environment=` servono |
+|---|---|
+| `billit`, `b2brouter`, `qvalia`, `efactura_anaf`, `storecove`, `sap_business_network`, `exact` | `api_key`, `company_id` |
+| `visma`, `maventa` | `client_id`, `client_secret`, `vendor_api_key` |
+| `avalara` | `client_id`, `client_secret`, `country_code`, `country_mandate` |
+| `vertex`, `esker`, `tickstar`, `galaxygw` | `client_id`, `client_secret` |
+| `sovos`, `sage`, `opuscapita` | `client_id`, `client_secret`, `company_id` |
+| `iopole` | `client_id`, `client_secret`, `company_id`; in produzione anche `extra={"auth_url": …}` |
+| `docaposte`, `pagero`, `chorus_pro` | `client_id`, `client_secret`, `username`, `password` |
+| `saphety`, `smartbill` | `username`, `password`, `company_id` |
+| `basware`, `apix` | `username`, `password` |
+| `ecosio` | `username`, `password`, `app_key` |
+| `coupa` | `api_key`, `company_id`, `customer_id` |
+| `datev` | `api_key`, `company_id`, `client_id` |
+| `bexio` | `api_key` |
+| `fattura_per_tutti` | `api_key`, `password` |
+
+### 9. I registratori telematici
+
+`einvoice.registers` comanda un registratore Epson, RCH o Custom dalla rete ([REGISTERS.md](docs/REGISTERS.md)).
+
+- **`Operation`** scrive i messaggi: vendita, annullo, reso, chiusura Z, lettura X, stato, cassetto, copia, versamenti e
+  prelievi, programmazione. `Operation.sell(RegisterSale(…))` riceve righe con l'IVA e pagamenti, e li traduce nei
+  reparti e nei codici di quella macchina.
+- **Tre esiti**: riuscito, non riuscito, incerto. Una risposta che si perde è un esito incerto: `Operation.settle()` lo
+  chiarisce rileggendo i totali del giorno, senza stampare un secondo scontrino.
+- **Chi porta il messaggio può essere altrove.** Il pacchetto scrive il corpo della richiesta e legge la risposta; a
+  portarla sono `carry()`, un programma nel locale o il browser.
+- **La marca si riconosce dalla matricola** (`family_of`), anche quando sulla macchina c'è un altro nome: Italretail e
+  Fasy parlano come Custom, Coris, MCT e Asso come RCH.
+- **`SimulatedRegister`** risponde come le tre marche e tiene la giornata. Si può fargli finire la carta, trovarlo
+  occupato, perdere la risposta, fargli arrivare due volte la stessa richiesta.
+
+Provato con il simulatore, mai con una macchina vera. I comandi di Epson e di RCH vengono dai loro manuali. Quello di
+Custom si chiede al costruttore: i suoi messaggi sono quelli di tre programmi di terzi che concordano, e la prima vendita
+va fatta con il tecnico.
+
 ## [0.12.1] — 2026-12-08
 
 Tre correzioni, in ordine di quanto costano a chi le subisce: **il bollo
@@ -249,8 +897,8 @@ probabile che tocchi un prodotto.
    non si ritenta alla cieca. Un hub costruito col nome di un preset usa l'host
    del preset e, con `sandbox=True`, quello di prova. Aruba restituisce
    `delivered` per «Consegnata» (era `accepted`). Il trasporto strutturato di
-   Fatture in Cloud rifiuta i documenti con sconti, bollo, ritenuta, cassa o
-   arrotondamento: per quelli c'è `fattureincloud_xml`.
+   Fatture in Cloud rifiuta per nome ciò che la loro API non sa portare
+   (l'elenco è in `docs/TRANSPORT.md`).
 4. **Note di credito.** `credit_note_for` sceglie TD08 su una fattura
    semplificata (prima TD04, che lì non si validava) e, con `amount=`, dichiara
    l'importo chiesto al centesimo. Con `already_credited=` la somma delle note

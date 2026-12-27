@@ -237,3 +237,43 @@ def test_advisory_renders_readably():
     inv = _invoice("DE", "136695976", buyer_country="FR", buyer_vat="40303265045",
                    rate="19")
     assert str(inv.check()[0]).startswith("[")
+
+
+# ── Regole lette sulle fonti ufficiali il 26 dicembre 2026 (docs/COUNTRIES.md) ──
+
+
+@pytest.mark.parametrize("code", ["BG", "CY", "CZ", "HU", "IE", "MT"])
+def test_an_administration_that_must_accept_is_not_a_mandate_to_send(code: str) -> None:
+    """La direttiva 2014/55/UE obbliga l'amministrazione a ricevere: qui chi vende sceglie."""
+    regime = profile_for(code).regime
+    assert regime.b2g == "voluntary"
+    assert "devono accettar" in regime.notes
+
+
+@pytest.mark.parametrize(("code", "since"), [("SK", "2027-01-01"), ("GR", "2026-10-01"), ("BE", "2026-01-01")])
+def test_the_new_mandates_between_businesses(code: str, since: str) -> None:
+    regime = profile_for(code).regime
+    assert regime.b2b == "mandatory" and since in regime.notes
+
+
+def test_bulgaria_pays_in_euro() -> None:
+    assert profile_for("BG").currency_hint == "EUR"
+    invoice = _invoice("BG", "175074752", rate="20", currency="BGN")
+    assert "currency" in " ".join(advisory.code for advisory in invoice.check())
+
+
+def test_german_invoices_are_kept_eight_years() -> None:
+    """§ 14b UStG: erano dieci fino al 2024."""
+    assert profile_for("DE").fiscal_rules.retention_years == 8
+
+
+@pytest.mark.parametrize(("code", "words"), [
+    ("GB", "2029-04-01"),
+    ("RO", "5 giorni lavorativi"),
+    ("PL", "Sanzioni dal 2028-01-01"),
+    ("ES", "convalidato dal Congresso il 22/12/2026"),
+    ("DE", "2028-01-01 obbligo per tutti"),
+    ("FR", "dal 2027-09-01 emissione anche per piccole e micro"),
+])
+def test_the_dates_that_matter_are_in_the_notes(code: str, words: str) -> None:
+    assert words in profile_for(code).regime.notes

@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from collections.abc import Callable
+from decimal import Decimal
 from typing import Any
 
+from ._fields import Fields, load_json
+from ._messages import shown_code
 from .documents import DeliveryLine, DeliveryNote, ProForma, Quote, document_kind
 from .enums import (
     DocumentKind,
@@ -46,6 +48,7 @@ from .errors import ValidationError
 from .models import (
     Address,
     AllowanceCharge,
+    ArticleCode,
     Attachment,
     BankAccount,
     Carrier,
@@ -77,291 +80,205 @@ Document = Invoice | Quote | ProForma | DeliveryNote
 # ────────────────────────────────────────────────────────────── decode ──
 
 
-def _dec(value: Any, field: str) -> Decimal:
-    try:
-        return Decimal(str(value))
-    except (InvalidOperation, TypeError, ValueError) as exc:
-        raise ValidationError(f"{field}: importo non valido ({value!r})") from exc
+#: The text fields of a party; an absent one keeps the default of the dataclass.
+_PARTY_TEXTS = tuple(name for name in Party.__dataclass_fields__ if name != "address")
 
 
-def _opt_dec(value: Any, field: str) -> Decimal | None:
-    return None if value is None else _dec(value, field)
-
-
-def _date(value: Any, field: str) -> date:
-    if isinstance(value, date):
-        return value
-    try:
-        return date.fromisoformat(str(value))
-    except (TypeError, ValueError) as exc:
-        raise ValidationError(f"{field}: data non valida ({value!r}), attesa YYYY-MM-DD") from exc
-
-
-def _opt_date(value: Any, field: str) -> date | None:
-    return None if value in (None, "") else _date(value, field)
-
-
-def _enum(enum_cls, value: Any, field: str):
-    if value in (None, ""):
-        return None
-    if isinstance(value, enum_cls):
-        return value
-    try:
-        return enum_cls(value)
-    except ValueError as exc:
-        allowed = ", ".join(m.value for m in enum_cls)
-        raise ValidationError(f"{field}: {value!r} non valido. Ammessi: {allowed}") from exc
-
-
-def _require(data: dict, key: str, context: str) -> Any:
-    if key not in data:
-        raise ValidationError(f"{context}: campo obbligatorio '{key}' mancante")
-    return data[key]
-
-
-def _address(data: Any, context: str) -> Address | None:
+def _address(data: Fields | None) -> Address | None:
     if data is None:
         return None
-    if not isinstance(data, dict):
-        raise ValidationError(f"{context}.address: atteso un oggetto")
     return Address(
-        street=_require(data, "street", f"{context}.address"),
-        postcode=str(_require(data, "postcode", f"{context}.address")),
-        city=_require(data, "city", f"{context}.address"),
-        province=data.get("province"),
-        country=data.get("country", "IT"),
+        street=data.required_text("street"), postcode=data.required_text("postcode"),
+        city=data.required_text("city"), province=data.text("province"),
+        country=data.text("country") or "IT",
     )
 
 
-def _party(data: Any, role: str) -> Party:
-    if not isinstance(data, dict):
-        raise ValidationError(f"{role}: atteso un oggetto")
-    known = {f for f in Party.__dataclass_fields__ if f != "address"}
-    return Party(
-        address=_address(data.get("address"), role),
-        **{k: v for k, v in data.items() if k in known},
-    )
+def _party(data: Fields) -> Party:
+    given = {name: data.text(name) for name in _PARTY_TEXTS if name in data}
+    return Party(address=_address(data.object("address")), **given)  # type: ignore[arg-type]
 
 
-def _allowance(data: dict, context: str) -> AllowanceCharge:
+def _allowance(data: Fields) -> AllowanceCharge:
     return AllowanceCharge(
-        amount=_dec(_require(data, "amount", context), f"{context}.amount"),
-        is_charge=bool(data.get("is_charge", False)),
-        vat_rate=_opt_dec(data.get("vat_rate"), f"{context}.vat_rate"),
-        reason=data.get("reason"),
+        amount=data.required_amount("amount"), is_charge=data.flag("is_charge"),
+        vat_rate=data.amount("vat_rate"), reason=data.text("reason"),
+        percent=data.amount("percent"),
     )
 
 
-def _line(data: dict, index: int) -> LineItem:
-    context = f"lines[{index}]"
-    gross = data.get("gross_unit_price")
-    if gross is not None and "unit_price" in data:
-        raise ValidationError(f"{context}: indicare 'unit_price' (netto) OPPURE 'gross_unit_price', non entrambi")
-    if gross is not None:
+def _line(data: Fields) -> LineItem:
+    if "gross_unit_price" in data and "unit_price" in data:
+        raise ValidationError(f"{data.name}: indicare 'unit_price' (netto) OPPURE "
+                              "'gross_unit_price', non entrambi")
+    make: Callable[..., LineItem] = LineItem
+    if "gross_unit_price" in data:
         # POS/consumer pricing: VAT-included, de-grossed exactly as the model does.
-        line = LineItem.from_gross(
-            description=_require(data, "description", context),
-            quantity=_dec(_require(data, "quantity", context), f"{context}.quantity"),
-            gross_unit_price=_dec(gross, f"{context}.gross_unit_price"),
-            vat_rate=_dec(_require(data, "vat_rate", context), f"{context}.vat_rate"),
-            unit_of_measure=data.get("unit_of_measure"),
-            nature=_enum(VatNature, data.get("nature"), f"{context}.nature"),
-        )
+        make, price = LineItem.from_gross, data.required_amount("gross_unit_price")
     else:
-        line = LineItem(
-            description=_require(data, "description", context),
-            quantity=_dec(_require(data, "quantity", context), f"{context}.quantity"),
-            unit_price=_dec(_require(data, "unit_price", context), f"{context}.unit_price"),
-            vat_rate=_dec(_require(data, "vat_rate", context), f"{context}.vat_rate"),
-            unit_of_measure=data.get("unit_of_measure"),
-            nature=_enum(VatNature, data.get("nature"), f"{context}.nature"),
-        )
-    line.discounts = [_allowance(d, f"{context}.discounts[{i}]")
-                      for i, d in enumerate(data.get("discounts", []))]
-    line.article_code = data.get("article_code")
-    line.article_code_type = data.get("article_code_type", "INTERNO")
-    line.period_start = _opt_date(data.get("period_start"), f"{context}.period_start")
-    line.period_end = _opt_date(data.get("period_end"), f"{context}.period_end")
-    line.exemption_reason = data.get("exemption_reason")
-    line.category = _enum(ProductCategory, data.get("category"), f"{context}.category")
-    line.management_data = [_management_data(d, f"{context}.management_data[{i}]")
-                            for i, d in enumerate(data.get("management_data", []))]
+        price = data.required_amount("unit_price")
+    line = make(data.required_text("description"), data.required_amount("quantity"), price,
+                data.required_amount("vat_rate"), data.text("unit_of_measure"),
+                data.choice(VatNature, "nature"))
+    line.discounts = [_allowance(d) for d in data.objects("discounts")]
+    line.article_code = data.text("article_code")
+    line.article_code_type = data.text("article_code_type") or "INTERNO"
+    line.article_codes = _article_codes(data)
+    line.period_start = data.day("period_start")
+    line.period_end = data.day("period_end")
+    line.exemption_reason = data.text("exemption_reason")
+    line.category = data.choice(ProductCategory, "category")
+    line.management_data = _management_data(data)
     return line
 
 
-def _management_data(data: Any, context: str) -> ManagementData:
-    if not isinstance(data, dict):
-        raise ValidationError(f"{context}: atteso un oggetto")
-    return ManagementData(
-        kind=str(_require(data, "kind", context)),
-        text=data.get("text"),
-        number=_opt_dec(data.get("number"), f"{context}.number"),
-        date=_opt_date(data.get("date"), f"{context}.date"),
-    )
+def _article_codes(data: Fields) -> list[ArticleCode]:
+    out = []
+    for code in data.objects("article_codes"):
+        kind, value = code.required_text("kind"), code.required_text("value")
+        try:
+            out.append(ArticleCode(kind, value))
+        except ValidationError as exc:
+            raise ValidationError(f"{code.name}: {exc}") from exc
+    return out
 
 
-def _payment(data: dict, index: int) -> Payment:
-    context = f"payments[{index}]"
-    account = data.get("account")
-    return Payment(
-        means=_enum(PaymentMeans, data.get("means"), f"{context}.means") or PaymentMeans.BANK_TRANSFER,
-        amount=_opt_dec(data.get("amount"), f"{context}.amount"),
-        due_date=_opt_date(data.get("due_date"), f"{context}.due_date"),
-        account=BankAccount(
-            iban=_require(account, "iban", f"{context}.account"),
-            bank_name=account.get("bank_name"),
-            holder=account.get("holder"),
-            bic=account.get("bic"),
-        ) if isinstance(account, dict) else None,
-        condition=data.get("condition", "TP02"),
-    )
+def _article_codes_to_list(codes: list[ArticleCode]) -> list[dict]:
+    return [{"kind": code.kind, "value": code.value} for code in codes]
 
 
-def _opt_datetime(value: Any, field: str) -> datetime | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value))
-    except (TypeError, ValueError) as exc:
-        raise ValidationError(f"{field}: data e ora non valide ({value!r}), attese in ISO 8601") from exc
-
-
-def _carrier(data: Any, context: str) -> Carrier | None:
-    if data is None:
-        return None
-    if not isinstance(data, dict):
-        raise ValidationError(f"{context}: atteso un oggetto")
-    return Carrier(
-        name=_require(data, "name", context),
-        vat_number=data.get("vat_number"),
-        country_code=data.get("country_code", "IT"),
-        tax_code=data.get("tax_code"),
-        address=_address(data.get("address"), context),
-        license_number=data.get("license_number"),
-    )
-
-
-def _transport(data: Any, context: str = "transport") -> TransportDetails | None:
-    if data is None:
-        return None
-    if not isinstance(data, dict):
-        raise ValidationError(f"{context}: atteso un oggetto")
-    packages = data.get("packages")
-    return TransportDetails(
-        reason=_enum(TransportReason, data.get("reason"), f"{context}.reason") or TransportReason.SALE,
-        reason_text=data.get("reason_text"),
-        by=_enum(TransportBy, data.get("by"), f"{context}.by") or TransportBy.SENDER,
-        carrier=_carrier(data.get("carrier"), f"{context}.carrier"),
-        means=data.get("means"),
-        packages=int(packages) if packages not in (None, "") else None,
-        goods_appearance=data.get("goods_appearance"),
-        gross_weight=_opt_dec(data.get("gross_weight"), f"{context}.gross_weight"),
-        net_weight=_opt_dec(data.get("net_weight"), f"{context}.net_weight"),
-        weight_unit=data.get("weight_unit", "kg"),
-        start=_opt_datetime(data.get("start"), f"{context}.start"),
-        freight=_enum(Freight, data.get("freight"), f"{context}.freight"),
-        incoterm=data.get("incoterm"),
-        delivery_address=_address(data.get("delivery_address"), f"{context}.delivery_address"),
-    )
-
-
-def _references(data: dict) -> list[DocumentReference]:
+def _management_data(data: Fields) -> list[ManagementData]:
     return [
-        DocumentReference(
-            kind=_require(r, "kind", f"references[{i}]"),
-            doc_id=str(_require(r, "doc_id", f"references[{i}]")),
-            date=_opt_date(r.get("date"), f"references[{i}].date"),
-            line_numbers=list(r.get("line_numbers", [])),
-        )
-        for i, r in enumerate(data.get("references", []))
+        ManagementData(kind=d.required_text("kind"), text=d.text("text"),
+                       number=d.amount("number"), date=d.day("date"))
+        for d in data.objects("management_data")
     ]
 
 
-def _withholdings(data: dict) -> list[WithholdingTax]:
+def _payment(data: Fields) -> Payment:
+    account = data.object("account")
+    return Payment(
+        means=data.choice(PaymentMeans, "means") or PaymentMeans.BANK_TRANSFER,
+        amount=data.amount("amount"), due_date=data.day("due_date"),
+        account=BankAccount(
+            iban=account.required_text("iban"), bank_name=account.text("bank_name"),
+            holder=account.text("holder"), bic=account.text("bic"),
+        ) if account is not None else None,
+        condition=data.text("condition") or "TP02",
+    )
+
+
+def _carrier(data: Fields | None) -> Carrier | None:
+    if data is None:
+        return None
+    return Carrier(
+        name=data.required_text("name"), vat_number=data.text("vat_number"),
+        country_code=data.text("country_code") or "IT", tax_code=data.text("tax_code"),
+        address=_address(data.object("address")), license_number=data.text("license_number"),
+    )
+
+
+def _transport(data: Fields | None) -> TransportDetails | None:
+    if data is None:
+        return None
+    return TransportDetails(
+        reason=data.choice(TransportReason, "reason") or TransportReason.SALE,
+        reason_text=data.text("reason_text"),
+        by=data.choice(TransportBy, "by") or TransportBy.SENDER,
+        carrier=_carrier(data.object("carrier")), means=data.text("means"),
+        packages=data.whole("packages"), goods_appearance=data.text("goods_appearance"),
+        gross_weight=data.amount("gross_weight"), net_weight=data.amount("net_weight"),
+        weight_unit=data.text("weight_unit") or "kg", start=data.instant("start"),
+        freight=data.choice(Freight, "freight"), incoterm=data.text("incoterm"),
+        delivery_address=_address(data.object("delivery_address")),
+    )
+
+
+def _references(data: Fields) -> list[DocumentReference]:
+    return [
+        DocumentReference(kind=r.required_text("kind"), doc_id=r.required_text("doc_id"),
+                          date=r.day("date"), line_numbers=r.wholes("line_numbers"))
+        for r in data.objects("references")
+    ]
+
+
+def _withholdings(data: Fields) -> list[WithholdingTax]:
     return [
         WithholdingTax(
-            amount=_dec(_require(w, "amount", f"withholdings[{i}]"), f"withholdings[{i}].amount"),
-            rate=_dec(_require(w, "rate", f"withholdings[{i}]"), f"withholdings[{i}].rate"),
-            kind=_enum(WithholdingType, w.get("kind"), f"withholdings[{i}].kind")
-            or WithholdingType.NATURAL_PERSON,
-            reason=w.get("reason", "A"),
-        )
-        for i, w in enumerate(data.get("withholdings", []))
+            amount=w.required_amount("amount"), rate=w.required_amount("rate"),
+            kind=w.choice(WithholdingType, "kind") or WithholdingType.NATURAL_PERSON,
+            reason=w.text("reason") or "A")
+        for w in data.objects("withholdings")
     ]
 
 
-def _funds(data: dict) -> list[SocialSecurityFund]:
+def _funds(data: Fields) -> list[SocialSecurityFund]:
     return [
         SocialSecurityFund(
-            kind=_require(f, "kind", f"funds[{i}]"),
-            rate=_dec(_require(f, "rate", f"funds[{i}]"), f"funds[{i}].rate"),
-            amount=_dec(_require(f, "amount", f"funds[{i}]"), f"funds[{i}].amount"),
-            taxable=_opt_dec(f.get("taxable"), f"funds[{i}].taxable"),
-            vat_rate=_dec(f.get("vat_rate", 0), f"funds[{i}].vat_rate"),
-            nature=_enum(VatNature, f.get("nature"), f"funds[{i}].nature"),
-            withheld=bool(f.get("withheld", False)),
-        )
-        for i, f in enumerate(data.get("funds", []))
+            kind=f.required_text("kind"), rate=f.required_amount("rate"),
+            amount=f.required_amount("amount"), taxable=f.amount("taxable"),
+            vat_rate=f.amount("vat_rate") or Decimal("0"), nature=f.choice(VatNature, "nature"),
+            withheld=f.flag("withheld"))
+        for f in data.objects("funds")
     ]
+
+
+def _attachments(data: Fields) -> list[Attachment]:
+    return [
+        Attachment(filename=a.required_text("filename"), content=a.binary("content_base64"),
+                   mime=a.text("mime") or "application/octet-stream",
+                   description=a.text("description"))
+        for a in data.objects("attachments")
+    ]
+
+
+def _priced(data: Fields) -> dict[str, Any]:
+    """The fields an invoice, a quote and a pro forma share."""
+    return {
+        "number": data.required_text("number"), "date": data.required_day("date"),
+        "seller": _party(data.required_object("seller")),
+        "buyer": _party(data.required_object("buyer")),
+        "lines": [_line(ln) for ln in data.required_objects("lines")],
+        "currency": data.text("currency") or "EUR",
+        "payments": [_payment(p) for p in data.objects("payments")],
+        "payment_terms_note": data.text("payment_terms_note"),
+        "allowances_charges": [_allowance(a) for a in data.objects("allowances_charges")],
+        "withholdings": _withholdings(data), "funds": _funds(data),
+        "stamp_duty": data.amount("stamp_duty"), "rounding": data.amount("rounding"),
+        "references": _references(data),
+    }
 
 
 def invoice_from_dict(data: dict) -> Invoice:
-    """Build an :class:`Invoice` from the JSON shape. Raises
-    :class:`~einvoice.errors.ValidationError` with the offending path."""
-    if not isinstance(data, dict):
-        raise ValidationError("Atteso un oggetto JSON alla radice")
+    """Build an :class:`Invoice` from the JSON shape.
 
-    invoice = Invoice(
-        number=str(_require(data, "number", "invoice")),
-        date=_date(_require(data, "date", "invoice"), "invoice.date"),
-        seller=_party(_require(data, "seller", "invoice"), "seller"),
-        buyer=_party(_require(data, "buyer", "invoice"), "buyer"),
-        lines=[_line(ln, i) for i, ln in enumerate(_require(data, "lines", "invoice"))],
-        document_type=_enum(DocumentType, data.get("document_type"), "document_type") or DocumentType.INVOICE,
-        currency=data.get("currency", "EUR"),
-        transmission_format=(
-            _enum(TransmissionFormat, data.get("transmission_format"), "transmission_format")
-            or TransmissionFormat.PRIVATE
-        ),
-        causale=data.get("causale"),
-        payments=[_payment(p, i) for i, p in enumerate(data.get("payments", []))],
-        recipient_code=data.get("recipient_code"),
-        recipient_pec=data.get("recipient_pec"),
-        allowances_charges=[_allowance(a, f"allowances_charges[{i}]")
-                            for i, a in enumerate(data.get("allowances_charges", []))],
-        withholdings=_withholdings(data),
-        references=_references(data),
-        attachments=[
-            Attachment(
-                filename=_require(a, "filename", f"attachments[{i}]"),
-                content=base64.b64decode(_require(a, "content_base64", f"attachments[{i}]")),
-                mime=a.get("mime", "application/octet-stream"),
-                description=a.get("description"),
-            )
-            for i, a in enumerate(data.get("attachments", []))
-        ],
-        stamp_duty=_opt_dec(data.get("stamp_duty"), "stamp_duty"),
-        split_payment=bool(data.get("split_payment", False)),
-        buyer_reference=data.get("buyer_reference"),
-        exigibility=_enum(VatExigibility, data.get("exigibility"), "exigibility"),
-        funds=_funds(data),
-        art73=bool(data.get("art73", False)),
-        rounding=_opt_dec(data.get("rounding"), "rounding"),
-        payment_terms_note=data.get("payment_terms_note"),
-        transport=_transport(data.get("transport")),
-        variation=_enum(VariationReason, data.get("variation"), "variation"),
-        variation_event_date=_opt_date(data.get("variation_event_date"), "variation_event_date"),
+    :raises ValidationError: a field is missing, of the wrong type or out of its
+        list of codes; the message starts with its path (``lines[0].quantity``).
+    """
+    return _invoice(Fields(data, "invoice", root=True))
+
+
+def _invoice(data: Fields) -> Invoice:
+    return Invoice(
+        **_priced(data),
+        document_type=data.choice(DocumentType, "document_type") or DocumentType.INVOICE,
+        transmission_format=(data.choice(TransmissionFormat, "transmission_format")
+                             or TransmissionFormat.PRIVATE),
+        causale=data.text("causale"),
+        recipient_code=data.text("recipient_code"), recipient_pec=data.text("recipient_pec"),
+        attachments=_attachments(data), split_payment=data.flag("split_payment"),
+        buyer_reference=data.text("buyer_reference"),
+        exigibility=data.choice(VatExigibility, "exigibility"), art73=data.flag("art73"),
+        transport=_transport(data.object("transport")),
+        variation=data.choice(VariationReason, "variation"),
+        variation_event_date=data.day("variation_event_date"),
     )
-    return invoice
 
 
 def invoice_from_json(raw: str | bytes) -> Invoice:
-    try:
-        return invoice_from_dict(json.loads(raw))
-    except json.JSONDecodeError as exc:
-        raise ValidationError(f"JSON non valido: {exc}") from exc
+    """:func:`invoice_from_dict` from the text, which may be anything: what is
+    not JSON is a :class:`~einvoice.errors.ValidationError` too."""
+    return invoice_from_dict(load_json(raw))
 
 
 # ────────────────────────────────────────────────────────────── encode ──
@@ -397,6 +314,7 @@ def _allowance_to_dict(ac: AllowanceCharge) -> dict:
     return _prune({
         "amount": _money(ac.amount), "is_charge": ac.is_charge or None,
         "vat_rate": _money(ac.vat_rate), "reason": ac.reason,
+        "percent": _money(ac.percent),
     })
 
 
@@ -411,16 +329,21 @@ def _line_to_dict(line: LineItem) -> dict:
         "discounts": [_allowance_to_dict(d) for d in line.discounts],
         "article_code": line.article_code,
         "article_code_type": line.article_code_type if line.article_code else None,
+        "article_codes": _article_codes_to_list(line.article_codes),
         "period_start": line.period_start.isoformat() if line.period_start else None,
         "period_end": line.period_end.isoformat() if line.period_end else None,
         "exemption_reason": line.exemption_reason,
         "category": line.category.value if line.category else None,
-        "management_data": [
-            _prune({"kind": d.kind, "text": d.text, "number": _money(d.number),
-                    "date": d.date.isoformat() if d.date else None})
-            for d in line.management_data
-        ],
+        "management_data": _management_data_to_list(line.management_data),
     })
+
+
+def _management_data_to_list(items: list[ManagementData]) -> list[dict]:
+    return [
+        _prune({"kind": d.kind, "text": d.text, "number": _money(d.number),
+                "date": d.date.isoformat() if d.date else None})
+        for d in items
+    ]
 
 
 def _carrier_to_dict(carrier: Carrier | None) -> dict | None:
@@ -529,6 +452,8 @@ def invoice_to_dict(invoice: Invoice) -> dict:
 
 
 def invoice_to_json(invoice: Invoice, *, indent: int | None = 2) -> str:
+    """La fattura come testo JSON. Si rilegge con :func:`invoice_from_json`."""
+
     return json.dumps(invoice_to_dict(invoice), indent=indent, ensure_ascii=False)
 
 
@@ -538,27 +463,6 @@ def invoice_to_json(invoice: Invoice, *, indent: int | None = 2) -> str:
 # that stores documents of five kinds in one table reads them back with one
 # call. Invoices keep their own shape — ``document_to_dict(invoice)`` is
 # ``invoice_to_dict`` with the kind added.
-
-
-def _priced_from_dict(data: dict, context: str) -> dict[str, Any]:
-    return {
-        "number": str(_require(data, "number", context)),
-        "date": _date(_require(data, "date", context), f"{context}.date"),
-        "seller": _party(_require(data, "seller", context), "seller"),
-        "buyer": _party(_require(data, "buyer", context), "buyer"),
-        "lines": [_line(ln, i) for i, ln in enumerate(_require(data, "lines", context))],
-        "currency": data.get("currency", "EUR"),
-        "notes": data.get("notes"),
-        "payments": [_payment(p, i) for i, p in enumerate(data.get("payments", []))],
-        "payment_terms_note": data.get("payment_terms_note"),
-        "allowances_charges": [_allowance(a, f"allowances_charges[{i}]")
-                               for i, a in enumerate(data.get("allowances_charges", []))],
-        "withholdings": _withholdings(data),
-        "funds": _funds(data),
-        "stamp_duty": _opt_dec(data.get("stamp_duty"), "stamp_duty"),
-        "rounding": _opt_dec(data.get("rounding"), "rounding"),
-        "references": _references(data),
-    }
 
 
 def _priced_to_dict(doc: Quote | ProForma) -> dict[str, Any]:
@@ -576,18 +480,16 @@ def _priced_to_dict(doc: Quote | ProForma) -> dict[str, Any]:
     }
 
 
-def _delivery_line(data: dict, index: int) -> DeliveryLine:
-    context = f"lines[{index}]"
+def _delivery_line(data: Fields) -> DeliveryLine:
     return DeliveryLine(
-        description=_require(data, "description", context),
-        quantity=_dec(_require(data, "quantity", context), f"{context}.quantity"),
-        unit_of_measure=data.get("unit_of_measure"),
-        article_code=data.get("article_code"),
-        unit_price=_opt_dec(data.get("unit_price"), f"{context}.unit_price"),
-        vat_rate=_opt_dec(data.get("vat_rate"), f"{context}.vat_rate"),
-        nature=_enum(VatNature, data.get("nature"), f"{context}.nature"),
-        discounts=[_allowance(d, f"{context}.discounts[{i}]")
-                   for i, d in enumerate(data.get("discounts", []))],
+        description=data.required_text("description"), quantity=data.required_amount("quantity"),
+        unit_of_measure=data.text("unit_of_measure"), article_code=data.text("article_code"),
+        unit_price=data.amount("unit_price"), vat_rate=data.amount("vat_rate"),
+        nature=data.choice(VatNature, "nature"),
+        discounts=[_allowance(d) for d in data.objects("discounts")],
+        article_code_type=data.text("article_code_type") or "INTERNO",
+        article_codes=_article_codes(data), exemption_reason=data.text("exemption_reason"),
+        category=data.choice(ProductCategory, "category"), management_data=_management_data(data),
     )
 
 
@@ -595,9 +497,14 @@ def _delivery_line_to_dict(line: DeliveryLine) -> dict:
     return _prune({
         "description": line.description, "quantity": _money(line.quantity),
         "unit_of_measure": line.unit_of_measure, "article_code": line.article_code,
+        "article_code_type": line.article_code_type if line.article_code else None,
+        "article_codes": _article_codes_to_list(line.article_codes),
         "unit_price": _money(line.unit_price), "vat_rate": _money(line.vat_rate),
         "nature": line.nature.value if line.nature else None,
         "discounts": [_allowance_to_dict(d) for d in line.discounts],
+        "exemption_reason": line.exemption_reason,
+        "category": line.category.value if line.category else None,
+        "management_data": _management_data_to_list(line.management_data),
     })
 
 
@@ -607,12 +514,10 @@ def document_from_dict(data: dict) -> Document:
     Without a ``kind`` the object is read as an invoice, which is what every
     JSON this package wrote before 0.10.0 is.
     """
-    if not isinstance(data, dict):
-        raise ValidationError("Atteso un oggetto JSON alla radice")
-    kind = _enum(DocumentKind, data.get("kind"), "kind")
-    body = {k: v for k, v in data.items() if k != "kind"}
+    kind = Fields(data, "document", root=True).choice(DocumentKind, "kind")
+    body = Fields(data, kind.value if kind is not None else "invoice", root=True)
     if kind in (None, DocumentKind.INVOICE, DocumentKind.CREDIT_NOTE, DocumentKind.DEBIT_NOTE):
-        invoice = invoice_from_dict(body)
+        invoice = _invoice(body)
         if kind is DocumentKind.CREDIT_NOTE and not invoice.document_type.is_credit_note:
             raise ValidationError(
                 f"kind 'credit_note' con document_type {invoice.document_type.value}")
@@ -623,25 +528,17 @@ def document_from_dict(data: dict) -> Document:
         # what its document_type says it is.
         return invoice
     if kind is DocumentKind.QUOTE:
-        return Quote(**_priced_from_dict(body, "quote"),
-                     valid_until=_opt_date(body.get("valid_until"), "valid_until"))
+        return Quote(**_priced(body), notes=body.text("notes"), valid_until=body.day("valid_until"))
     if kind is DocumentKind.PROFORMA:
         return ProForma(
-            **_priced_from_dict(body, "proforma"),
-            document_type=_enum(DocumentType, body.get("document_type"), "document_type")
-            or DocumentType.INVOICE,
-            causale=body.get("causale"),
-        )
+            **_priced(body), notes=body.text("notes"), causale=body.text("causale"),
+            document_type=body.choice(DocumentType, "document_type") or DocumentType.INVOICE)
     return DeliveryNote(
-        number=str(_require(body, "number", "delivery_note")),
-        date=_date(_require(body, "date", "delivery_note"), "delivery_note.date"),
-        seller=_party(_require(body, "seller", "delivery_note"), "seller"),
-        buyer=_party(_require(body, "buyer", "delivery_note"), "buyer"),
-        lines=[_delivery_line(ln, i)
-               for i, ln in enumerate(_require(body, "lines", "delivery_note"))],
-        transport=_transport(body.get("transport")) or TransportDetails(),
-        currency=body.get("currency", "EUR"),
-        notes=body.get("notes"),
+        number=body.required_text("number"), date=body.required_day("date"),
+        seller=_party(body.required_object("seller")), buyer=_party(body.required_object("buyer")),
+        lines=[_delivery_line(ln) for ln in body.required_objects("lines")],
+        transport=_transport(body.object("transport")) or TransportDetails(),
+        currency=body.text("currency") or "EUR", notes=body.text("notes"),
         references=_references(body),
     )
 
@@ -671,14 +568,14 @@ def document_to_dict(document: Document) -> dict:
 
 
 def document_to_json(document: Document, *, indent: int | None = 2) -> str:
+    """Un preventivo, un DDT, uno scontrino… come testo JSON, con il suo ``kind``."""
+
     return json.dumps(document_to_dict(document), indent=indent, ensure_ascii=False)
 
 
 def document_from_json(raw: str | bytes) -> Document:
-    try:
-        return document_from_dict(json.loads(raw))
-    except json.JSONDecodeError as exc:
-        raise ValidationError(f"JSON non valido: {exc}") from exc
+    """:func:`document_from_dict` from the text."""
+    return document_from_dict(load_json(raw))
 
 
 # ── il documento commerciale ───────────────────────────────────────────────
@@ -690,16 +587,11 @@ def _tranche_to_dict(payment: ReceiptPayment) -> dict:
                    "reference": payment.reference})
 
 
-def _tranche(data: Any, context: str) -> ReceiptPayment:
-    if not isinstance(data, dict):
-        raise ValidationError(f"{context}: atteso un oggetto")
-    count = data.get("count")
+def _tranche(data: Fields) -> ReceiptPayment:
     return ReceiptPayment(
-        _enum(PosPaymentMethod, _require(data, "method", context), "method"),
-        _dec(_require(data, "amount", context), "amount"),
-        count=int(count) if count not in (None, "") else None,
-        vat_rate=_opt_dec(data.get("vat_rate"), f"{context}.vat_rate"),
-        reference=data.get("reference"),
+        data.required_choice(PosPaymentMethod, "method"), data.required_amount("amount"),
+        count=data.whole("count"), vat_rate=data.amount("vat_rate"),
+        reference=data.text("reference"),
     )
 
 
@@ -740,33 +632,26 @@ def receipt_from_dict(data: dict) -> CommercialDocument:
 
     :raises ValidationError: un campo obbligatorio manca o non è leggibile.
     """
-    if not isinstance(data, dict):
-        raise ValidationError("scontrino: atteso un oggetto")
-    reference = data.get("refers_to")
-    if reference is not None and not isinstance(reference, dict):
-        raise ValidationError("scontrino: refers_to deve essere un oggetto")
+    return _receipt(Fields(data, "scontrino", root=True))
+
+
+def _receipt(data: Fields) -> CommercialDocument:
+    reference = data.object("refers_to")
     return CommercialDocument(
-        number=str(_require(data, "number", "scontrino")),
-        date=_date(_require(data, "date", "scontrino"), "date"),
-        lines=[_line(line, index) for index, line in enumerate(data.get("lines") or [])],
-        payments=[_tranche(p, "pagamento") for p in data.get("payments") or []],
-        tips=[_tranche(t, "mancia") for t in data.get("tips") or []],
-        merchant=data.get("merchant") or "",
-        merchant_details=list(data.get("merchant_details") or []),
-        rt_serial=data.get("rt_serial"),
-        lottery_code=data.get("lottery_code"),
-        fiscal=bool(data.get("fiscal", False)),
-        currency=data.get("currency") or "EUR",
-        footer=list(data.get("footer") or []),
-        country=data.get("country") or "IT",
-        locale=data.get("locale"),
-        kind=_enum(ReceiptKind, data.get("kind") or "sale", "kind"),
+        number=data.required_text("number"), date=data.required_day("date"),
+        lines=[_line(line) for line in data.objects("lines")],
+        payments=[_tranche(p) for p in data.objects("payments")],
+        tips=[_tranche(t) for t in data.objects("tips")],
+        merchant=data.text("merchant") or "", merchant_details=data.texts("merchant_details"),
+        rt_serial=data.text("rt_serial"), lottery_code=data.text("lottery_code"),
+        fiscal=data.flag("fiscal"), currency=data.text("currency") or "EUR",
+        footer=data.texts("footer"), country=data.text("country") or "IT",
+        locale=data.text("locale"), kind=data.choice(ReceiptKind, "kind") or ReceiptKind.SALE,
         refers_to=ReceiptReference(
-            number=str(_require(reference, "number", "refers_to")),
-            date=_date(_require(reference, "date", "refers_to"), "refers_to.date"),
-            rt_serial=reference.get("rt_serial"), lottery_code=reference.get("lottery_code"),
+            number=reference.required_text("number"), date=reference.required_day("date"),
+            rt_serial=reference.text("rt_serial"), lottery_code=reference.text("lottery_code"),
         ) if reference is not None else None,
-        customer_tax_id=data.get("customer_tax_id"),
+        customer_tax_id=data.text("customer_tax_id"),
     )
 
 
@@ -795,18 +680,14 @@ def voucher_from_dict(data: dict) -> Any:
     """L'inverso di :func:`voucher_to_dict`."""
     from .vouchers import Voucher, VoucherKind
 
-    if not isinstance(data, dict):
-        raise ValidationError("buono: atteso un oggetto")
+    fields = Fields(data, "buono", root=True)
     return Voucher(
-        code=str(_require(data, "code", "buono")),
-        kind=_enum(VoucherKind, _require(data, "kind", "buono"), "kind"),
-        face_value=_dec(_require(data, "face_value", "buono"), "face_value"),
-        issued_on=_date(_require(data, "issued_on", "buono"), "issued_on"),
-        expires_on=_opt_date(data.get("expires_on"), "expires_on"),
-        vat_rate=_opt_dec(data.get("vat_rate"), "vat_rate"),
-        nature=_enum(VatNature, data.get("nature"), "nature"),
-        description=data.get("description"), price=_opt_dec(data.get("price"), "price"),
-        currency=data.get("currency") or "EUR",
+        code=fields.required_text("code"), kind=fields.required_choice(VoucherKind, "kind"),
+        face_value=fields.required_amount("face_value"),
+        issued_on=fields.required_day("issued_on"), expires_on=fields.day("expires_on"),
+        vat_rate=fields.amount("vat_rate"), nature=fields.choice(VatNature, "nature"),
+        description=fields.text("description"), price=fields.amount("price"),
+        currency=fields.text("currency") or "EUR",
     )
 
 
@@ -856,55 +737,65 @@ def deposit_to_dict(record: Any) -> dict:
 
 def deposit_from_dict(data: dict) -> Any:
     """L'inverso di :func:`deposit_to_dict`."""
-    from .deposits import Deposit, DepositForfeit, DepositKind, DepositRefund
+    record = Fields(data, "caparra", root=True).text("record") or "deposit"
+    readers = {"deposit": _deposit, "refund": _refund, "forfeit": _forfeit}
+    if record not in readers:
+        raise ValidationError(f"caparra: record {shown_code(record)} non valido ({', '.join(readers)})")
+    return readers[record](data)
 
-    if not isinstance(data, dict):
-        raise ValidationError("caparra: atteso un oggetto")
-    record = data.get("record") or "deposit"
-    method = _enum(PosPaymentMethod, data.get("method"), "method")
-    if record == "deposit":
-        return Deposit(
-            number=str(_require(data, "number", "caparra")),
-            date=_date(_require(data, "date", "caparra"), "date"),
-            amount=_dec(_require(data, "amount", "caparra"), "amount"),
-            kind=_enum(DepositKind, _require(data, "kind", "caparra"), "kind"),
-            method=method, payer=data.get("payer"), refers_to=data.get("refers_to"),
-            description=data.get("description"), currency=data.get("currency") or "EUR",
-            merchant=data.get("merchant") or "",
-            merchant_details=list(data.get("merchant_details") or []),
-            country=data.get("country") or "IT", locale=data.get("locale"),
-        )
-    if record == "refund":
-        return DepositRefund(
-            number=str(_require(data, "number", "restituzione")),
-            date=_date(_require(data, "date", "restituzione"), "date"),
-            deposit_number=str(_require(data, "deposit_number", "restituzione")),
-            deposit_date=_date(_require(data, "deposit_date", "restituzione"), "deposit_date"),
-            returned=_dec(_require(data, "returned", "restituzione"), "returned"),
-            damages=_dec(data.get("damages", "0.00"), "damages"),
-            method=method, reason=data.get("reason"), currency=data.get("currency") or "EUR",
-        )
-    if record == "forfeit":
-        raw = data.get("document")
-        document: Invoice | CommercialDocument | None = None
-        if isinstance(raw, dict) and "receipt" in raw:
-            document = receipt_from_dict(raw["receipt"])
-        elif isinstance(raw, dict):
-            found = document_from_dict(raw)
-            if not isinstance(found, Invoice):
-                raise ValidationError("trattenuta: il documento deve essere una nota di credito")
-            document = found
-        return DepositForfeit(
-            number=str(_require(data, "number", "trattenuta")),
-            date=_date(_require(data, "date", "trattenuta"), "date"),
-            deposit_number=str(_require(data, "deposit_number", "trattenuta")),
-            deposit_date=_date(_require(data, "deposit_date", "trattenuta"), "deposit_date"),
-            amount=_dec(_require(data, "amount", "trattenuta"), "amount"),
-            kind=_enum(DepositKind, _require(data, "kind", "trattenuta"), "kind"),
-            out_of_scope=bool(data.get("out_of_scope", False)), document=document,
-            reason=data.get("reason"), currency=data.get("currency") or "EUR",
-        )
-    raise ValidationError(f"caparra: record {record!r} non valido (deposit, refund, forfeit)")
+
+def _deposit(data: dict) -> Any:
+    from .deposits import Deposit, DepositKind
+
+    fields = Fields(data, "caparra", root=True)
+    return Deposit(
+        number=fields.required_text("number"), date=fields.required_day("date"),
+        amount=fields.required_amount("amount"),
+        kind=fields.required_choice(DepositKind, "kind"),
+        method=fields.choice(PosPaymentMethod, "method"), payer=fields.text("payer"),
+        refers_to=fields.text("refers_to"), description=fields.text("description"),
+        currency=fields.text("currency") or "EUR", merchant=fields.text("merchant") or "",
+        merchant_details=fields.texts("merchant_details"),
+        country=fields.text("country") or "IT", locale=fields.text("locale"),
+    )
+
+
+def _refund(data: dict) -> Any:
+    from .deposits import DepositRefund
+
+    fields = Fields(data, "restituzione", root=True)
+    return DepositRefund(
+        number=fields.required_text("number"), date=fields.required_day("date"),
+        deposit_number=fields.required_text("deposit_number"),
+        deposit_date=fields.required_day("deposit_date"),
+        returned=fields.required_amount("returned"),
+        damages=fields.amount("damages") or Decimal("0.00"),
+        method=fields.choice(PosPaymentMethod, "method"), reason=fields.text("reason"),
+        currency=fields.text("currency") or "EUR",
+    )
+
+
+def _forfeit(data: dict) -> Any:
+    from .deposits import DepositForfeit, DepositKind
+
+    fields = Fields(data, "trattenuta", root=True)
+    document: Invoice | CommercialDocument | None = None
+    if (inner := fields.object("document")) is not None and "receipt" in inner:
+        document = _receipt(inner.required_object("receipt"))
+    elif inner is not None:
+        found = document_from_dict(data["document"])
+        if not isinstance(found, Invoice):
+            raise ValidationError("trattenuta: il documento deve essere una nota di credito")
+        document = found
+    return DepositForfeit(
+        number=fields.required_text("number"), date=fields.required_day("date"),
+        deposit_number=fields.required_text("deposit_number"),
+        deposit_date=fields.required_day("deposit_date"),
+        amount=fields.required_amount("amount"),
+        kind=fields.required_choice(DepositKind, "kind"),
+        out_of_scope=fields.flag("out_of_scope"), document=document,
+        reason=fields.text("reason"), currency=fields.text("currency") or "EUR",
+    )
 
 
 __all__ += ["voucher_to_dict", "voucher_from_dict", "deposit_to_dict", "deposit_from_dict"]

@@ -60,7 +60,8 @@ deciderebbe per lui.
 Fino alla 0.11 la nota per importo diceva «il valore più vicino»: su una fattura
 a due aliquote uno storno su quattro usciva di un centesimo diverso, e quando il
 centesimo cadeva dalla parte sbagliata sull'ultimo storno la nota superava il
-residuo. TableOS e GymOS lo aggiravano ciascuno con un proprio `settle_to`.
+residuo. Chi incorporava il pacchetto lo aggirava ciascuno con una propria
+`settle_to`: adesso non serve più.
 
 ```python
 note = credit_note_for(fattura, number="NC-3", date=oggi, amount="100.00",

@@ -158,15 +158,78 @@ tutti e 30 i paesi in `tests/test_all_countries.py`, e una divergenza fra loro
   payable: EN 16931 non le modella).
 - **Pagamenti**: `cbc:PaymentID` (numero fattura come remittance info),
   `cac:PaymentTerms/cbc:Note` ← `payment_terms_note`.
+- **Sconti e maggiorazioni** (0.13.0): ognuno dice il suo perché, con un testo o con
+  un codice (BR-33, BR-38, BR-42, BR-44: senza, un validatore respinge il file). Quello
+  senza `reason` porta il codice che dice solo che cos'è: `95` «discount» (UNTDID
+  5189) o `ZZZ` «mutually defined» (UNTDID 7161). Fino alla 0.12.1 usciva senza
+  niente. Sulla **riga**, se lo sconto ha una percentuale vera, anche
+  `MultiplierFactorNumeric` (BT-138) e `BaseAmount` (BT-137), cioè ciò che gli
+  sconti precedenti hanno lasciato: sempre insieme (Peppol R041, R042). Lo stesso in
+  CII (`CalculationPercent`, `BasisAmount`).
+- **Codici dell'articolo** (0.13.0): `article_code` in `SellersItemIdentification`
+  (BT-155), gli altri dove EN 16931 ha un campo per loro: vedi la tabella in
+  [DOCUMENTS.md](DOCUMENTS.md#più-codici-sullo-stesso-articolo-0130). Un `EAN` con la
+  cifra di controllo sbagliata non va in `StandardItemIdentification`: chi lo cerca
+  in un catalogo non lo troverebbe.
 - **Righe**: `cac:AllowanceCharge` di riga da `LineItem.discounts`;
-  `InvoicedQuantity/@unitCode` passa `unit_of_measure` così com'è (default
-  `C62`) — per output Peppol valido deve essere un codice UNECE Rec. 20.
+  `InvoicedQuantity/@unitCode` è il codice UN/ECE di `unit_of_measure` (0.13.0, vedi
+  [Le unità di misura](#le-unità-di-misura-in-ubl-e-cii-0130)).
 - **Attributi della riga (BG-32, 0.12.0)**: `LineItem.management_data` — gli
   `AltriDatiGestionali` di FatturaPA — diventa `cac:Item/cac:AdditionalItemProperty`
   dopo `cac:ClassifiedTaxCategory`, un attributo per riferimento: `cbc:Name` è il
   `TipoDato`, `cbc:Value` il testo, il numero o la data ISO. Un blocco con il
   solo `TipoDato` ripete il nome come valore (BR-54 vuole entrambi). Cosa torna
   indietro e cosa no: [PARSING.md](PARSING.md).
+
+### Le unità di misura in UBL e CII (0.13.0)
+
+In FatturaPA e in KSeF l'unità è un testo libero. In UBL e in CII è un codice (BT-130)
+delle raccomandazioni UN/ECE 20 e 21, e un file con «PZ» è respinto (BR-CL-23): fino alla
+0.12.1 `unit_of_measure` usciva così com'era. Ora `einvoice.units` lo traduce. Nel modello
+resta il testo che si legge sul documento, e FatturaPA e il PDF non cambiano.
+
+| Si scrive | Esce | Si scrive | Esce |
+|---|---|---|---|
+| `PZ` | `H87` | `ORE`, `H` | `HUR` |
+| `NR`, `N.`, nessuna unità | `C62` | `GG` | `DAY` |
+| `CAD` | `EA` | `MESE` | `MON` |
+| `KG`, `GR`, `QL` | `KGM`, `GRM`, `DTN` | `CONF` | `XPK` |
+| `LT` | `LTR` | `SCATOLA` | `XBX` |
+| `MT`, `KM` | `MTR`, `KMT` | `CARTONE`, `COLLO`, `PACCO` | `XCT`, `XPC`, `XPA` |
+| `MQ`, `MC` | `MTK`, `MTQ` | `PALLET`, `BANCALE` | `XPX` |
+
+L'elenco intero è `ITALIAN_UNITS`, con o senza punti, accenti e maiuscole.
+
+- **Le abbreviazioni italiane valgono per chi emette in Italia.** Un codice ufficiale
+  (`KGM`, `MON`) passa com'è da qualunque Paese, e così i simboli internazionali (kg, l,
+  m, h). Alcuni codici ufficiali in Italia vogliono dire altro: `MC` nella lista è il
+  microgrammo. Su un documento italiano vale il significato italiano (`READ_AS_ITALIAN`).
+- **Un'unità che nessuna lista conosce** («FUSTINO») esce come `ZZ`, «definita fra le
+  parti», con il testo nell'attributo di riga «Unit». Il file è valido e chi lo apre legge
+  la parola, un gestionale no: `check()` lo dice con il rilievo `unit_code`, quando almeno
+  una delle due parti è di un Paese che scambia UBL o CII.
+- **«ML» di un cedente italiano** non si traduce, perché può essere un metro lineare o un
+  millilitro: si scrive `MT` o `MLT`.
+
+In lettura il codice torna abbreviazione se il cedente è italiano: [PARSING.md](PARSING.md).
+
+### Una fattura fra imprese francesi
+
+Una plateforme agréée respinge la UBL di Peppol così com'è: le regole di FNFE-MPE (versione 1.4.0.4,
+https://github.com/fnfempe/France_RFE) vogliono il «cadre de facturation» al posto del processo (BR-FR-08)
+e tre note col loro codice (BR-FR-05).
+
+```python
+get_renderer("ubl", customization="urn:cen.eu:en16931:2017",
+             process="B1",                       # beni, da pagare; "S1" servizi, "M1" gli uni e gli altri
+             notes={"PMT": "Indemnité forfaitaire pour frais de recouvrement : 40 €",
+                    "PMD": "Pénalités de retard : …",
+                    "AAB": "Pas d'escompte pour paiement anticipé"})
+```
+
+`CiiRenderer` ha gli stessi due argomenti. Il SIREN di chi vende e di chi compra va in
+`Party.registration_number`, il loro indirizzo elettronico in `endpoint_id` con `endpoint_scheme="0225"`. I testi
+delle note sono di chi emette: sono le sue condizioni di pagamento.
 
 ## CII / Factur-X / ZUGFeRD
 
@@ -182,6 +245,39 @@ get_renderer("cii", guideline="urn:…")       # identificativo esplicito
 
 Profili in `FACTURX_PROFILES`: `minimum`, `basicwl`, `basic`, `en16931`,
 `extended`, `xrechnung`.
+
+Corretti nella 0.13.0, contro gli schemi e le regole ufficiali di Factur-X: la data
+della fattura collegata (`FormattedIssueDateTime`) è un `qdt:DateTimeString`, e con
+`udt:` ogni nota di credito che la diceva era invalida; nel profilo BASIC non c'è
+`SellerAssignedID`; uno sconto di riga non porta `CategoryTradeTax`, perché la
+categoria è quella della riga.
+
+**Ogni profilo scrive ciò per cui ha un posto (0.13.0).** I profili ridotti non sono
+EN 16931 con qualche campo vuoto: i loro schemi quei campi non li hanno, e un file che ne
+porta uno è respinto per intero. Fino alla 0.12.1 bastava l'email del cedente.
+
+| | `minimum` | `basicwl` | `basic` | gli altri |
+|---|---|---|---|---|
+| Numero, data, parti, totali | ✅ del cliente nome e registro; indirizzi: solo il Paese del cedente | ✅ | ✅ | ✅ |
+| IVA per aliquota, pagamenti, note, riferimenti, sconti di documento | ❌ | ✅ | ✅ | ✅ |
+| Righe | ❌ | ❌ | ✅ | ✅ |
+| Codici dell'articolo | ❌ | ❌ | solo il GTIN | ✅ |
+| Attributi di riga, percentuale degli sconti | ❌ | ❌ | ❌ | ✅ |
+| Contatti delle parti, allegati, intestatario e BIC del conto | ❌ | ❌ | ❌ | ✅ |
+| Arrotondamento | il totale da pagare lo comprende | `RenderError` | `RenderError` | ✅ |
+
+L'arrotondamento è l'unico caso rifiutato: senza il suo campo il totale da pagare non
+torna con gli altri (BR-CO-16), e nessun file direbbe la cifra giusta. Il messaggio indica
+il profilo `en16931`.
+
+**In tutti i profili**, sempre dalla 0.13.0 e per le stesse regole:
+
+- il **nome della banca** non si scrive: lo schema ammette solo il BIC;
+- il **mezzo di pagamento** è uno (BT-81, CII-SR-467): escono i pagamenti che usano quello
+  del primo, e in UBL solo il primo;
+- il **codice fiscale del cliente** va in `ram:GlobalID` con lo schema `0210` (BT-46). La
+  registrazione fiscale `FC` è del solo cedente (BT-32), e un privato italiano rendeva il
+  file non valido. Un codice fiscale straniero esce in `ram:ID`.
 
 Due cose su cui è facile sbagliare, e che qui sono gestite:
 

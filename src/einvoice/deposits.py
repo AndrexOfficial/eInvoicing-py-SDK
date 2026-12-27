@@ -64,8 +64,10 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal
 
+from ._fields import member
+from ._receipt_text import centred, clean, money, row
 from .errors import ValidationError
-from .i18n import locale_for_country, normalize_locale, translate
+from .i18n import locale_for_country, normalize_locale, number_marks, translate
 from .models import Invoice, LineItem
 from .money import D, q2
 from .pos import PosPaymentMethod
@@ -127,9 +129,9 @@ class Deposit:
 
     def __post_init__(self) -> None:
         self.amount = D(self.amount)
-        self.kind = DepositKind(self.kind)
+        self.kind = member(DepositKind, self.kind, "Tipo di caparra o acconto")
         if self.method is not None:
-            self.method = PosPaymentMethod(self.method)
+            self.method = member(PosPaymentMethod, self.method, "Mezzo di pagamento")
 
     def validate(self) -> None:
         if not (self.number or "").strip():
@@ -354,10 +356,6 @@ _KIND_LABEL = {
 }
 
 
-def _money(amount: Decimal) -> str:
-    return f"{amount:.2f}"
-
-
 def deposit_lines(record: Deposit | DepositRefund | DepositForfeit, width: int = 42,
                   locale: str | None = None, *, merchant: str = "",
                   merchant_details: Sequence[str] = ()) -> list[str]:
@@ -367,23 +365,21 @@ def deposit_lines(record: Deposit | DepositRefund | DepositForfeit, width: int =
     documento fiscale. Per un acconto la ricevuta può accompagnare il documento
     fiscale, non sostituirlo.
     """
-    from .receipt import _centre, _row
-
     if isinstance(record, Deposit):
         lang = normalize_locale(locale or record.locale or locale_for_country(record.country))
         merchant = merchant or record.merchant
         merchant_details = merchant_details or record.merchant_details
     else:
         lang = normalize_locale(locale) if locale else locale_for_country("IT")
+    mark = number_marks(lang)[1]
 
     def t(key: str) -> str:
         return translate(key, lang)
 
     out: list[str] = []
     rule = "-" * width
-    if merchant:
-        out.append(_centre(merchant, width))
-    out.extend(_centre(line, width) for line in merchant_details)
+    for heading in (merchant, *merchant_details):
+        out.extend(centred(heading, width) if heading else [])
     if out:
         out.append(rule)
     if isinstance(record, Deposit):
@@ -395,24 +391,23 @@ def deposit_lines(record: Deposit | DepositRefund | DepositForfeit, width: int =
     else:
         title, kind, amount = "deposit.forfeit_title", record.kind, record.amount
         currency, number, day = record.currency, record.number, record.date
-    out.append(_centre(t(title), width))
-    out.append(_centre(t(_KIND_LABEL[kind]), width))
-    out.append(_centre(t("receipt.not_fiscal"), width))
+    for key in (title, _KIND_LABEL[kind], "receipt.not_fiscal"):
+        out.extend(centred(t(key), width))
     out.append(rule)
     if isinstance(record, Deposit):
         if record.refers_to:
-            out.append(_row(t("receipt.reference"), record.refers_to, width))
+            out.append(row(t("receipt.reference"), record.refers_to, width))
         if record.payer:
             out.append(record.payer[:width])
     else:
-        out.append(_row(t("receipt.reference"),
+        out.append(row(t("receipt.reference"),
                         f"{record.deposit_number} {record.deposit_date:%d/%m/%Y}", width))
-    out.append(_row(t("doc.total"), f"{_money(amount)} {currency}", width))
+    out.append(row(t("doc.total"), f"{money(amount, mark)} {currency}", width))
     if isinstance(record, DepositRefund) and record.damages:
-        out.append(_row(t("deposit.damages"), _money(record.damages), width))
+        out.append(row(t("deposit.damages"), money(record.damages, mark), width))
     method = getattr(record, "method", None)
     if method is not None:
-        out.append(_row(t(f"pos_method.{method.value}"), _money(amount), width))
+        out.append(row(t(f"pos_method.{method.value}"), money(amount, mark), width))
     out.append(rule)
-    out.append(_row(f'{t("doc.number")} {number}', day.strftime("%d/%m/%Y"), width))
-    return out
+    out.append(row(f'{t("doc.number")} {number}', day.strftime("%d/%m/%Y"), width))
+    return clean(out)

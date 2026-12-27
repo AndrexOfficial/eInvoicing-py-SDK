@@ -7,7 +7,8 @@ dall'estero — vale anche come comunicazione dei dati delle operazioni
 transfrontaliere. Il cedente resta il fornitore, il cessionario siamo noi.
 
 `einvoice.integrations` costruisce quei documenti **dalla fattura ricevuta**, già
-letta con `parse_invoice`:
+letta con `parse_invoice`. Come si scaricano le fatture dei fornitori, e come si
+leggono anche firmate o dentro un archivio, è in [RECEIVING.md](RECEIVING.md).
 
 ```python
 from datetime import date

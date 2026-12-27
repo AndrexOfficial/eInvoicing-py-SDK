@@ -21,15 +21,21 @@ run.receipts                              # le ricevute, nella forma dello schem
 run.lifecycle.audit_trail()               # lo storico, come in produzione
 ```
 
-## Mock o ambiente di prova del fornitore?
+## Mock, simulatore o ambiente di prova del fornitore?
 
-Sono due prove diverse, e servono entrambe. Il mock prova **il tuo codice**:
-regole, percorso, ricevute, senza credenziali e senza rete. L'ambiente di prova
-di un fornitore prova **il collegamento**: credenziali, indirizzi, il formato
-che quel fornitore accetta davvero. Non tutti ne hanno uno — SdI via PEC no,
-Fatture in Cloud no — e ogni preset lo dichiara con la fonte
-(`preset.sandbox_status`, vedi [SDI.md](SDI.md#ambienti-di-prova)). Dove non
-c'è, il mock è l'unica prova che non manda una fattura vera.
+Sono tre prove diverse.
+
+| Che cosa | Che cosa prova | Che cosa serve |
+|---|---|---|
+| il mock, in questa pagina | **le regole**: percorso, ricevute ed esiti di una rete fiscale | niente |
+| il [simulatore](SIMULATOR.md) | **il codice che andrà in produzione**: l'adattatore di Aruba, KSeF o della PEC con le sue richieste, i suoi errori e i guasti chiesti per nome | l'extra `[providers]` |
+| la sandbox del fornitore ([ENVIRONMENTS.md](ENVIRONMENTS.md)) | **il collegamento**: credenziali, indirizzi, il formato che quel fornitore accetta davvero | un account di prova |
+
+Il trasporto `mock` prende il posto dell'adattatore; il simulatore sta dietro
+l'adattatore e usa questo ambiente per decidere l'esito. Non tutti i fornitori
+hanno una sandbox (SdI via PEC no, Fatture in Cloud no), e ogni preset lo
+dichiara con la fonte in `preset.sandbox_status`. Dove manca, mock e simulatore
+sono le sole prove che non mandano una fattura vera.
 
 ## Cosa fa che un trasporto «sempre consegnata» non fa
 
@@ -50,6 +56,13 @@ I codici sono quelli ufficiali dove la regola ne ha uno. Dove la regola è vera
 ma il suo identificativo ufficiale non è fra quelli che il pacchetto può citare
 con certezza, il codice comincia con `MOCK-`: un codice dichiaratamente nostro
 invece di uno ufficiale inventato.
+
+**Riconosce un doppione come lo riconosce SdI.** Un nome di file già usato è
+scartato con `00002`, anche quando il primo file era stato scartato: una
+fattura corretta parte con un nome nuovo
+([FAQ «Errori frequenti»](https://www.fatturapa.gov.it/it/faq/FAQ-Errori-frequenti/)).
+Il numero di una fattura già emessa è scartato con `00404`; torna libero se la
+fattura era stata scartata o rifiutata dalla PA (specifiche SdI 1.8.5, 5.1.1).
 
 **Segue il percorso del paese.** Trenta paesi, dieci percorsi:
 
@@ -90,9 +103,10 @@ in 120 caratteri.
   i test le validano contro quegli XSD. La firma che gli schemi pretendono c'è,
   ha la struttura giusta e **non vale niente**: lo dicono il suo `Id`
   (`MOCK-NON-VALIDA`) e il campo `Note`.
-- I **formati di filo delle altre reti no.** Il mock non riproduce le API di
-  KSeF, di Chorus Pro o dell'ANAF. Per quei passi restituisce un riepilogo JSON
-  che si dichiara tale.
+- I **formati di filo no.** Il mock non riproduce le API di KSeF, di Chorus
+  Pro o dell'ANAF: per quei passi restituisce un riepilogo JSON che si dichiara
+  tale. Le richieste e le risposte dei fornitori le fa il
+  [simulatore](SIMULATOR.md).
 - Dove la rete vera pretende un **formato nazionale** che il pacchetto non
   produce (KSeF FA(3), Facturae, myDATA, il reporting ungherese, le estensioni
   croate) il mock accetta il documento EN 16931 al suo posto e lo scrive come
@@ -163,10 +177,13 @@ result = await engine.process(invoice)
 status = await transport.fetch_status(result.submission.provider_id)
 ```
 
-Il codice che in produzione parla con un intermediario si prova senza
-cambiarlo, scegliendo il canale per nome. `fetch_status` risponde anche in un
-altro processo; `raw` porta gli eventi, i rilievi e il nome che la rete dà
-all'identificativo (`IdentificativoSdI`, `Numer KSeF`, `MARK`…).
+Il codice di un'applicazione si prova senza cambiarlo, scegliendo il canale per
+nome. Così però l'adattatore del fornitore non lavora: per provare anche quello
+serve il [simulatore](SIMULATOR.md).
+
+`fetch_status` risponde anche in un altro processo; `raw` porta gli eventi, i
+rilievi e il nome che la rete dà all'identificativo (`IdentificativoSdI`,
+`Numer KSeF`, `MARK`…).
 
 ## Il registratore di cassa
 

@@ -1,0 +1,61 @@
+name: Documento scartato o sbagliato
+description: SdI, KSeF, un access point o un cliente rifiuta un documento scritto dal pacchetto, o un totale non torna.
+labels: ["documento"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Niente dati veri.** Nomi, partite IVA, IBAN e importi si sostituiscono con valori di fantasia:
+        questa pagina è pubblica. Partite IVA di prova valide: `01234567897`, `09876543217`.
+  - type: input
+    id: version
+    attributes:
+      label: Versione del pacchetto
+      description: "`einvoice --version`"
+      placeholder: 0.13.0
+    validations:
+      required: true
+  - type: dropdown
+    id: standard
+    attributes:
+      label: Formato
+      options:
+        - FatturaPA
+        - Fattura semplificata (FSM10)
+        - UBL / Peppol
+        - CII / Factur-X / ZUGFeRD
+        - KSeF FA(3)
+        - Facturae
+        - VERI*FACTU
+        - PDF
+        - Scontrino
+        - altro
+    validations:
+      required: true
+  - type: input
+    id: rejection
+    attributes:
+      label: Codice e testo dello scarto
+      description: Come arrivano, da chi li ha mandati (SdI, un validatore, un fornitore).
+      placeholder: "00423 …"
+  - type: textarea
+    id: program
+    attributes:
+      label: Il programma più corto che lo produce
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Che cosa doveva esserci, e secondo quale regola
+      description: Il punto delle specifiche o l'articolo di legge, con il collegamento.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Dati
+      options:
+        - label: Non ci sono dati di persone o aziende vere, né chiavi o password.
+          required: true

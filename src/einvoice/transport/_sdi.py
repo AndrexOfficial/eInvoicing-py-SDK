@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterable
 
 from ..errors import ValidationError
+from ..lifecycle import Notification
 from ..notifications import SdiReceipt
 from .base import (
     STATUS_ACCEPTED,
@@ -101,15 +102,38 @@ def status_of_receipt(receipt: SdiReceipt) -> str:
 _RANK = {"MC": 1, "RC": 2, "AT": 3, "NS": 4, "NE": 5, "DT": 5, "EC": 5}
 
 
+#: «Nome file duplicato» (controlli SdI, codice 00002).
+_REPEATED_NAME = "00002"
+#: Le ricevute che parlano di una fattura ricevuta, non di una mandata.
+_ABOUT_RECEIVED = frozenset({"MT", "SE"})
+
+
+def is_repeated_name(receipt: SdiReceipt) -> bool:
+    """Uno scarto che dice «questo nome l'ho già ricevuto»: riguarda il secondo
+    file con quel nome, e il primo resta com'è. Gli altri codici che lo
+    accompagnano (00404, la stessa fattura) parlano anche loro del secondo."""
+    return receipt.kind == "NS" and any(str(error.code) == _REPEATED_NAME for error in receipt.errors)
+
+
+def receipt_notification(receipt: SdiReceipt) -> Notification:
+    """La notifica di una ricevuta arrivata su un canale diretto: lì un invio si
+    riconosce dal nome del file, che è il suo ``provider_id``."""
+    notification = receipt.to_notification()
+    if receipt.kind not in _ABOUT_RECEIVED:
+        notification.provider_id = notification.provider_id or receipt.filename
+    return notification
+
+
 def furthest_receipt(receipts: Iterable[SdiReceipt]) -> SdiReceipt | None:
     """The receipt that says the most about the invoice, or ``None``.
 
-    Ties (two receipts of the same rank) go to the later one.
+    Ties (two receipts of the same rank) go to the later one. A refusal of a
+    repeated file name does not count: it is about the second sending.
     """
     best: SdiReceipt | None = None
     for receipt in receipts:
         rank = _RANK.get(receipt.kind, 0)
-        if rank == 0:
+        if rank == 0 or is_repeated_name(receipt):
             continue
         if best is None:
             best = receipt
@@ -132,4 +156,6 @@ __all__ = [
     "is_invoice_filename",
     "status_of_receipt",
     "furthest_receipt",
+    "is_repeated_name",
+    "receipt_notification",
 ]
